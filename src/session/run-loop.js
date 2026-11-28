@@ -817,6 +817,11 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     }
     const step = steps[stepIndex];
     ctx.currentStepIndex = stepIndex;
+    // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
+    if (!flags.quiet) {
+      const target = step.text || step.target || step.type;
+      console.log(`[step ${stepIndex + 1}/${steps.length}] ▶ ${step.type} · ${String(target).slice(0, 60)}`);
+    }
     // 坐标缓存键（§2.1）：步骤身份 + 该步骤内定位序号；每步重置 ordinal
     ctx.currentStepKey = { caseId: caseObj.source || caseObj.name || 'case', stepIndex };
     ctx.locateOrdinal = 0;
@@ -917,6 +922,13 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       break;
     } finally {
       pushStepMsgDelta();
+      // 逐步状态日志：每步结束时输出结果/耗时，便于实时观察执行进度
+      if (!flags.quiet) {
+        const lastStep = recorder.lastStepInfo;
+        const dur = lastStep ? `${lastStep.durationMs}ms` : '—';
+        const result = lastStep ? (lastStep.result === 'ok' ? '✓' : '✗ ' + (lastStep.result || '?')) : '·';
+        console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
+      }
       await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
       // 治理后同步 state.messages ← 投影（SDK 公开 API refreshContext，即 _refreshFinalizedContext）。
       // appendContextEdit 不触发刷新，state 会滞后于投影：delta 记账（pushStepMsgDelta/_msgStart）
