@@ -197,6 +197,13 @@ export class RunRecorder {
     return this._steps.length;
   }
 
+  // 最近一条已记账步骤的摘要（run 循环逐步日志用）
+  get lastStepInfo() {
+    const s = this._steps[this._steps.length - 1];
+    if (!s) return null;
+    return { index: s.index, type: s.type, result: s.result, durationMs: s.durationMs };
+  }
+
   // 返回 index >= fromIndex 的已记账步骤（run 循环检测本轮是否调过动作类工具）
   stepsSince(fromIndex) {
     return this._steps.filter((s) => s.index >= fromIndex);
