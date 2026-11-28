@@ -58,7 +58,18 @@
   --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace;
 
   --nav-h: 60px;
-  --sidebar-w: 292px;
+  --sidebar-w: clamp(220px, 22vw, 340px);
+}
+
+/* 响应式侧栏宽度：小屏收窄、大屏适度放宽 */
+@media (max-width: 1279px) {
+  :root { --sidebar-w: 260px; }
+}
+@media (min-width: 1920px) {
+  :root { --sidebar-w: clamp(280px, 18vw, 380px); }
+}
+@media (min-width: 2560px) {
+  :root { --sidebar-w: clamp(300px, 15vw, 420px); }
 }
 
 /* —— 深色 HUD（任务控制台风）—— */
