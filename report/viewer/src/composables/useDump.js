@@ -58,8 +58,8 @@ function toDisplayUrl(src) {
 }
 
 // 同 data-group-id 去重保最新；ask-image 收进 screenshots；assets 模式相对路径直通
-// 返回 { meta, executions, screenshots, assertions, networkTimeline, rollbacks }
-// （后三项为契约 §4.1 形状之外的增加项，供 AssertionCard/NetworkLane 取数，见最终报告偏差说明）
+// 返回 { meta, executions, screenshots, assertions, networkTimeline, rollbacks, engineLog }
+// （后四项为契约 §4.1 形状之外的增加项，供 AssertionCard/NetworkLane/ThoughtPanel 取数）
 export function parseReportDocument(doc = document) {
   const meta = emptyMeta()
   const executions = []
@@ -67,6 +67,7 @@ export function parseReportDocument(doc = document) {
   const assertions = []
   const networkTimeline = []
   const rollbacks = []
+  const engineLog = []
   const latestByGroup = new Map()
 
   let dumpTags = []
@@ -105,6 +106,7 @@ export function parseReportDocument(doc = document) {
     if (Array.isArray(dump.assertions)) assertions.push(...dump.assertions)
     if (Array.isArray(dump.networkTimeline)) networkTimeline.push(...dump.networkTimeline)
     if (Array.isArray(dump.rollbacks)) rollbacks.push(...dump.rollbacks)
+    if (Array.isArray(dump.engineLog)) engineLog.push(...dump.engineLog)
   }
 
   let imageTags = []
@@ -119,5 +121,5 @@ export function parseReportDocument(doc = document) {
     if (id && src) screenshots[id] = toDisplayUrl(src) // ask-image 为权威数据源，覆盖占位
   }
 
-  return { meta, executions, screenshots, assertions, networkTimeline, rollbacks }
+  return { meta, executions, screenshots, assertions, networkTimeline, rollbacks, engineLog }
 }

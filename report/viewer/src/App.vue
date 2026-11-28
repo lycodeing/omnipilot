@@ -1,16 +1,15 @@
 <script setup>
-// 布局装配：顶部导航 + 侧栏（桌面静态 / 平板抽屉 / 手机 Tab 切换）+ 主区卡片（播放器 + 详情卡）；
-// 持有 currentExecutionIndex / currentTaskId（契约 §4）。视觉参考 Midscene 报告：#f2f4f7 页面底、
-// 白色圆角主卡、#1677ff 交互色、状态语义色 pass/fail。
+// 布局装配：顶部导航 + 侧栏（桌面静态 / 平板抽屉 / 手机 Tab 切换）+ 主区（播放器 + 详情面板）；
+// 详情面板双视图：默认总览（OverviewPanel），选步后切步骤详情（ThoughtPanel，内联全部信息）。
+// 持有 currentExecutionIndex / currentTaskId（契约 §4）。视觉参考 Midscene 报告。
 import { computed, inject, nextTick, ref } from 'vue'
 import { parseReportDocument } from './composables/useDump.js'
 import { computePassRate } from './utils/pass-rate.js'
+import { resolveStageProfile, stageStyleVars } from './utils/device-stage.js'
 import Sidebar from './components/Sidebar.vue'
 import Player from './components/Player.vue'
 import ThoughtPanel from './components/ThoughtPanel.vue'
-import AssertionCard from './components/AssertionCard.vue'
-import NetworkLane from './components/NetworkLane.vue'
-import LocateStats from './components/LocateStats.vue'
+import OverviewPanel from './components/OverviewPanel.vue'
 
 // P1-2：数据由 main.js 解析一次并 provide('reportData')；这里 inject 复用，避免二次全量解析
 // （inject 缺失时才回退自行解析，保证组件在独立挂载场景仍可用）
@@ -26,7 +25,7 @@ const rolledBackIds = new Set(
 )
 
 const currentExecutionIndex = ref(0)
-const currentTaskId = ref(firstTaskId(0))
+const currentTaskId = ref(null) // null = 总览视图（未选步骤）
 const playerRef = ref(null)
 
 // 响应式状态：平板抽屉开关 / 手机 Tab（replay=播放器+详情，steps=步骤时间线）
@@ -48,17 +47,9 @@ const modelBriefs = computed(() =>
 )
 const deviceSize = computed(() => (meta.device && isStr(meta.device.size) && meta.device.size) || '—')
 
-// 截图宽高比（桌面回放舱按此比例定宽）：优先 meta.device.size（"1080x2340"），
-// 解析不出时按竖屏手机 9:19.5 兜底。播放器据此把满宽舞台收成一根手机宽度的窄柱，
-// 横向空间让给详情区（2026-11-05 布局再平衡）。
-const stageAspect = computed(() => {
-  const s = meta.device && isStr(meta.device.size) ? meta.device.size.trim() : ''
-  const m = /^(\d+)\s*[x×*]\s*(\d+)$/i.exec(s)
-  if (!m) return 9 / 19.5
-  const w = Number(m[1])
-  const h = Number(m[2])
-  return w > 0 && h > 0 ? w / h : 9 / 19.5
-})
+// 设备舞台策略：根据设备类型/尺寸决定回放舱宽高比与布局参数（策略模式）
+const stageProfile = computed(() => resolveStageProfile(meta.device, meta.deviceType))
+const stageAspectStyle = computed(() => stageStyleVars(stageProfile.value))
 
 // 通过率口径（§19.6 / 评审 M5）：断言通过率为主指标，步骤完成率为辅助指标。
 // 纯函数 computePassRate 负责统计与文案，组件只负责展示。
@@ -72,24 +63,15 @@ const totalSteps = computed(() =>
   )
 )
 
-// 无数据组件隐藏（2026-11-05 布局优化）：空卡片只占版面不承载信息，直接不渲染。
-// 网格随之自适应（auto rows），不再为隐藏卡留空槽。
-const hasNetwork = computed(() => Array.isArray(data.networkTimeline) && data.networkTimeline.length > 0)
-const hasLocate = computed(() =>
-  currentExecutionTasks.value.some((t) => t && t.locate && typeof t.locate === 'object')
-)
-const hasAssertions = computed(() => Array.isArray(data.assertions) && data.assertions.length > 0)
+const engineLog = computed(() => (Array.isArray(data.engineLog) ? data.engineLog : []))
+
+// 详情面板视图模式：null taskId → 总览；有 taskId → 步骤详情
+const showOverview = computed(() => currentTaskId.value == null)
 
 const statusText = computed(() => {
   const s = meta.status || 'unknown'
-  // cancelled：recorder 侧 STATUSES 含该值（中断收尾），此前缺映射裸显英文
   return { pass: '通过', fail: '失败', error: '错误', timeout: '超时', cancelled: '已取消' }[s] || s
 })
-
-// 桌面回放舱宽度：按截图宽高比算出的"手机柱"宽度上限（CSS 里再与 46vw 取小）
-const stageAspectStyle = computed(() => ({
-  '--stage-aspect': String(stageAspect.value),
-}))
 
 // 主题：默认浅色；深色 HUD 为可选模式，选择持久化（index.html 的内联脚本在挂载前
 // 应用 data-theme 防白闪）。切换即改 <html data-theme>，令牌层整体换肤。
@@ -109,13 +91,6 @@ function isStr(v) {
   return typeof v === 'string'
 }
 
-function firstTaskId(index) {
-  const exec = executions[index]
-  const tasks = exec && Array.isArray(exec.tasks) ? exec.tasks : []
-  const first = tasks.find((t) => t && t.taskId != null)
-  return first ? first.taskId : null
-}
-
 function formatDuration(ms) {
   const n = Number(ms)
   if (!Number.isFinite(n) || n < 0) return '—'
@@ -123,7 +98,7 @@ function formatDuration(ms) {
   return `${(n / 1000).toFixed(1)}s`
 }
 
-// Player 逐帧回报当前 taskId（End 段不发）→ 侧边栏高亮
+// Player 逐帧回报当前 taskId（End 段不发）→ 侧边栏高亮 + 详情面板跟随
 function onTaskChange(taskId) {
   if (taskId == null) return
   currentTaskId.value = taskId
@@ -139,6 +114,11 @@ function onSelectTask(executionIndex, taskId) {
   nextTick(() => {
     if (playerRef.value) playerRef.value.seekToTask(taskId)
   })
+}
+
+// 返回总览：清空选中步骤，播放器停在当前帧
+function backToOverview() {
+  currentTaskId.value = null
 }
 </script>
 
@@ -168,22 +148,18 @@ function onSelectTask(executionIndex, taskId) {
               <i class="badge-dot"></i>{{ statusText }}
             </span>
           </div>
-          <span class="nav-sub">{{ meta.sdkVersion || '—' }} · {{ meta.deviceType || '—' }} · {{ deviceSize }}</span>
+          <span class="nav-sub">{{ meta.deviceType || 'android' }} · {{ deviceSize }}<template v-if="modelBriefs.length"> · {{ modelBriefs[0].name }}</template></span>
         </div>
         <div class="nav-actions">
           <div class="nav-stats">
             <span class="nav-stat">
-              <span class="nav-stat-label">断言通过率</span>
-              <span class="nav-stat-value">{{ passRate.assertionText }}</span>
-              <span class="nav-stat-sub">{{ passRate.stepText }}</span>
+              <span class="nav-stat-value pass-rate">{{ passRate.assertionText }}</span>
+              <span class="nav-stat-label">断言</span>
             </span>
+            <span class="nav-divider"></span>
             <span class="nav-stat">
-              <span class="nav-stat-label">总耗时</span>
               <span class="nav-stat-value mono">{{ formatDuration(meta.durationMs) }}</span>
-            </span>
-            <span v-if="modelBriefs.length" class="nav-stat">
-              <span class="nav-stat-label">模型</span>
-              <span v-for="(b, i) in modelBriefs" :key="i" class="model-chip">{{ b.name }}</span>
+              <span class="nav-stat-label">耗时</span>
             </span>
           </div>
           <button
@@ -277,20 +253,28 @@ function onSelectTask(executionIndex, taskId) {
             @task-change="onTaskChange"
           />
         </section>
-        <div class="detail-grid" :class="{ 'has-assert': hasAssertions }">
-          <div v-if="currentTask || hasNetwork || hasLocate" class="detail-col">
-            <section v-if="currentTask" class="detail-card card-thought">
-              <ThoughtPanel :task="currentTask" />
-            </section>
-            <section v-if="hasNetwork" class="detail-card card-network">
-              <NetworkLane :network-timeline="data.networkTimeline" :duration-ms="meta.durationMs" />
-            </section>
-            <section v-if="hasLocate" class="detail-card card-locate">
-              <LocateStats :tasks="currentExecutionTasks" />
-            </section>
-          </div>
-          <section v-if="hasAssertions" class="detail-card card-assert">
-            <AssertionCard :assertions="data.assertions" :screenshots="data.screenshots" />
+        <div class="detail-panel-wrap">
+          <!-- 总览视图（默认） -->
+          <section v-if="showOverview" class="detail-card card-overview">
+            <OverviewPanel
+              :meta="meta"
+              :executions="executions"
+              :assertions="data.assertions || []"
+              @select-task="onSelectTask"
+            />
+          </section>
+          <!-- 步骤详情视图 -->
+          <section v-else class="detail-card card-step">
+            <div class="step-detail-nav">
+              <button class="back-overview-btn" type="button" @click="backToOverview">← 总览</button>
+            </div>
+            <ThoughtPanel
+              :task="currentTask"
+              :tasks="currentExecutionTasks"
+              :assertions="data.assertions || []"
+              :engine-log="engineLog"
+              :screenshots="screenshots"
+            />
           </section>
         </div>
       </main>
@@ -435,58 +419,47 @@ function onSelectTask(executionIndex, taskId) {
   border-color: transparent;
 }
 
-/* 右侧动作区：指标簇 + 分隔线 + 主题开关 */
+/* 右侧动作区：精简指标 + 主题开关 */
 .nav-actions {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 .nav-stats {
   display: flex;
   align-items: center;
-  gap: 18px;
-  padding-right: 14px;
+  gap: 14px;
+  padding-right: 12px;
   border-right: 1px solid var(--divider);
 }
 .nav-stat {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
+  align-items: center;
+  gap: 0;
   white-space: nowrap;
 }
 .nav-stat-label {
-  color: var(--text-3);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  color: var(--text-4);
+  font-size: 9px;
+  letter-spacing: 0.06em;
 }
 .nav-stat-value {
   color: var(--text-1);
-  font-weight: 650;
-  font-size: 13px;
+  font-weight: 700;
+  font-size: 14px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  line-height: 1.25;
+  line-height: 1.3;
 }
-/* 辅指标（步骤完成率）：小字弱色，不与主指标（断言通过率）争层级 */
-.nav-stat-sub {
-  color: var(--text-3);
-  font-size: 10px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.25;
+.nav-stat-value.pass-rate {
+  color: var(--pass);
 }
-.model-chip {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: var(--radius-chip);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 17px;
+.nav-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--divider);
 }
 
 .theme-toggle {
@@ -630,18 +603,14 @@ function onSelectTask(executionIndex, taskId) {
   display: flex;
   flex-direction: column;
 }
-.detail-grid {
+/* 详情面板容器：总览 / 步骤详情双视图共用 */
+.detail-panel-wrap {
   flex: none;
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
   padding: 12px;
   border-top: 1px solid var(--divider);
   background: var(--bg-subtle);
-}
-/* 左列容器：窄屏下摊平为普通流（卡片直接进单/双列网格） */
-.detail-col {
-  display: contents;
 }
 .detail-card {
   min-width: 0;
@@ -659,6 +628,26 @@ function onSelectTask(executionIndex, taskId) {
 }
 .detail-card > * {
   min-width: 0;
+}
+/* 步骤详情顶部返回按钮 */
+.step-detail-nav {
+  flex: none;
+  margin-bottom: 8px;
+}
+.back-overview-btn {
+  border: none;
+  background: none;
+  padding: 4px 8px;
+  border-radius: var(--radius-ctl);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.back-overview-btn:hover {
+  background: var(--accent-weak);
 }
 
 /* 平板（768–1279）：侧栏折叠为抽屉 */
@@ -688,27 +677,12 @@ function onSelectTask(executionIndex, taskId) {
   .side-pane-close {
     display: inline-flex;
   }
-  .detail-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-  }
-  .detail-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-width: 0;
-  }
-}
-@media (min-width: 768px) and (max-width: 899px) {
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
 }
 .drawer-backdrop {
   display: none;
 }
 
-/* 桌面（≥1280）：视口内滚动；左为按截图比例定宽的回放柱，右为详情区 */
+/* 桌面（≥1280）：视口内滚动；左为按截图比例定宽的回放柱，右为详情面板 */
 @media (min-width: 1280px) {
   .app {
     height: 100vh;
@@ -723,7 +697,7 @@ function onSelectTask(executionIndex, taskId) {
   .app-body {
     align-items: stretch;
   }
-  /* 主区横向两栏：回放柱（窄）+ 详情区（吃满剩余宽度） */
+  /* 主区横向两栏：回放柱 + 详情面板（吃满剩余宽度） */
   .main-area {
     flex-direction: row;
     gap: 10px;
@@ -732,11 +706,10 @@ function onSelectTask(executionIndex, taskId) {
     box-shadow: none;
     overflow: hidden;
   }
-  /* 回放柱：宽度由截图宽高比决定（min: 260px，max: 46vw），高度撑满；
-     手机截图不再被塞进满宽横条，两侧空场归还给详情区 */
+  /* 回放柱：宽度由设备舞台策略决定（--stage-aspect / --stage-max-vw / --stage-min-px） */
   .player-card {
     flex: none;
-    width: clamp(260px, calc((100vh - var(--nav-h) - 56px) * var(--stage-aspect, 0.46)), 46vw);
+    width: clamp(var(--stage-min-px, 260px), calc((100vh - var(--nav-h) - 56px) * var(--stage-aspect, 0.46)), var(--stage-max-vw, 38vw));
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -746,46 +719,39 @@ function onSelectTask(executionIndex, taskId) {
     box-shadow: var(--shadow-card);
     overflow: hidden;
   }
-  /* 详情区：占满右侧；两列各自独立滚动，长卡不把网格撑破 */
-  .detail-grid {
+  /* 详情面板：占满右侧，内部滚动 */
+  .detail-panel-wrap {
     flex: 1;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: stretch;
-    padding: 12px;
+    padding: 0;
     border: none;
-    border-radius: var(--radius-card);
-    background: var(--bg-card);
-    box-shadow: var(--shadow-card);
-  }
-  .detail-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-width: 0;
-    min-height: 0;
-    overflow-y: auto;
-  }
-  /* 左列末卡撑满剩余高度，列内不留死区 */
-  .detail-col > .detail-card:last-child {
-    flex: 1;
-  }
-  .detail-grid:not(.has-assert) {
-    grid-template-columns: 1fr;
-  }
-  /* 右列断言卡自身滚动，卡片高度跟随容器而非内容 */
-  .card-assert {
-    min-height: 0;
-    overflow: hidden;
-  }
-  /* 右列只有断言卡时让它撑满整列高度，避免卡下方留白 */
-  .detail-grid > .card-assert {
-    height: 100%;
+    background: transparent;
   }
   .detail-card {
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
+  }
+}
+
+/* 大屏（≥1920，如外接 2K/4K 显示器）：放宽播放器上限，详情区更充裕 */
+@media (min-width: 1920px) {
+  .app-body {
+    padding: 14px;
+    gap: 14px;
+  }
+}
+
+/* 超宽屏（≥2560，如 5K 显示器逻辑分辨率 2560）：三栏比例更均衡 */
+@media (min-width: 2560px) {
+  .app-body {
+    padding: 16px;
+    gap: 16px;
+  }
+  .detail-card {
+    padding: 16px 20px;
   }
 }
 
@@ -865,10 +831,8 @@ function onSelectTask(executionIndex, taskId) {
   .app-body.at-steps .main-area {
     display: none;
   }
-  .detail-grid {
-    grid-template-columns: 1fr;
+  .detail-panel-wrap {
     padding: 10px;
-    gap: 8px;
   }
 }
 </style>

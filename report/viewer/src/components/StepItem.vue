@@ -1,10 +1,8 @@
 <script setup>
-// 时间线单步：现代事件流行结构——圆角方块图标（按动作类别）+ 淡类型标签 + 主文本 + 右对齐耗时；
-// active 左侧强调条 + 蓝图标，failed 红图标 + 红点，rolled 图标角上琥珀点（契约 §4）
-// 图标按动作类别归组，同一 stroke 1.4 / round cap 手绘。
+// 时间线单步：状态图标（✓成功 / ✗失败 / —未执行）+ 类型标签 + 主文本 + 右对齐耗时；
+// active 左侧强调条，failed 红底，cancelled/error 灰化（未执行），rolled 图标角上琥珀点。
 import { computed } from 'vue'
 import { typeLabel } from '../utils/buildReplayScripts.js'
-import { ICON_CATEGORY } from './icon-category.js'
 
 const props = defineProps({
   task: { type: Object, default: null },
@@ -14,25 +12,29 @@ const props = defineProps({
 const emit = defineEmits(['select'])
 
 const failed = computed(() => !!props.task && props.task.status === 'failed')
+// cancelled / error → 未执行态（fail-fast 后跳过的步骤）
+const pending = computed(
+  () => !!props.task && (props.task.status === 'cancelled' || props.task.status === 'error')
+)
+const passed = computed(() => !!props.task && props.task.status === 'finished')
 
 const label = computed(() => typeLabel((props.task && props.task.type) || ''))
 
-const ICONS = {
-  tap: 'M8 6.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z M11.4 4.6a4.8 4.8 0 0 1 0 6.8 M4.6 11.4a4.8 4.8 0 0 1 0-6.8',
-  input: 'M4 5h8 M4 8h8 M4 11h5',
-  swipe: 'M3.5 8h9 M9.6 5.1 12.5 8l-2.9 2.9',
-  assert: 'M8 2.9a5.1 5.1 0 1 0 0 10.2A5.1 5.1 0 0 0 8 2.9Z M5.9 8.1l1.5 1.5 2.8-3',
-  camera: 'M3.2 5.4h2.1l1-1.4h3.4l1 1.4h2.1v6.2H3.2Z M8 6.9a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z',
-  clock: 'M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3Z M8 5.6V8l1.7 1.2',
-  extract: 'M8 3v5.6 M5.9 6.5 8 8.6l2.1-2.1 M4 12.4h8',
-  pen: 'M10.8 3.7l1.5 1.5-6.9 6.9-1.9.4.4-1.9Z',
-  nav: 'M6 4 3.6 6.4 6 8.8 M3.6 6.4h6.2a2.6 2.6 0 0 1 0 5.2H7',
-  crosshair: 'M8 3v2.1 M8 10.9V13 M3 8h2.1 M10.9 8H13 M8 5.9a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2Z',
-  default: 'M8 6.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z',
+// 状态图标路径：勾 / 叉 / 横线（未执行）
+const STATUS_ICONS = {
+  pass: 'M3.6 8.4l2.9 2.9 5.9-6.4',
+  fail: 'M4.5 4.5l7 7M11.5 4.5l-7 7',
+  pend: 'M4 8h8',
 }
-const iconPath = computed(() => {
-  const type = (props.task && props.task.type) || ''
-  return ICONS[ICON_CATEGORY[type] || 'default'] || ICONS.default
+const statusIconPath = computed(() => {
+  if (failed.value) return STATUS_ICONS.fail
+  if (pending.value) return STATUS_ICONS.pend
+  return STATUS_ICONS.pass
+})
+const statusTitle = computed(() => {
+  if (failed.value) return '失败'
+  if (pending.value) return '未执行'
+  return '成功'
 })
 
 const target = computed(() => {
@@ -58,20 +60,20 @@ function onSelect() {
   <div
     v-if="task"
     class="step-item"
-    :class="{ active, failed, rolled: rolledBack }"
+    :class="{ active, failed, pending, rolled: rolledBack }"
     role="button"
     tabindex="0"
     @click="onSelect"
     @keydown.enter="onSelect"
     @keydown.space.prevent="onSelect"
   >
-    <span class="step-icon" :title="label + (rolledBack ? ' · 发生回滚' : '')">
-      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+    <span class="step-icon" :class="failed ? 'si-fail' : pending ? 'si-pend' : 'si-pass'" :title="statusTitle + (rolledBack ? ' · 发生回滚' : '')">
+      <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
         <path
-          :d="iconPath"
+          :d="statusIconPath"
           fill="none"
           stroke="currentColor"
-          stroke-width="1.4"
+          stroke-width="1.8"
           stroke-linecap="round"
           stroke-linejoin="round"
         />
@@ -80,8 +82,7 @@ function onSelect() {
     </span>
     <span class="step-type">{{ label }}</span>
     <span class="step-target" :title="target">{{ target || '—' }}</span>
-    <span class="step-duration mono">{{ durationText }}</span>
-    <span v-if="failed" class="step-fail-dot" title="failed"></span>
+    <span class="step-duration mono">{{ durationText || (pending ? '—' : '') }}</span>
   </div>
 </template>
 
@@ -122,7 +123,7 @@ function onSelect() {
   background: var(--bg-active);
   color: var(--text-1);
 }
-/* 图标：圆角方块容器，随状态换色 */
+/* 图标：圆角方块容器，按状态着色（✓绿 / ✗红 / —灰） */
 .step-icon {
   position: relative;
   flex: none;
@@ -132,24 +133,29 @@ function onSelect() {
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  color: var(--text-3);
   transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
-.step-item:hover .step-icon {
-  border-color: var(--border-strong);
-  color: var(--text-2);
+.step-icon.si-pass {
+  background: var(--pass-weak);
+  color: var(--pass);
 }
-.step-item.active .step-icon {
-  border-color: transparent;
-  background: var(--accent-weak);
-  color: var(--accent);
-}
-.step-item.failed .step-icon {
-  border-color: transparent;
+.step-icon.si-fail {
   background: var(--fail-weak);
   color: var(--fail);
+}
+.step-icon.si-pend {
+  background: var(--neutral-weak);
+  color: var(--text-4);
+}
+.step-item.active .step-icon {
+  box-shadow: 0 0 0 1.5px var(--accent-border);
+}
+/* 未执行态整行灰化 */
+.step-item.pending {
+  opacity: 0.45;
+}
+.step-item.pending .step-target {
+  color: var(--text-3);
 }
 /* 回滚标记：图标右上角琥珀点（徽章式，替代整圈黄环） */
 .step-rollback-dot {
@@ -198,12 +204,5 @@ function onSelect() {
 }
 .step-item.active .step-duration {
   color: var(--text-3);
-}
-.step-fail-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--fail);
 }
 </style>

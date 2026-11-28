@@ -208,6 +208,7 @@ export function buildDump(runJson, opts = {}) {
   if (Array.isArray(run.networkTimeline)) dump.networkTimeline = run.networkTimeline;
   if (Array.isArray(run.assertions)) dump.assertions = run.assertions;
   if (Array.isArray(run.rollbacks)) dump.rollbacks = run.rollbacks;
+  if (Array.isArray(run.engineLog)) dump.engineLog = run.engineLog;
   return dump;
 }
 
