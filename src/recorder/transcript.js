@@ -1,23 +1,71 @@
 // 模型交互 transcript 落盘：每次 LLM 请求/响应追加一行 JSON 到 <runDir>/transcript.jsonl。
+// 覆盖两条路径：
+//   1. createChatClient（VLM定位/doctor/cmdAsk）—— HTTP 级完整记录
+//   2. session.subscribe（agent 主循环）—— message_end 事件提取 assistant 消息
 // run 结束后文件保留，供排查 prompt/response/token 用量/耗时；写入失败由调用方吞掉，不阻断主流程。
 
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * 创建 transcript 写入器。首行写一条 meta 说明覆盖范围（session.prompt 路径暂未捕获）。
+ * 创建 transcript 写入器。
  * @param {string} runDir - run 目录路径（不存在时自动创建）
  * @returns {(entry: object) => void} transcriptWriter(entry)：每条记录序列化为一行 JSON 追加
  */
 export function createTranscriptWriter(runDir) {
   const filePath = join(runDir, 'transcript.jsonl');
   mkdirSync(runDir, { recursive: true });
-  // 头部 meta：声明本文件的捕获边界，避免排查时误以为覆盖了全部模型交互
   appendFileSync(filePath, JSON.stringify({
     type: 'meta',
-    note: '本文件仅记录 createChatClient 路径的模型交互（VLM定位/doctor/cmdAsk）。agent 主循环(session.prompt)的交互暂未捕获。',
+    note: '覆盖 createChatClient（VLM/doctor）+ agent 主循环（session.subscribe message_end）两条路径的全部模型交互。',
   }) + '\n');
   return (entry) => {
-    appendFileSync(filePath, JSON.stringify(entry) + '\n');
+    try { appendFileSync(filePath, JSON.stringify(entry) + '\n'); } catch { /* 写入失败不阻断 */ }
   };
+}
+
+/**
+ * 订阅 agent session 事件，将每轮 assistant 回复写入 transcript。
+ * 捕获 message_end 事件中的 AssistantMessage（含 usage/model/durationMs/content）。
+ * @param {object} session - AgentSession 实例（需有 subscribe 方法）
+ * @param {(entry: object) => void} writer - transcriptWriter
+ * @param {object} [ctx] - 运行上下文（取 currentStepIndex 关联步骤）
+ * @returns {() => void} unsubscribe 函数
+ */
+export function subscribeAgentTranscript(session, writer, ctx = {}) {
+  if (!session || typeof session.subscribe !== 'function' || !writer) return () => {};
+  let turnStartTs = 0;
+  const unsubscribe = session.subscribe((event) => {
+    try {
+      if (event.type === 'turn_start') {
+        turnStartTs = Date.now();
+      }
+      if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
+        const msg = event.message;
+        // 提取文本内容（跳过 thinking/toolCall，只记最终交付文本）
+        const textParts = (msg.content || [])
+          .filter((c) => c.type === 'text')
+          .map((c) => c.text)
+          .join('\n');
+        // 提取工具调用摘要
+        const toolCalls = (msg.content || [])
+          .filter((c) => c.type === 'toolCall')
+          .map((c) => ({ name: c.name, args: c.arguments }));
+        writer({
+          type: 'agent_turn',
+          timestamp: new Date().toISOString(),
+          stepIndex: ctx.currentStepIndex ?? null,
+          model: msg.model || null,
+          responseModel: msg.responseModel || null,
+          durationMs: msg.durationMs ?? (turnStartTs ? Date.now() - turnStartTs : null),
+          usage: msg.usage || null,
+          stopReason: msg.stopReason || null,
+          text: textParts || null,
+          toolCalls: toolCalls.length ? toolCalls : null,
+          thinkingLevel: msg.thinkingLevel || null,
+        });
+      }
+    } catch { /* transcript 写入失败不阻断 agent 循环 */ }
+  });
+  return unsubscribe;
 }
