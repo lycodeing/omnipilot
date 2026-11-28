@@ -569,6 +569,7 @@ async function assembleModelClient(ctx, modelConfig) {
     } catch { /* transcript 初始化失败不阻断用例 */ }
   }
   ctx.chat = createChatClient({ url: modelConfig.url, key: modelConfig.key, model: modelConfig.name, transcriptWriter });
+  ctx._transcriptWriter = transcriptWriter; // assembleAgentSession 订阅 agent 主循环用
   ctx.modelCfg = modelConfig; // 视觉作答（tap_each_row 缺省形态）需要坐标族
   ctx.vlm = await buildVlmLocate(ctx, modelConfig);
   return { model: built.model, modelRuntime: built.modelRuntime };
@@ -633,6 +634,13 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
     modelRuntime,
     tools: runTools,
   });
+  // agent 主循环 transcript：订阅 session 事件，每轮 assistant 回复写 transcript.jsonl
+  if (ctx._transcriptWriter) {
+    try {
+      const { subscribeAgentTranscript } = await import('../src/recorder/transcript.js');
+      subscribeAgentTranscript(session, ctx._transcriptWriter, ctx);
+    } catch { /* 订阅失败不阻断用例 */ }
+  }
   // 上下文治理执行后端（评审 C-A1）：四道治理经 appendContextEdit 对实际请求生效，
   // 持久化历史保留原文（append-only）。旧原地改写 state.messages 的版本被 SDK
   // 请求前投影重建覆盖，治理从未到达模型——governor 是唯一执行路径。
