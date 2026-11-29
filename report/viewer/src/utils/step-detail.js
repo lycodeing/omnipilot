@@ -18,16 +18,26 @@ export function classifyStep(type) {
 
 /**
  * 解析 aiAssert 的 thought JSON → { passed, reason }。
- * 非 JSON 或无 passed 字段时返回 null。
+ * 支持裸 JSON、markdown 围栏 JSON、纯文本关键词兜底（P1-8）。
  * @param {string} thought
  * @returns {{passed:boolean, reason:string}|null}
  */
 export function parseAssertVerdict(thought) {
-  if (!thought || !thought.trim().startsWith('{')) return null
-  try {
-    const obj = JSON.parse(thought)
-    if (obj && typeof obj.passed === 'boolean') return obj
-  } catch { /* not JSON */ }
+  if (!thought) return null
+  let text = thought.trim()
+  // 剥离 markdown 围栏
+  const fenceMatch = /```(?:json)?\s*\n?([\s\S]*?)\n?```/.exec(text)
+  if (fenceMatch) text = fenceMatch[1].trim()
+  // 尝试 JSON 解析
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text)
+      if (obj && typeof obj.passed === 'boolean') return obj
+    } catch { /* not valid JSON, fall through */ }
+  }
+  // 纯文本关键词兜底（与引擎 parseVerdict 同口径）
+  if (/^(通过|pass|true|yes|成功)/i.test(text)) return { passed: true, reason: text }
+  if (/^(失败|fail|false|no|不通过|未通过)/i.test(text)) return { passed: false, reason: text }
   return null
 }
 

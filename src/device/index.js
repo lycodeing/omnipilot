@@ -234,7 +234,7 @@ async function pollUntilAnyVisible(selectors, { timeoutMs, intervalMs, dumpTree,
   let dumps = 0;
   const startedAt = Date.now();
   try {
-    const cachedTree = await dumpTree(); // cacheable：首轮吃缓存
+    const cachedTree = await dumpTree({ timeoutMs: remainingDumpBudgetMs(timeoutMs, startedAt) }); // cacheable：首轮吃缓存，预算下传防穿透
     dumps++;
     const hit = await matchAnySelectorOnScreen(flattenNodes(cachedTree.nodes), selectors, getSize, prefixedMatched);
     if (hit) return { appeared: true, dumps, matched: hit.matched, inWebView: hit.inWebView };
@@ -435,7 +435,7 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
     if (doClear) await yadb.clearAndType(expectedText);
     else await yadb.type(expectedText);
     beforeAction();
-    let tree = await dumpTree({ fresh: true }); // 回读校验强制用新树（§5.4.5）
+    let tree = await dumpTree({ fresh: true, timeoutMs: 15_000 }); // 回读校验：动作后确认场景给宽预算（P1-3）
     let flatNodes = flattenNodes(tree.nodes);
     let readBack = readTextAt(flatNodes, point);
     const nodeAtPoint = findNodeAtPoint(flatNodes, point);
@@ -449,7 +449,7 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
       await adb.shell(`input text ${buildInputTextArgument(expectedText)}`).catch(() => {});
       usedFallback = true;
       beforeAction();
-      tree = await dumpTree({ fresh: true });
+      tree = await dumpTree({ fresh: true, timeoutMs: 15_000 });
       flatNodes = flattenNodes(tree.nodes);
       readBack = readTextAt(flatNodes, point);
     }
@@ -536,7 +536,7 @@ async function performScrollSwipe(adb, direction, size, distancePct) {
 async function scrollImpl({ adb, getSize, dumpTree, screencap, beforeAction, getLastTreeHash }, direction, { max = DEFAULT_SCROLL_MAX, stopWhenNoChange = true, distancePct = null } = {}) {
   const size = await getSize();
   const normalizedDirection = normalizeScrollDirection(direction);
-  const hashNow = async () => (await dumpTree({ fresh: true })).hash;
+  const hashNow = async () => (await dumpTree({ fresh: true, timeoutMs: 15_000 })).hash;
   let previousSignature = await captureScreenSignature(screencap);
   // 树基线：优先复用跨调用基线 lastTreeHash（0 dump，调用方通常刚 dump 过）。
   // 没有基线时必须**在首次 swipe 之前**补一次——否则"签名没变"无法证明"没动"，
@@ -613,7 +613,7 @@ async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direct
   const size = await getSize().catch(() => null);
   for (let stepIndex = 0; stepIndex < max; stepIndex++) {
     let flatNodes = [];
-    try { flatNodes = flattenNodes((await dumpTree({ fresh: true })).nodes); } catch (error) { result.error = `dump 失败: ${errorMessage(error)}`; return result; }
+    try { flatNodes = flattenNodes((await dumpTree({ fresh: true, timeoutMs: 15_000 })).nodes); } catch (error) { result.error = `dump 失败: ${errorMessage(error)}`; return result; }
     const webViewPresent = hasWebViewContainer(flatNodes);
     const isVisibleTarget = (node) => matchNode(node, selector)
       && hasUsableBounds(node, webViewPresent)

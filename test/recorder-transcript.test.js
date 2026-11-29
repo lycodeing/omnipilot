@@ -29,7 +29,7 @@ describe('createTranscriptWriter', () => {
     const entries = readEntries(runDir);
     assert.equal(entries.length, 3);
     assert.equal(entries[0].type, 'meta');
-    assert.match(entries[0].note, /session\.prompt/);
+    assert.match(entries[0].note, /session\.subscribe/);
     assert.equal(entries[1].prompt, '第一条');
     assert.equal(entries[2].prompt, '第二条');
   });

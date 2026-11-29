@@ -74,28 +74,24 @@ export async function initializeApp(device, {
     { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
   );
 
-  // monkey 对部分 App（如 uni-app）不可靠：poll 超时后用 device.launch 显式指定 activity 再等一轮
+  // monkey 对部分 App（如 uni-app）不可靠：poll 超时后复用 device.launch 的 resolve 路径再等一轮
   if (!ready) {
     executedSteps.push(`poll-timeout-${launchWaitMs}ms`);
     try {
-      // 通过 dumpsysPackage 解析 launcher activity，再用 am start 显式拉起
-      const pkgInfo = await device.dumpsysPackage(packageName);
-      const activityMatch = /([a-zA-Z0-9_.]+\/[a-zA-Z0-9_.]+)\s+filter/.exec(String(pkgInfo));
-      if (activityMatch) {
-        const component = activityMatch[1];
-        const fallbackLaunch = await device.launch(component);
-        if (fallbackLaunch.ok) {
-          executedSteps.push('am-start-fallback');
-          ready = await pollUntil(
-            async () => {
-              try {
-                const fg = await device.foreground();
-                return fg?.package === packageName;
-              } catch { return false; }
-            },
-            { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
-          );
-        }
+      // device.launch(packageName) 内部已实现 cmd package resolve-activity → am start CLEAR_TOP，
+      // 比自行正则解析 dumpsys 更可靠（P1-6：避免取到非 LAUNCHER filter / $InnerClass 匹配失败）
+      const fallbackLaunch = await device.launch(packageName);
+      if (fallbackLaunch.ok) {
+        executedSteps.push('am-start-fallback');
+        ready = await pollUntil(
+          async () => {
+            try {
+              const fg = await device.foreground();
+              return fg?.package === packageName;
+            } catch { return false; }
+          },
+          { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
+        );
       }
     } catch { /* resolve 失败不阻断，后续步骤会自行报错 */ }
   }

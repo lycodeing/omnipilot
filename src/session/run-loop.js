@@ -485,7 +485,7 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
     // 非 WebView 元素：树命中即可信，直接放行
     if (!lastWaitResult.inWebView) { confirmed = true; break; }
     // WebView 元素：视觉确认（最多 MAX_VISUAL_CONFIRM_ROUNDS 轮）
-    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) { confirmed = true; break; }
+    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) break;
     confirmRounds++;
     const confirmShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
     if (!confirmShot) { confirmed = true; break; }
@@ -833,6 +833,9 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     }
     const step = steps[stepIndex];
     ctx.currentStepIndex = stepIndex;
+    // 本步开始时的记账快照：用于 fail-fast 判断本步是否有新增失败记录
+    const stepCountBefore = recorder.stepCount;
+    const engineFailedBefore = engineFailed;
     // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
     if (!flags.quiet) {
       const target = step.text || step.target || step.type;
@@ -953,17 +956,20 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       try { session.refreshContext?.(); } catch { /* 刷新失败不阻断（下轮 prompt 请求侧仍用投影） */ }
     }
 
-    // 步骤失败快速终止：仅当**本步**引擎失败或断言失败时才终止。
-    // engineFailed 是累积标记（某步 MISS 降级也失败时置 true），但后续步骤可能成功
-    // （如降级后 agent 完成了动作）——不能用历史累积标记终止当前成功的步骤。
-    // 改为检查本步 recorder 最后一条记录是否 failed，而非全局 engineFailed。
+    // 步骤失败快速终止：检查本步增量（而非全局累积标记或最后一条记账）。
+    // - engineFailed delta：本步 MISS→VLM 降级成功时 engineFailed 不变（false→false），不触发；
+    //   降级也失败时 false→true，触发。前序步骤的累积 true 不影响本步判断。
+    // - 本步新增记账中的 failed/error：排除 cancelled（用户拒绝）和 [REDACTED（脱敏标记）。
+    // - 断言失败：最后一条断言 passed=false。
     const stopOnFailure = caseObj.stopOnFailure !== false;
     if (stopOnFailure && status === 'pass') {
       const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
-      const lastStep = recorder.lastStepInfo;
-      const thisStepFailed = lastStep && lastStep.result !== 'ok' && lastStep.result !== null;
-      if (thisStepFailed || lastAssertionFailed) {
-        console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${thisStepFailed ? '引擎' : '断言'}），终止后续 ${steps.length - stepIndex - 1} 步`);
+      const engineFailedThisStep = engineFailed && !engineFailedBefore;
+      const newSteps = recorder.stepsSince(stepCountBefore);
+      const thisStepHasFailure = newSteps.some((s) => s.result === 'failed' || s.result === 'error');
+      if (engineFailedThisStep || thisStepHasFailure || lastAssertionFailed) {
+        const reason = lastAssertionFailed ? '断言' : '引擎';
+        console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${reason}），终止后续 ${steps.length - stepIndex - 1} 步`);
         status = 'fail';
         break;
       }
