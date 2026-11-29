@@ -90,6 +90,11 @@ async function cleanupActiveRun(activeRun) {
   await restoreNetwork(activeRun.device, activeRun.ctx).catch(() => {});
   try { await activeRun.ctx?.locateWithCache?.flush?.(); } catch { /* ignore */ }
   try { await activeRun.ctx?.recorder?.flushPending?.(); } catch { /* ignore */ }
+  // N4：中断路径也删凭据文件（与 finalizeRun 同口径，§19.7）
+  if (activeRun.ctx?.secretCalls?.length > 0) {
+    try { const { removeTranscript } = await import('../src/recorder/transcript.js'); removeTranscript(activeRun.ctx.recorder.dir); } catch { /* ignore */ }
+    try { if (activeRun.session?.sessionFile) fs.rmSync(activeRun.session.sessionFile, { force: true }); } catch { /* ignore */ }
+  }
   // 中断也落终态 cancelled（而非留 _partial 增量快照残留）：还原/flush 后、close 前写。
   // 已正常 finish 的 recorder 会抛「不能重复调用」，忽略即可。
   try { await activeRun.ctx?.recorder?.finish?.('cancelled', { exitCode: EXIT_INTERRUPTED }); } catch { /* ignore */ }

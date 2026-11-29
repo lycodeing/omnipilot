@@ -35,9 +35,9 @@ export function parseAssertVerdict(thought) {
       if (obj && typeof obj.passed === 'boolean') return obj
     } catch { /* not valid JSON, fall through */ }
   }
-  // 纯文本关键词兜底（与引擎 parseVerdict 同口径）
-  if (/^(通过|pass|true|yes|成功)/i.test(text)) return { passed: true, reason: text }
-  if (/^(失败|fail|false|no|不通过|未通过)/i.test(text)) return { passed: false, reason: text }
+  // 纯文本关键词兜底（与引擎 parseVerdict 同口径：fail-first 全文搜索）
+  if (/(失败|fail|false|不通过|未通过|没有|无法|不存在|缺失|missing|not found|error)/i.test(text)) return { passed: false, reason: text }
+  if (/(通过|pass|true|yes|成功|符合|满足|可见|存在)/i.test(text)) return { passed: true, reason: text }
   return null
 }
 
