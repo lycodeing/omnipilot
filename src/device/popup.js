@@ -36,13 +36,13 @@ export function isDialogRootPkg(pkg) {
 // 真实权限框必然含 允许/同意（Allow/Agree）类短语之一，检测子集足够。
 export const POPUP_WORD_PACKS = {
   zh: {
-    allowTexts: ['始终允许', '仅在使用时允许', '允许', '同意', '确定', '知道了', '好的', '继续'],
-    detectTexts: ['始终允许', '仅在使用时允许', '允许', '同意'],
+    allowTexts: ['始终允许', '仅在使用时允许', '允许', '同意并接受', '同意', '等待', '确定', '知道了', '好的', '继续'],
+    detectTexts: ['始终允许', '仅在使用时允许', '允许', '同意并接受', '同意'],
   },
   en: {
     // 长语在前：'Allow only while using the app' 含 'Allow'，优先精确长词避免语义含混
-    allowTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree', 'OK', 'Got it', 'Continue'],
-    detectTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree'],
+    allowTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree and accept', 'Agree', 'Wait', 'OK', 'Got it', 'Continue'],
+    detectTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree and accept', 'Agree'],
   },
 };
 
@@ -162,12 +162,20 @@ export async function detectDialog(device) {
 
 // App 内嵌权限框检测：locale 文案包（严格子集）+ 复合判据（文本命中且可点链成立）。
 // tree 可复用调用方已 dump 的树。
+// ANR 弹窗（"XX isn't responding" + Wait/Close app）也在此检测：点 Wait 而非 Close。
 async function treeScan(device, fg, tree = null) {
   try {
     const t = tree ?? (await device.dumpTree({ timeoutMs: 3000 }));
     const { detectTexts } = await devicePopupTexts(device);
     if (hasClickableAllowText(t?.nodes, detectTexts)) {
       return { detected: true, reason: 'allow-button-visible', pkg: fg?.package ?? null };
+    }
+    // ANR 检测：树中含 "isn't responding"/"无响应" 且有 "Wait"/"等待" 按钮
+    const flat = flattenNodes(t?.nodes);
+    const hasAnrText = flat.some((n) => /isn't responding|无响应|没有响应/i.test(String(n.text || '')));
+    const hasWaitBtn = flat.some((n) => /^(Wait|等待)$/i.test(String(n.text || '').trim()) && n.clickable !== false);
+    if (hasAnrText && hasWaitBtn) {
+      return { detected: true, reason: 'anr-dialog', pkg: fg?.package ?? null };
     }
   } catch { /* dump 失败不阻断 */ }
   return { detected: false, reason: null, pkg: fg?.package ?? null };
