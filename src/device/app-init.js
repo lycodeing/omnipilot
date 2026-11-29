@@ -65,7 +65,7 @@ export async function initializeApp(device, {
   }
 
   // 条件轮询等待首页就绪（前台包名匹配），非固定盲等
-  const ready = await pollUntil(
+  let ready = await pollUntil(
     async () => {
       try {
         const foreground = await device.foreground();
@@ -74,7 +74,33 @@ export async function initializeApp(device, {
     },
     { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
   );
-  executedSteps.push(ready ? 'poll-ready' : `poll-timeout-${launchWaitMs}ms`);
+
+  // monkey 对部分 App（如 uni-app）不可靠：poll 超时后用 device.launch 显式指定 activity 再等一轮
+  if (!ready) {
+    executedSteps.push(`poll-timeout-${launchWaitMs}ms`);
+    try {
+      // 通过 dumpsysPackage 解析 launcher activity，再用 am start 显式拉起
+      const pkgInfo = await device.dumpsysPackage(packageName);
+      const activityMatch = /([a-zA-Z0-9_.]+\/[a-zA-Z0-9_.]+)\s+filter/.exec(String(pkgInfo));
+      if (activityMatch) {
+        const component = activityMatch[1];
+        const fallbackLaunch = await device.launch(component);
+        if (fallbackLaunch.ok) {
+          executedSteps.push('am-start-fallback');
+          ready = await pollUntil(
+            async () => {
+              try {
+                const fg = await device.foreground();
+                return fg?.package === packageName;
+              } catch { return false; }
+            },
+            { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
+          );
+        }
+      }
+    } catch { /* resolve 失败不阻断，后续步骤会自行报错 */ }
+  }
+  executedSteps.push(ready ? 'poll-ready' : 'poll-failed');
 
   // 仅 clearData 模式需要重置无障碍服务（force-stop 杀了 uia2）
   if (clearData && resetAccessibility) {
