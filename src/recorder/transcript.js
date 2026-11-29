@@ -35,26 +35,26 @@ export function createTranscriptWriter(runDir) {
 export function subscribeAgentTranscript(session, writer, ctx = {}) {
   if (!session || typeof session.subscribe !== 'function' || !writer) return () => {};
   let turnStartTs = 0;
+  let turnStepIndex = null; // turn_start 时快照 stepIndex，避免 message_end 时已切到下一步
   const unsubscribe = session.subscribe((event) => {
     try {
       if (event.type === 'turn_start') {
         turnStartTs = Date.now();
+        turnStepIndex = ctx.currentStepIndex ?? null;
       }
       if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
         const msg = event.message;
-        // 提取文本内容（跳过 thinking/toolCall，只记最终交付文本）
         const textParts = (msg.content || [])
           .filter((c) => c.type === 'text')
           .map((c) => c.text)
           .join('\n');
-        // 提取工具调用摘要
         const toolCalls = (msg.content || [])
           .filter((c) => c.type === 'toolCall')
           .map((c) => ({ name: c.name, args: c.arguments }));
         writer({
           type: 'agent_turn',
           timestamp: new Date().toISOString(),
-          stepIndex: ctx.currentStepIndex ?? null,
+          stepIndex: turnStepIndex,
           model: msg.model || null,
           responseModel: msg.responseModel || null,
           durationMs: msg.durationMs ?? (turnStartTs ? Date.now() - turnStartTs : null),

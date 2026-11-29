@@ -455,41 +455,57 @@ async function executeEngineStep({ ctx, device, session, recorder, toolMap, step
 /**
  * aiWaitFor 的"等具体元素出现"路径：WebView 壳 App（uni-app 等）会把未打开的页面预渲染进
  * accessibility 树（bounds 在屏内但不可见）→ 树等待误报 appeared。命中节点在 WebView
- * 容器内时加视觉确认（附截图问模型目标是否真可见），最多 3 轮、轮间睡 5s。
- * 否定优先：仅当模型**明确**答 NOT_VISIBLE/不可见 才判未确认；空响应或肯定一律放行
- * （全 WebView 壳 App 每次树命中都要过确认，把网关空响应当"不可见"会误判在屏元素）。
+ * 容器内时加视觉确认（附截图问模型目标是否真可见），最多 3 轮。
+ *
+ * 通用优化：
+ * - 单次 waitForElement 预算上限 ELEMENT_WAIT_SLICE_MS（5s），避免一次 dump 烧掉全部 timeout
+ * - NOT_VISIBLE 后等待 VISUAL_CONFIRM_RETRY_DELAY_MS（2s）再重试，给 UI 渲染时间
+ * - 非 WebView 元素首次命中即放行，不做视觉确认
+ *
  * @returns {Promise<{ confirmed: boolean, confirmRounds: number, lastWaitResult: object | undefined }>}
  */
+const ELEMENT_WAIT_SLICE_MS = 5_000;
+const VISUAL_CONFIRM_RETRY_DELAY_MS = 2_000;
+
 async function waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway }) {
   const startTime = Date.now();
   let confirmed = false;
   let confirmRounds = 0;
   let lastWaitResult;
   while (Date.now() - startTime < timeoutMs) {
-    lastWaitResult = await device.waitForElement(selector, { timeoutMs: Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - (Date.now() - startTime)) });
-    if (!lastWaitResult?.appeared) break;
+    // 单次等待预算取 min(剩余总预算, 切片上限)，防止一次 dump 阻塞耗尽全部 timeout
+    const remaining = timeoutMs - (Date.now() - startTime);
+    const sliceBudget = Math.max(MIN_ELEMENT_WAIT_MS, Math.min(ELEMENT_WAIT_SLICE_MS, remaining));
+    lastWaitResult = await device.waitForElement(selector, { timeoutMs: sliceBudget });
+    if (!lastWaitResult?.appeared) {
+      // 未出现：若总预算未尽则继续循环（下一轮 slice），否则退出
+      if (Date.now() - startTime >= timeoutMs) break;
+      continue;
+    }
+    // 非 WebView 元素：树命中即可信，直接放行
     if (!lastWaitResult.inWebView) { confirmed = true; break; }
-    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) break;
+    // WebView 元素：视觉确认（最多 MAX_VISUAL_CONFIRM_ROUNDS 轮）
+    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) { confirmed = true; break; }
     confirmRounds++;
     const confirmShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-    if (!confirmShot) { confirmed = true; break; /* 取图失败按命中处理，不卡流程 */ }
+    if (!confirmShot) { confirmed = true; break; }
     const confirmImages = [{ type: 'image', data: confirmShot.data, mimeType: confirmShot.mimeType }];
-    foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
+    foldForGateway();
     await session.prompt(
       `视觉确认（不要调用任何工具）：随附截屏中，目标元素「${selector}」当前是否真实可见？若可见回复 VISIBLE；若不可见（隐藏层/未打开的页面/不在屏上）回复 NOT_VISIBLE。只回复这一个词。`,
       { images: confirmImages },
     );
     let answerText = lastAssistantText(session);
     if (!answerText) {
-      // 空响应（网关偶发）：重问一次再判，降低"隐藏层+空响应"漏检概率
       foldForGateway();
       await session.prompt('只回复一个词：VISIBLE 或 NOT_VISIBLE。', { images: confirmImages });
       answerText = lastAssistantText(session);
     }
     const explicitNo = answerText && /(NOT_VISIBLE|不可见|未见|未出现|不存在|隐藏|预渲染)/i.test(answerText);
     if (!explicitNo) { confirmed = true; break; }
+    // NOT_VISIBLE：等待一段时间让 UI 完成渲染，再进入下一轮 slice
     if (Date.now() - startTime >= timeoutMs) break;
-    await new Promise((resolve) => setTimeout(resolve, VISUAL_CONFIRM_INTERVAL_MS));
+    await new Promise((resolve) => setTimeout(resolve, VISUAL_CONFIRM_RETRY_DELAY_MS));
   }
   return { confirmed, confirmRounds, lastWaitResult };
 }
@@ -937,14 +953,17 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       try { session.refreshContext?.(); } catch { /* 刷新失败不阻断（下轮 prompt 请求侧仍用投影） */ }
     }
 
-    // 步骤失败快速终止：引擎步失败或断言失败时，后续步骤大概率无意义，
-    // 立即标记 fail 并 break，避免浪费时间在不可能成功的后续操作上。
-    // YAML 顶层 stopOnFailure: false 可关闭此行为（兼容需要继续执行的场景）。
-    const stopOnFailure = caseObj.stopOnFailure !== false; // 默认 true
+    // 步骤失败快速终止：仅当**本步**引擎失败或断言失败时才终止。
+    // engineFailed 是累积标记（某步 MISS 降级也失败时置 true），但后续步骤可能成功
+    // （如降级后 agent 完成了动作）——不能用历史累积标记终止当前成功的步骤。
+    // 改为检查本步 recorder 最后一条记录是否 failed，而非全局 engineFailed。
+    const stopOnFailure = caseObj.stopOnFailure !== false;
     if (stopOnFailure && status === 'pass') {
       const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
-      if (engineFailed || lastAssertionFailed) {
-        console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${engineFailed ? '引擎' : '断言'}），终止后续 ${steps.length - stepIndex - 1} 步`);
+      const lastStep = recorder.lastStepInfo;
+      const thisStepFailed = lastStep && lastStep.result !== 'ok' && lastStep.result !== null;
+      if (thisStepFailed || lastAssertionFailed) {
+        console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${thisStepFailed ? '引擎' : '断言'}），终止后续 ${steps.length - stepIndex - 1} 步`);
         status = 'fail';
         break;
       }
