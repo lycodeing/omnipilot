@@ -668,6 +668,10 @@ async function finalizeRun({ ctx, session, recorder, persist, status, caseObj, f
   if (ctx.secretCalls.length > 0 && persist.strategy !== 'fresh' && session.sessionFile) {
     try { fs.rmSync(session.sessionFile, { force: true }); console.warn('检测到 secret_get/sms_read 调用，已删除会话文件（凭据不落盘）'); } catch { /* ignore */ }
   }
+  // transcript 同口径：含凭据的模型交互记录不得留盘（P0-2 安全修复）
+  if (ctx.secretCalls.length > 0 && ctx.recorder?.dir) {
+    try { const { removeTranscript } = await import('../src/recorder/transcript.js'); removeTranscript(ctx.recorder.dir); } catch { /* ignore */ }
+  }
   recorder.setEngineLog(ctx.engineLog); // 引擎步记录落 run.json（失败排查依据）
   await recorder.finish(status === 'pass' ? 'pass' : status, { exitCode: status === 'pass' ? EXIT_PASS : status === 'fail' ? EXIT_CASE_FAIL : EXIT_ENV_ERROR });
   session.dispose?.();

@@ -574,7 +574,7 @@ test('通道决策：uia2 无 hierarchy（槽被占）→ 有界重试，绝不�
   const stub = makeUia2Stub({ sourceImpl: async () => '<?xml version="1.0"?><hierarchy rotation="0"/>' });
   const device = await createDeviceWithExecutor({ serial: 'test', exec, uia2: stub, waitReady: false });
   await assert.rejects(
-    () => device.dumpTree({ fresh: true }),
+    () => device.dumpTree({ fresh: true, timeoutMs: 30_000 }),
     /UiAutomation 槽被 uia2 占用/,
   );
   assert.equal(exec.calls.filter((c) => c.includes('uiautomator dump')).length, 0, '槽被占时 legacy 是死路，不得触碰');

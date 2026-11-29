@@ -185,7 +185,10 @@ function seekToTask(taskId) {
   const seg = layoutRef.value.segments.find((s) => s && s.script && s.script.taskId === taskId)
   if (seg) engine.seekTo(seg.startFrame)
 }
-defineExpose({ seekToTask })
+function pause() {
+  if (engine && playing.value) { engine.pause(); playing.value = false }
+}
+defineExpose({ seekToTask, pause })
 
 function enterFullscreen() {
   const el = stageRef.value

@@ -63,17 +63,19 @@ export function createDumpChannels({ adb, uia2 }) {
     if (uia2 && slotHeldError) {
       const pid = await uia2.serverPid().catch(() => null);
       if (pid) {
-        // 等过退避期，然后给一次 60s 的 uia2 重试（页面在退避期间继续渲染，往往能出树）
+        // 等过退避期，然后给一次 uia2 重试（页面在退避期间继续渲染，往往能出树）
+        // 退避等待受本次 dump 预算约束：不能睡超剩余预算（P1-1 穿透修复）
         const remain = Math.max(0, uia2DeadUntil - Date.now());
-        if (remain > 0) await new Promise((r) => setTimeout(r, Math.min(remain, 10_000)));
+        const budgetRemain = budgetMs != null ? Math.max(0, budgetMs - (Date.now() - dumpT0)) : Infinity;
+        if (remain > 0 && budgetRemain > 0) await new Promise((r) => setTimeout(r, Math.min(remain, 10_000, budgetRemain)));
         // 重试前不清零退避：清零后若重试仍失败，uia2DeadUntil 会停在 0，
         // 下次 dumpTree 直接跳过退避（Date.now() >= 0 恒真）→ 立刻再付
         // 10s 等待 + 60s source 超时，正是这段退避本要避免的 ≈140s/次成本。
         try {
-          // 重试预算同样受本次 dump 预算约束：用剩余量而非全量——uia2 首次尝试与退避等待
-          // 已消耗部分预算，重试再取满额会击穿总预算（C-A2）。
-          // 下限 3s：剩余预算不足时给 uia2 一个最小可用窗口（500ms 必超时，毫无意义）。
-          const retryBudget = budgetMs != null ? Math.max(3_000, budgetMs - (Date.now() - dumpT0)) : 60_000;
+          // 重试预算受本次 dump 预算约束；预算耗尽则不再重试（P1-1 穿透修复）
+          const retryRemain = budgetMs != null ? budgetMs - (Date.now() - dumpT0) : 60_000;
+          if (retryRemain <= 0) throw new Error(`dump 预算耗尽（${budgetMs}ms），跳过 uia2 重试`);
+          const retryBudget = Math.max(3_000, retryRemain);
           const xml = await uia2.source({ timeoutMs: retryBudget });
           if (xml.includes('</hierarchy>')) {
             uia2DeadUntil = 0;   // 成功才解除退避

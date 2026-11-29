@@ -116,8 +116,9 @@ function onSelectTask(executionIndex, taskId) {
   })
 }
 
-// 返回总览：清空选中步骤，播放器停在当前帧
+// 返回总览：暂停播放器 + 清空选中步骤（P1-9：防止 task-change 立即重设 taskId）
 function backToOverview() {
+  if (playerRef.value) playerRef.value.pause()
   currentTaskId.value = null
 }
 </script>

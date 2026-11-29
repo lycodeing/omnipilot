@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { initializeApp } from '../src/device/app-init.js';
 
 /** 构造 mock device，记录调用顺序 */
-function makeMockDevice({ terminateOk = true, clearOk = true, launchOk = true } = {}) {
+function makeMockDevice({ terminateOk = true, clearOk = true, launchOk = true, foregroundPkg = 'com.example.app' } = {}) {
   const calls = [];
   return {
     calls,
@@ -20,6 +20,9 @@ function makeMockDevice({ terminateOk = true, clearOk = true, launchOk = true } 
     async launch(packageName) {
       calls.push(['launch', packageName]);
       return launchOk ? { ok: true } : { ok: false, error: 'launch failed' };
+    },
+    async foreground() {
+      return { package: foregroundPkg };
     },
   };
 }

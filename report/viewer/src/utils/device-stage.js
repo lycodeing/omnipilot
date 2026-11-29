@@ -96,7 +96,14 @@ export function resolveStageProfile(deviceMeta, deviceType) {
   for (const strategy of Object.values(STRATEGIES)) {
     if (strategy.match(size)) return strategy.profile(size)
   }
-  return { ...FALLBACK_PROFILE }
+  // P1-7：未匹配任何策略时用真实尺寸计算 aspect，而非一律竖屏兜底
+  return {
+    aspect: size.w / size.h,
+    orientation: inferOrientation(size.w, size.h),
+    maxWidthVw: size.w >= size.h ? 52 : 38,
+    minWidthPx: size.w >= size.h ? 400 : 260,
+    label: '未知设备',
+  }
 }
 
 /**

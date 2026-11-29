@@ -3,8 +3,9 @@
 //   1. createChatClient（VLM定位/doctor/cmdAsk）—— HTTP 级完整记录
 //   2. session.subscribe（agent 主循环）—— message_end 事件提取 assistant 消息
 // run 结束后文件保留，供排查 prompt/response/token 用量/耗时；写入失败由调用方吞掉，不阻断主流程。
+// 安全：检测到 secretCalls 时 finalizeRun 会删除本文件（与会话文件同口径，§19.7）。
 
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -19,9 +20,19 @@ export function createTranscriptWriter(runDir) {
     type: 'meta',
     note: '覆盖 createChatClient（VLM/doctor）+ agent 主循环（session.subscribe message_end）两条路径的全部模型交互。',
   }) + '\n');
-  return (entry) => {
+  const writer = (entry) => {
     try { appendFileSync(filePath, JSON.stringify(entry) + '\n'); } catch { /* 写入失败不阻断 */ }
   };
+  writer.filePath = filePath; // 供 finalizeRun 删除用
+  return writer;
+}
+
+/**
+ * 删除 transcript 文件（凭据安全：检测到 secret_get/sms_read 调用时与会话文件同删）。
+ * @param {string} runDir - run 目录路径
+ */
+export function removeTranscript(runDir) {
+  try { rmSync(join(runDir, 'transcript.jsonl'), { force: true }); } catch { /* 删除失败不阻断 */ }
 }
 
 /**

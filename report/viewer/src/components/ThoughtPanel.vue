@@ -118,6 +118,11 @@ const rawEngineLog = computed(() => stepEngineLog.value.length ? safeJsonStringi
             <span class="v-tag">依据 · {{ matchedAssertion.evidenceSource === 'dataset' ? '数据集' : '屏幕' }}</span>
           </div>
         </div>
+        <!-- P1-8：纯文本判定兜底（parseAssertVerdict 返回 null 时显示原文） -->
+        <div v-if="!assertVerdict && displayThought" class="sd-section">
+          <span class="sd-section-title">模型判定</span>
+          <p class="sd-thought">{{ displayThought }}</p>
+        </div>
         <!-- 失败错误 -->
         <div v-if="failed && errorMessage" class="error-card">
           <span class="error-label">执行错误</span>
