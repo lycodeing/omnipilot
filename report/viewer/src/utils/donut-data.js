@@ -111,14 +111,13 @@ export function aggregateLocateStrategy(tasks, strategyColors = {}) {
 
 /**
  * SVG 弧线路径生成（纯几何计算）。
- * @param {number} cx - 圆心 x
- * @param {number} cy - 圆心 y
- * @param {number} r  - 半径
- * @param {number} startPct - 起始百分比 0-100
- * @param {number} endPct   - 结束百分比 0-100
- * @returns {string} SVG path d 属性
+ * pct≥99.99 时用两段半圆避免浮点误差导致整圆不闭合（P2-4）。
  */
 export function arcPath(cx, cy, r, startPct, endPct) {
+  if (endPct - startPct >= 99.99) {
+    // 整圆：两段半圆拼接
+    return `M${cx},${cy - r} A${r},${r} 0 1 1 ${cx},${cy + r} A${r},${r} 0 1 1 ${cx},${cy - r}`
+  }
   const sr = (startPct / 100) * 360 - 90
   const er = (endPct / 100) * 360 - 90
   const a = (sr * Math.PI) / 180
@@ -128,13 +127,18 @@ export function arcPath(cx, cy, r, startPct, endPct) {
 }
 
 /**
- * 毫秒 → 人类可读时长。
+ * 毫秒 → 人类可读时长（单一实现，P2-3 进位修复）。
  * @param {number} ms
  * @returns {string}
  */
 export function formatDuration(ms) {
   const n = Number(ms)
   if (!Number.isFinite(n) || n < 0) return '—'
-  if (n >= 60000) return `${Math.floor(n / 60000)}m${Math.round((n % 60000) / 1000)}s`
+  if (n >= 60000) {
+    const totalSec = Math.round(n / 1000)
+    const m = Math.floor(totalSec / 60)
+    const s = totalSec % 60
+    return `${m}m${s}s`
+  }
   return `${(n / 1000).toFixed(1)}s`
 }

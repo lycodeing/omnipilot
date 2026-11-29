@@ -55,8 +55,6 @@ const DEFAULT_WAIT_QUIET = 2;
 const MIN_ELEMENT_WAIT_MS = 1500;
 // WebView 视觉确认最大轮数
 const MAX_VISUAL_CONFIRM_ROUNDS = 3;
-// WebView 壳 App 页面加载慢，视觉确认轮间隔放宽到 5s
-const VISUAL_CONFIRM_INTERVAL_MS = 500;
 // aiAssert 会话催答最大轮数（不含 chat 兜底）
 const MAX_ASSERT_NUDGE_ROUNDS = 3;
 // ai/aiQuery 空轮重试最大次数
@@ -946,11 +944,12 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       break;
     } finally {
       pushStepMsgDelta();
-      // 逐步状态日志：每步结束时输出结果/耗时，便于实时观察执行进度
+      // 逐步状态日志：用本步快照判断是否有新记账（P2-8：避免显示上一步结果）
       if (!flags.quiet) {
-        const lastStep = recorder.lastStepInfo;
-        const dur = lastStep ? `${lastStep.durationMs}ms` : '—';
-        const result = lastStep ? (lastStep.result === 'ok' ? '✓' : '✗ ' + (lastStep.result || '?')) : '·';
+        const newSteps = recorder.stepsSince(stepCountBefore);
+        const lastNew = newSteps.length ? newSteps[newSteps.length - 1] : null;
+        const dur = lastNew ? `${lastNew.durationMs}ms` : '—';
+        const result = lastNew ? (lastNew.result === 'ok' ? '✓' : '✗ ' + (lastNew.result || '?')) : '·';
         console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
       }
       // fail-fast 检查放在 finally 中：引擎步/aiWaitFor/sleep/net/回放步走 continue

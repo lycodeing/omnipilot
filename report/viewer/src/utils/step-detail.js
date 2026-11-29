@@ -110,13 +110,32 @@ export function computeSubStats(subSteps) {
 
 /**
  * 按步骤序号过滤引擎日志。
+ * P2-1：engineLog.step 是 YAML stepIndex，taskId 是 recorder step.index。
+ * 纯引擎用例两者对齐；混合用例（agent 步产生多条工具记账）需通过 tasks 数组映射。
  * @param {Array} engineLog
- * @param {string|number} taskId
+ * @param {string|number} taskId - recorder step index
+ * @param {Array} [tasks] - 同 execution 全部任务（用于 YAML index → recorder index 映射）
  * @returns {Array}
  */
-export function filterEngineLog(engineLog, taskId) {
+export function filterEngineLog(engineLog, taskId, tasks = []) {
   const id = Number(taskId)
-  return engineLog.filter((e) => e && Number(e.step) === id)
+  // 找到当前 task 在 tasks 中的位置，推算其对应的 YAML stepIndex
+  // tasks 中每个 task 的 taskId 就是 recorder index；YAML stepIndex 需要反查
+  // 简化方案：engineLog.step 与 taskId 直接匹配（纯引擎步对齐），
+  // 同时匹配 taskId 所在 YAML 步的所有 recorder 子步骤
+  const taskIdx = tasks.findIndex((t) => t && Number(t.taskId) === id)
+  if (taskIdx < 0) return engineLog.filter((e) => e && Number(e.step) === id)
+  // 收集同一 YAML 步产生的所有 recorder indices（连续的同类型子步骤）
+  const yamlStep = tasks[taskIdx]
+  const relatedIds = new Set([id])
+  // 向后收集子步骤（如 tap_each_row → answer_row）
+  for (let i = taskIdx + 1; i < tasks.length; i++) {
+    const t = tasks[i]
+    if (!t) break
+    if (t.type === 'answer_row' && yamlStep.type === 'tap_each_row') relatedIds.add(Number(t.taskId))
+    else break
+  }
+  return engineLog.filter((e) => e && relatedIds.has(Number(e.step)))
 }
 
 /**
@@ -130,14 +149,20 @@ export function safeJsonStringify(v) {
 }
 
 /**
- * 毫秒 → 人类可读时长（步骤详情用，比总览更精细）。
+ * 毫秒 → 人类可读时长（步骤详情用，比总览更精细：保留 ms 级）。
+ * 进位逻辑与 donut-data.formatDuration 一致（P2-3）。
  * @param {number} ms
  * @returns {string}
  */
 export function formatStepDuration(ms) {
   const n = Number(ms)
   if (!Number.isFinite(n) || n < 0) return '—'
-  if (n >= 60000) return `${Math.floor(n / 60000)}m ${Math.round((n % 60000) / 1000)}s`
+  if (n >= 60000) {
+    const totalSec = Math.round(n / 1000)
+    const m = Math.floor(totalSec / 60)
+    const s = totalSec % 60
+    return `${m}m ${s}s`
+  }
   if (n >= 1000) return `${(n / 1000).toFixed(1)}s`
   return `${n}ms`
 }
