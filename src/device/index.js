@@ -642,14 +642,27 @@ async function launchAppImpl(adb, invalidateTreeBaseline, beforeAction, appId) {
   try {
     const trimmedId = String(appId ?? '').trim();
     const [packageName, activityName] = trimmedId.split('/');
-    // 包名白名单：adb shell 走设备端 /bin/sh -c，未校验的包名可携带
-    // "; rm -rf /sdcard" 之类的 shell 元字符。Android 包名只允许字母数字下划线点。
     assertSafePackage(packageName);
     if (activityName) assertSafeActivity(activityName);
-    const output = await adb.shell(activityName
-      ? `am start -n ${packageName}/${activityName}`
-      : `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`);
-    invalidateTreeBaseline(); // 换 App/重启：旧树基线作废
+    // 统一用 am start + CLEAR_TOP|NEW_TASK（0x14000000）：
+    // - 指定 activity 时直接启动该组件并清栈到它
+    // - 仅包名时先 resolve launcher activity，再 am start；resolve 失败兜底 monkey
+    // 相比纯 monkey：CLEAR_TOP 确保回到首页而非停在深层页面（通用，不限特定 App）
+    let cmd;
+    if (activityName) {
+      cmd = `am start -n ${packageName}/${activityName} -f 0x14000000`;
+    } else {
+      const resolved = await adb.shell(
+        `cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${packageName}`,
+        { timeoutMs: 5000 },
+      ).catch(() => '');
+      const component = String(resolved).trim().split('\n').pop().trim();
+      cmd = (component && component.includes('/'))
+        ? `am start -n ${component} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x14000000`
+        : `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`;
+    }
+    const output = await adb.shell(cmd);
+    invalidateTreeBaseline();
     beforeAction();
     const failed = LAUNCH_FAILURE_PATTERN.test(output);
     return { ok: !failed, error: failed ? output.trim().slice(0, SHELL_ERROR_PREVIEW_LENGTH) : null };
@@ -800,18 +813,22 @@ export async function createDeviceWithExecutor({ serial, adbPath = process.env.A
   // timeoutMs：本次 dump 的预算上限（毫秒）。waitFor* 用它把"剩余预算"传下来——
   // 一次 fresh dump 可能耗时 4-155s（uia2 退避/重试路径），不设上限会让
   // waitForElement({timeoutMs:10000}) 实际跑 165s，超出调用方契约。
+  // DEFAULT_DUMP_BUDGET_MS：未显式传 timeoutMs 时的硬上限。防止 busy 态下单次
+  // dump 无限阻塞（实测弹窗动画期 uia2 source 可达 30s+）。超时即抛错，
+  // 上层 locate/waitForElement 捕获后走 VLM 截图降级，不死等 a11y 树。
+  const DEFAULT_DUMP_BUDGET_MS = 8_000;
   async function dumpTree({ fresh = false, timeoutMs = null } = {}) {
     if (!fresh) {
       const hit = cache.peek();
       if (hit) {
         cache.recordHit();
-        // cachedAt：缓存条目生成时刻，供调用方做新鲜度判定（popup 前台派生用）
         return { nodes: hit.nodes, hash: hit.hash, dumpMs: 0, fromCache: true, cachedAt: hit.ts };
       }
     }
     cache.recordMiss();
     const startedAt = Date.now();
-    const xml = await dumpXmlRaw(timeoutMs != null ? { budgetMs: timeoutMs } : undefined);
+    const effectiveBudget = timeoutMs != null ? timeoutMs : DEFAULT_DUMP_BUDGET_MS;
+    const xml = await dumpXmlRaw({ budgetMs: effectiveBudget });
     const dumpMs = Date.now() - startedAt;
     cache.recordDump();
     const text = truncateAtHierarchyEnd(xml);

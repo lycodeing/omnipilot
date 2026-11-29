@@ -72,7 +72,8 @@ export function createDumpChannels({ adb, uia2 }) {
         try {
           // 重试预算同样受本次 dump 预算约束：用剩余量而非全量——uia2 首次尝试与退避等待
           // 已消耗部分预算，重试再取满额会击穿总预算（C-A2）。
-          const retryBudget = budgetMs != null ? Math.max(500, budgetMs - (Date.now() - dumpT0)) : 60_000;
+          // 下限 3s：剩余预算不足时给 uia2 一个最小可用窗口（500ms 必超时，毫无意义）。
+          const retryBudget = budgetMs != null ? Math.max(3_000, budgetMs - (Date.now() - dumpT0)) : 60_000;
           const xml = await uia2.source({ timeoutMs: retryBudget });
           if (xml.includes('</hierarchy>')) {
             uia2DeadUntil = 0;   // 成功才解除退避

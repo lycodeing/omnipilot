@@ -53,10 +53,9 @@ export async function initializeApp(device, {
     }
     executedSteps.push('launch');
   } else {
-    // 轻量模式：通过 device.launch 重启应用（monkey 方式），不 force-stop，
-    // 保留 uia2 instrumentation，避免 VLM 定位全盲。
-    // launch 内部用 monkey -p <pkg> -c LAUNCHER 1，等效于点击桌面图标，
-    // 如果 App 已在运行则切到前台（不会清栈，但配合用例首步 aiWaitFor 可确认首页）。
+    // 轻量模式：不 force-stop、不清数据，保留登录态和 uia2 instrumentation。
+    // 用 am start + CLEAR_TOP|NEW_TASK 强制回到 launcher entry（首页），
+    // 而非 monkey（monkey 只切前台不清栈，App 可能停在深层页面）。
     const launchResult = await device.launch(packageName);
     if (!launchResult.ok) {
       return { ok: false, error: `启动失败: ${launchResult.error}`, steps: executedSteps };
