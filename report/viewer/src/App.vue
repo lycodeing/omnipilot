@@ -6,6 +6,7 @@ import { computed, inject, nextTick, ref } from 'vue'
 import { parseReportDocument } from './composables/useDump.js'
 import { computePassRate } from './utils/pass-rate.js'
 import { resolveStageProfile, stageStyleVars } from './utils/device-stage.js'
+import { formatDuration } from './utils/donut-data.js'
 import Sidebar from './components/Sidebar.vue'
 import Player from './components/Player.vue'
 import ThoughtPanel from './components/ThoughtPanel.vue'
@@ -89,13 +90,6 @@ function toggleTheme() {
 
 function isStr(v) {
   return typeof v === 'string'
-}
-
-function formatDuration(ms) {
-  const n = Number(ms)
-  if (!Number.isFinite(n) || n < 0) return '—'
-  if (n >= 60000) return `${Math.floor(n / 60000)}m ${Math.round((n % 60000) / 1000)}s`
-  return `${(n / 1000).toFixed(1)}s`
 }
 
 // Player 逐帧回报当前 taskId（End 段不发）→ 侧边栏高亮 + 详情面板跟随

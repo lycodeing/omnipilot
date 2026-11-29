@@ -657,7 +657,13 @@ async function launchAppImpl(adb, invalidateTreeBaseline, beforeAction, appId) {
         { timeoutMs: 5000 },
       ).catch(() => '');
       const component = String(resolved).trim().split('\n').pop().trim();
-      cmd = (component && component.includes('/'))
+      // P2-6：resolve 输出也过安全校验（凡进 adb shell 的值都校验）
+      let safeComponent = false;
+      if (component && component.includes('/')) {
+        const [rPkg, rAct] = component.split('/');
+        try { assertSafePackage(rPkg); assertSafeActivity(rAct); safeComponent = true; } catch { /* 非法组件名降级 monkey */ }
+      }
+      cmd = safeComponent
         ? `am start -n ${component} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x14000000`
         : `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`;
     }

@@ -73,7 +73,7 @@ const subSteps = computed(() => extractSubSteps(props.task, props.tasks))
 const subStats = computed(() => computeSubStats(subSteps.value))
 
 // ---- 引擎日志 ----
-const stepEngineLog = computed(() => filterEngineLog(props.engineLog, props.task && props.task.taskId))
+const stepEngineLog = computed(() => filterEngineLog(props.engineLog, props.task && props.task.taskId, props.tasks))
 
 // ---- 错误信息 ----
 const errorMessage = computed(() => {

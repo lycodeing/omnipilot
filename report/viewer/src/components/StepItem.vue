@@ -13,9 +13,11 @@ const emit = defineEmits(['select'])
 
 const failed = computed(() => !!props.task && props.task.status === 'failed')
 // cancelled / error → 未执行态（fail-fast 后跳过的步骤）
+// P2-10：error 是执行异常（已执行但出错），不应标"未执行"；cancelled 才是未执行/用户拒绝
 const pending = computed(
-  () => !!props.task && (props.task.status === 'cancelled' || props.task.status === 'error')
+  () => !!props.task && props.task.status === 'cancelled'
 )
+const errored = computed(() => !!props.task && props.task.status === 'error')
 const passed = computed(() => !!props.task && props.task.status === 'finished')
 
 const label = computed(() => typeLabel((props.task && props.task.type) || ''))
@@ -27,12 +29,13 @@ const STATUS_ICONS = {
   pend: 'M4 8h8',
 }
 const statusIconPath = computed(() => {
-  if (failed.value) return STATUS_ICONS.fail
+  if (failed.value || errored.value) return STATUS_ICONS.fail
   if (pending.value) return STATUS_ICONS.pend
   return STATUS_ICONS.pass
 })
 const statusTitle = computed(() => {
   if (failed.value) return '失败'
+  if (errored.value) return '异常'
   if (pending.value) return '未执行'
   return '成功'
 })
