@@ -485,7 +485,12 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
     // 非 WebView 元素：树命中即可信，直接放行
     if (!lastWaitResult.inWebView) { confirmed = true; break; }
     // WebView 元素：视觉确认（最多 MAX_VISUAL_CONFIRM_ROUNDS 轮）
-    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) break;
+    // N3 补偿：轮数耗尽后不立即判死，再做一次限时树复核（冷启动渲染可能刚好在窗口边缘完成）
+    if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) {
+      const recheck = await device.waitForElement(selector, { timeoutMs: Math.min(3_000, Math.max(500, timeoutMs - (Date.now() - startTime))) });
+      if (recheck?.appeared && !recheck.inWebView) { confirmed = true; }
+      break;
+    }
     confirmRounds++;
     const confirmShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
     if (!confirmShot) { confirmed = true; break; }
@@ -948,35 +953,32 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
         const result = lastStep ? (lastStep.result === 'ok' ? '✓' : '✗ ' + (lastStep.result || '?')) : '·';
         console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
       }
-      await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
-      // 治理后同步 state.messages ← 投影（SDK 公开 API refreshContext，即 _refreshFinalizedContext）。
-      // appendContextEdit 不触发刷新，state 会滞后于投影：delta 记账（pushStepMsgDelta/_msgStart）
-      // 与 lastAssistantText 都读 state，不同步则窗口分段错位、回答读取取到旧数组。
-      // 刷新后 delta 记账、digest 与 answer 读取才与投影一致。
-      try { session.refreshContext?.(); } catch { /* 刷新失败不阻断（下轮 prompt 请求侧仍用投影） */ }
-    }
-
-    // 步骤失败快速终止：检查本步增量（而非全局累积标记或最后一条记账）。
-    // - engineFailed delta：本步 MISS→VLM 降级成功时 engineFailed 不变（false→false），不触发；
-    //   降级也失败时 false→true，触发。前序步骤的累积 true 不影响本步判断。
-    // - 本步新增记账中的 failed/error：排除 cancelled（用户拒绝）和 [REDACTED（脱敏标记）。
-    // - 断言失败：最后一条断言 passed=false。
-    const stopOnFailure = caseObj.stopOnFailure !== false;
-    if (stopOnFailure && status === 'pass') {
-      const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
-      const engineFailedThisStep = engineFailed && !engineFailedBefore;
-      const newSteps = recorder.stepsSince(stepCountBefore);
-      const thisStepHasFailure = newSteps.some((s) => s.result === 'failed' || s.result === 'error');
-      if (engineFailedThisStep || thisStepHasFailure || lastAssertionFailed) {
-        const reason = lastAssertionFailed ? '断言' : '引擎';
-        console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${reason}），终止后续 ${steps.length - stepIndex - 1} 步`);
-        status = 'fail';
-        break;
+      // fail-fast 检查放在 finally 中：引擎步/aiWaitFor/sleep/net/回放步走 continue
+      // 也会经过 finally，确保所有路径都能触发失败终止（N1 修复）。
+      // 判定依据：engineFailed delta（降级成功不置 true）+ 断言失败。
+      // 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
+      // 但 engineFailed 未被置 true，不应触发终止。
+      const stopOnFailure = caseObj.stopOnFailure !== false;
+      if (stopOnFailure && status === 'pass') {
+        const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
+        const engineFailedThisStep = engineFailed && !engineFailedBefore;
+        if (engineFailedThisStep || lastAssertionFailed) {
+          const reason = lastAssertionFailed ? '断言' : '引擎';
+          console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${reason}），终止后续 ${steps.length - stepIndex - 1} 步`);
+          status = 'fail';
+        }
       }
+      await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
+      try { session.refreshContext?.(); } catch { /* 刷新失败不阻断 */ }
     }
+    // finally 中置 status='fail'/'error' 后，此处 break 退出循环
+    if (status !== 'pass') break;
   }
 
-  // 断言失败判定（exit code 1）；断言优先于引擎失败标记
+  // 终态判定：断言失败 > 引擎累积失败。
+  // 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
+  // 但 engineFailed=false，整 run 应判 pass。aiWaitFor 失败由 fail-fast（finally）捕获；
+  // stopOnFailure:false 时 aiWaitFor 失败不终止也不改终态（用例显式允许继续）。
   if (ctx.assertions.some((assertion) => !assertion.passed)) status = 'fail';
   else if (engineFailed && status === 'pass') status = 'fail';
 

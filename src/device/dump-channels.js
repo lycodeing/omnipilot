@@ -71,10 +71,13 @@ export function createDumpChannels({ adb, uia2 }) {
         // 重试前不清零退避：清零后若重试仍失败，uia2DeadUntil 会停在 0，
         // 下次 dumpTree 直接跳过退避（Date.now() >= 0 恒真）→ 立刻再付
         // 10s 等待 + 60s source 超时，正是这段退避本要避免的 ≈140s/次成本。
+        // 重试预算受本次 dump 预算约束；预算耗尽则不再重试（P1-1 穿透修复）
+        const retryRemain = budgetMs != null ? budgetMs - (Date.now() - dumpT0) : 60_000;
+        if (retryRemain <= 0) {
+          // N6：预算耗尽不是重试失败，不重置退避状态（避免把 5s 瞬态退避升级成 60s）
+          throw new Error(`dump 预算耗尽（${budgetMs}ms），跳过 uia2 重试；legacy 因 UiAutomation 槽被 uia2 占用不可用`);
+        }
         try {
-          // 重试预算受本次 dump 预算约束；预算耗尽则不再重试（P1-1 穿透修复）
-          const retryRemain = budgetMs != null ? budgetMs - (Date.now() - dumpT0) : 60_000;
-          if (retryRemain <= 0) throw new Error(`dump 预算耗尽（${budgetMs}ms），跳过 uia2 重试`);
           const retryBudget = Math.max(3_000, retryRemain);
           const xml = await uia2.source({ timeoutMs: retryBudget });
           if (xml.includes('</hierarchy>')) {
