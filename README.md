@@ -51,7 +51,7 @@ node bin/ask.js run cases/s3-engine-params.yaml --yes --device 192.168.1.50:5555
 
 要点：
 
-- **断连自愈**：设备层对 `device offline / connection reset` 等错误自动 `adb connect` 重连一次后重试（`src/device/adb.js` 的 `reconnect()` 对含 `:` 的序列号走 connect 分支）。
+- **断连自愈**：设备层对 `device offline / connection reset` 等错误自动 `adb connect` 重连一次后重试（`src/device/android/adb.js` 的 `reconnect()` 对含 `:` 的序列号走 connect 分支）。
 - **多机并发**：`--parallel N --devices a:5555,b:5556` 把用例轮转分给多台远程设备；设备独占锁按 serial 全局互斥（`.ask/locks/`）。
 - **云真机/农场**：任何暴露 adb TCP 的设备池（云真机、CI 设备农场）都可作为 serial 源接入，用例与报告层零改动。
 - 延迟提示：TCP 通道比 USB 多一次网络往返，screencap/dump 的大载荷传输受带宽影响；弱网环境建议给 `--timeout` 留余量。
@@ -114,7 +114,7 @@ ASK_WORKSPACE=/tmp/my-run node bin/ask.js run s1-hotlist.yaml --yes   # 全部�
 
 ```
 bin/ask.js              CLI 入口（参数解析/锁/设备事实采集/工作区解析已抽到 src/cli/）
-src/device/             设备门面 + adb/树缓存/定位策略链/坐标兼容/输入/回退
+src/device/             平台工厂（index.js）+ 共享层（uitree/locate/cache/coord/profiles）+ android/ 实现
 src/session/            三层提示词装配、模型解析、会话持久化、用例装载
 src/tools/              26 个 agent 工具（感知/操作/环境/数据/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器

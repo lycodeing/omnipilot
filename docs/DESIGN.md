@@ -463,14 +463,14 @@ flowchart TD
         B5 -->|"未命中"| B6
     end
 
-    subgraph ACTION["③ 执行 src/device/action.js"]
+    subgraph ACTION["③ 执行 src/device/android/action.js"]
         C1["resolveClickable(node)"]
         C2["center(bounds)"]
         C3["adb('input tap cx cy')"]
         C1 --> C2 --> C3
     end
 
-    subgraph VERIFY["④ 校验 src/device/state.js"]
+    subgraph VERIFY["④ 校验 src/device/android/state.js"]
         D1["waitIdle(quietMs=800)"]
         D2["compareFingerprint()"]
         D3{"画面变化?"}
