@@ -10,8 +10,7 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
 
   # —— 网络参数：net 步骤命令 + net_status ——
   - ai: 调用 net_status 记录当前网络档位（原样报告返回）
@@ -21,8 +20,7 @@ steps:
 
   # —— data_extract 双模式参数 ——
   - aiTap: 热榜
-  - aiWaitFor: 等「热度」出现
-    timeout: 12000
+  - aiWaitFor: 等「热度」出现 12s
   - aiQuery: 用 data_extract（mode=ui）提取当前屏热榜条目，fields 里至少包含一个 from=index 的字段（如排名）和一个 from=text 的字段（如标题），尽量带 container；若 index 字段取值不合理，记录实际取值即可
     name: m4_hot
   - ai: 用 data_extract（mode=ai）从当前截图提取 {page_theme: string, visible_items: number}（query 参数写清楚），只返回结果不落数据集；若 ai 模式失败，记录错误后继续
@@ -48,8 +46,7 @@ steps:
   - aiTap: 我
   - aiWaitFor: 个人页稳定
   - aiTap: 首页
-  - aiWaitFor: 首页信息流稳定
-    timeout: 12000
+  - aiWaitFor: 首页信息流稳定 12s
 
   - ai: 依次用 data_query 读取 m4_hot、m4_meta、m4_digest（各 limit=5），把三个条数原样报告
   - aiAssert: 依据 data_query 返回结果判断：m4_hot 条数≥1、m4_meta 条数≥1、m4_digest 条数≥1；且当前屏幕能看到首页搜索框，前台包名为 com.daimajia.gold

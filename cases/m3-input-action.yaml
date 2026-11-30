@@ -10,8 +10,7 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
 
   # —— 第一次搜索：引擎输入英文（value 参数）+ 引擎回车（keyName 参数）——
   - aiTap: 搜索稀土掘金

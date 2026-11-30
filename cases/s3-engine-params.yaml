@@ -10,11 +10,9 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
   - aiTap: 热榜
-  - aiWaitFor: 等「热度」出现
-    timeout: 12000
+  - aiWaitFor: 等「热度」出现 12s
 
   # —— aiScroll 四种参数形态 ——
   - aiScroll: down
@@ -43,8 +41,7 @@ steps:
   - aiScroll: up
     until: "text*=搜索稀土掘金"
     max: 6
-  - aiWaitFor: 首页信息流稳定
-    timeout: 12000
+  - aiWaitFor: 首页信息流稳定 12s
 
   - aiAssert: 当前屏幕能看到首页搜索框与信息流内容，且前台包名为 com.daimajia.gold
   - ai: 调用一次 assert_no_crash（expectedPackage=com.daimajia.gold），只输出检查结果，不要做其他操作

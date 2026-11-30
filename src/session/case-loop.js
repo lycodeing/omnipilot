@@ -1,8 +1,31 @@
-// 循环计划与 selector 文本提取（从 case.js 抽出）。
+// 循环计划与等待文本语义（从 case.js 抽出）。
 //
-// 抽出的理由：resolveLoopPlan（显式 loop 声明 + legacy 关键词路径）与
-// waitSelectorFromText（散文提取 selector）属"步骤语义"单元，与用例文本
-// 解析分离。
+// 抽出的理由：resolveLoopPlan（显式 loop 声明 + legacy 关键词路径）、
+// waitSelectorFromText（散文提取 selector）与 extractWaitTimeout（内联时长后缀）
+// 属"步骤语义"单元，与用例文本解析分离。
+
+// aiWaitFor 内联时长后缀提取（装载期纯函数）：
+//   '等「热榜」出现 12s' → { text: '等「热榜」出现', timeoutMs: 12000 }
+//   '页面显示确认弹窗 90秒' → { text: '页面显示确认弹窗', timeoutMs: 90000 }
+//   '等「倒计时 3s」出现' → 不提取（3s 在引号内，是目标文案的一部分）
+// 规则：只认尾部"数字+显式单位"（s/秒/ms/毫秒），不猜裸数字（避免 sleep 的秒/毫秒歧义坑）；
+// 引号（「」/“”/直引号）内的内容一律不提取——目标文案本身含数字+单位时不被误吞。
+// 返回 { text, timeoutMs }；无后缀时 timeoutMs=null、text 原样。
+export function extractWaitTimeout(text) {
+  const t = String(text ?? '').trim();
+  const m = /(\d+(?:\.\d+)?)\s*(ms|毫秒|s|秒)\s*$/.exec(t);
+  if (!m) return { text: t, timeoutMs: null };
+  // 引号保护：后缀起点之前若存在未闭合的开引号，说明后缀落在引号内 → 不提取
+  const before = t.slice(0, m.index);
+  const opens = (before.match(/[「“]/g) || []).length;
+  const closes = (before.match(/[」”]/g) || []).length;
+  const straightQuotes = (before.match(/["']/g) || []).length;
+  if (opens > closes || straightQuotes % 2 === 1) return { text: t, timeoutMs: null };
+  const value = Number(m[1]);
+  const unit = m[2];
+  const timeoutMs = (unit === 's' || unit === '秒') ? Math.round(value * 1000) : Math.round(value);
+  return { text: before.trim(), timeoutMs };
+}
 
 // 从"等待"文本里解析出可定位的元素 selector（§21）：
 //   '热榜列表第一项出现' → 无明确文本 → null（退回等树稳定）

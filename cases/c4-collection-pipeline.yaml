@@ -11,16 +11,14 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
 
   # —— 清空本轮数据集：让后续条数统计与去重断言确定（跨 run 累加会污染计数）——
   - ai: 依次用 data_store（action=clear）清空 c4_hot_all、c4_digest、c4_meta 三个数据集，报告每个的返回
 
   # —— 进入热榜 ——
   - aiTap: 热榜
-  - aiWaitFor: 等「热度」出现
-    timeout: 12000
+  - aiWaitFor: 等「热度」出现 12s
 
   # —— collection 参数通路：给简单 fields，验证 mode=collection/key/max 被接受并能返回行 ——
   # 注：extractUi 不带 container 时每屏仅 1 行（src/tools/data.js scopeList=[null]）；
@@ -36,11 +34,9 @@ steps:
 
   # —— 详情：readText 取证 ——
   - ai: 只做一件事：点开热榜当前排名第一的条目进入详情（用排名数字或当前第一行的短文本定位；热榜会重排序，不要用之前提取的旧标题/作者定位）。不要滚动或返回
-  - aiWaitFor: 等「关注」出现
-    timeout: 12000
+  - aiWaitFor: 等「关注」出现 12s
   - ai: 用 readText 读取详情页正文标题，截图一张，然后按返回键回热榜
-  - aiWaitFor: 等「热度」出现
-    timeout: 12000
+  - aiWaitFor: 等「热度」出现 12s
 
   # —— 流水线：query 倒序 → upsert → 复查 where ——
   - ai: 用 data_query 查 c4_hot_all：orderBy=-title（倒序）、limit=5、select 只取 title，报告返回条数
@@ -52,8 +48,7 @@ steps:
     packageName: com.daimajia.gold
   - ai: 用 screen 读取当前前台包名并原样报告；强停后前台离开掘金属预期，不要调 assert_no_crash
   - launch: com.daimajia.gold
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 15000
+  - aiWaitFor: 等「搜索稀土掘金」出现 15s
 
   # —— secret/sms 不可用路径（记账 + 会话强制不落盘）——
   - ai: 依次尝试 secret_get(provider=juejin, key=phone) 与 sms_read(contains=验证码)：预期分别返回 SECRET_UNAVAILABLE 与设备层不支持；原样记录返回即可，不要重试

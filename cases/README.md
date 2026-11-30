@@ -13,7 +13,7 @@ OmniPilot 的步骤 DSL：`ai*` 前缀命令按执行方式分三类——agent 
 | `ai` / `aiAct` | agent 自主 | 自由任务，agent 自己决定用哪些工具 |
 | `aiAssert` | 模型判定 | 断言，只看当前屏幕可见元素 |
 | `aiQuery` + `name:` | agent + 落库提示 | 查询/提取；带 `name:` 时提示写入数据集 |
-| `aiWaitFor` + `timeout:` | 引擎 + 可选判定 | 等画面稳定；有文本条件时再让模型判一次 |
+| `aiWaitFor` + 内联时长 / `timeout:` | 引擎 + 可选判定 | 等画面稳定；有文本条件时再让模型判一次。超时两种写法等效：内联后缀 `- aiWaitFor: 等「热榜」出现 12s`（推荐，单位显式 s/秒/ms/毫秒；引号内的数字+单位是目标文案，不提取）或参数行 `timeout: 12000`（毫秒）；同写时参数行优先并 warn |
 | `aiTap` | **引擎直执行** | 定位并点击（等价 tap 工具） |
 | `aiInput` + `value:` | **引擎直执行** | 定位输入框并输入（等价 input 工具） |
 | `aiLongPress` + `durationMs:` | **引擎直执行** | 长按 |

@@ -60,7 +60,7 @@ ask ask "数据集 hotlist 和 hot_all 里分别有什么？各有多少条记�
 | `ai:` / `aiAct:` | agent 自主任务 |
 | `aiAssert:` | 断言（模型判定） |
 | `aiQuery:` + `name:` | 查询/提取（带 name 落库） |
-| `aiWaitFor:` + `timeout:` | 等画面稳定（+可选条件判定） |
+| `aiWaitFor:` + 内联时长（如 `12s`）或 `timeout:` | 等画面稳定（+可选条件判定） |
 | `aiTap:` / `aiInput:`+`value:` / `aiLongPress:` / `aiKeyboardPress:`+`keyName:` / `aiScroll:` | **引擎直执行**（直接调工具，不经 agent 选工具） |
 | `launch:` / `terminate:` | 启动/强停 App |
 | `net:` / `sleep:` | 网络档位 / 等待秒数 |
