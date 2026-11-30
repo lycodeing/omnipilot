@@ -382,6 +382,45 @@ describe('wait selector', () => {
       assert.equal(waitSelectorFromText(t), null, `「${t}」应无法提取 selector`);
     }
   });
+
+  // —— aiWaitFor 内联时长后缀（extractWaitTimeout + 装载期接线）——
+  test('extractWaitTimeout：尾部数字+显式单位提取为毫秒，文本去后缀', async () => {
+    const { extractWaitTimeout } = await import('../src/session/case-loop.js');
+    assert.deepEqual(extractWaitTimeout('等「热榜」出现 12s'), { text: '等「热榜」出现', timeoutMs: 12000 });
+    assert.deepEqual(extractWaitTimeout('页面显示确认弹窗 90秒'), { text: '页面显示确认弹窗', timeoutMs: 90000 });
+    assert.deepEqual(extractWaitTimeout('等加载完成 500ms'), { text: '等加载完成', timeoutMs: 500 });
+    assert.deepEqual(extractWaitTimeout('等加载完成 1.5s'), { text: '等加载完成', timeoutMs: 1500 }, '小数秒');
+    assert.deepEqual(extractWaitTimeout('榜单稳定'), { text: '榜单稳定', timeoutMs: null }, '无后缀原样');
+    assert.deepEqual(extractWaitTimeout('等 3 出现'), { text: '等 3 出现', timeoutMs: null }, '裸数字不猜单位');
+  });
+
+  test('extractWaitTimeout：引号内的数字+单位是目标文案，不提取', async () => {
+    const { extractWaitTimeout } = await import('../src/session/case-loop.js');
+    assert.deepEqual(extractWaitTimeout('等「倒计时 3s」出现'), { text: '等「倒计时 3s」出现', timeoutMs: null });
+    assert.deepEqual(extractWaitTimeout("等'剩余 5秒'消失"), { text: "等'剩余 5秒'消失", timeoutMs: null }, '直引号同样保护');
+    assert.deepEqual(extractWaitTimeout('等「热榜」出现 12s').timeoutMs, 12000, '引号外的后缀正常提取');
+  });
+
+  test('aiWaitFor 内联后缀装载：timeout 落字段、text 去后缀、selector 不受污染', () => {
+    const c = parseCaseText('steps:\n  - aiWaitFor: 等「热榜」出现 12s\n', { source: 't.yaml' });
+    assert.equal(c.steps[0].timeout, 12000);
+    assert.equal(c.steps[0].text, '等「热榜」出现');
+    assert.ok(!Object.hasOwn(c.steps[0], '_inlineTimeout'), '内部标记不落 step 对象');
+    assert.equal((c.warnings || []).length, 0);
+  });
+
+  test('aiWaitFor 内联后缀与 timeout: 参数行同写：参数行优先 + warn', () => {
+    const c = parseCaseText('steps:\n  - aiWaitFor: 等「热榜」出现 12s\n    timeout: 20000\n', { source: 't.yaml' });
+    assert.equal(c.steps[0].timeout, 20000, '显式参数行覆盖内联后缀');
+    assert.ok(c.warnings.some((w) => /以参数行为准/.test(w)), '冲突有 warn');
+  });
+
+  test('aiWaitFor 旧两行形态完全兼容（无后缀不触发提取）', () => {
+    const c = parseCaseText('steps:\n  - aiWaitFor: 等「热榜」出现\n    timeout: 12000\n', { source: 't.yaml' });
+    assert.equal(c.steps[0].timeout, 12000);
+    assert.equal(c.steps[0].text, '等「热榜」出现');
+    assert.equal((c.warnings || []).length, 0);
+  });
 });
 
 test('外部框架兼容：flow: 顶层键等价 steps:，sleep 毫秒换算', () => {

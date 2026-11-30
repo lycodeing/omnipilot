@@ -15,8 +15,7 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
 
   # —— 顶部 6 分类纯引擎切换 ——
   - aiTap: 关注
@@ -25,15 +24,13 @@ steps:
   - aiTap: 头条精选
   - aiTap: 后端
   - aiTap: 前端
-  - aiWaitFor: 等「热门文章榜」出现
-    timeout: 12000
+  - aiWaitFor: 等「热门文章榜」出现 12s
 
   # —— 热榜 → 详情：aiScroll distancePct + aiLongPress durationMs + uiDump ——
   - aiTap: 热榜
   - aiWaitFor: 等「热度」出现
   - ai: 只做一件事：点开热榜第一篇文章进入详情。不要滚动、不要返回、不要做其他操作；用短文本定位，不要用完整长标题
-  - aiWaitFor: 等「关注」出现
-    timeout: 12000
+  - aiWaitFor: 等「关注」出现 12s
   - aiScroll: down
     distancePct: 100
   - aiLongPress: 关注
@@ -42,8 +39,7 @@ steps:
   - uiDump:
   - aiKeyboardPress: 返回键
     keyName: back
-  - aiWaitFor: 等「热榜」出现
-    timeout: 12000
+  - aiWaitFor: 等「热榜」出现 12s
 
   # —— 发现 3 个二级页 ——
   - aiTap: 发现
@@ -86,8 +82,7 @@ steps:
   - aiKeyboardPress: 返回键
     keyName: back
   - aiTap: 首页
-  - aiWaitFor: 首页信息流稳定
-    timeout: 12000
+  - aiWaitFor: 首页信息流稳定 12s
 
   # —— 搜索子流程：aiTap 的 resource-id 形态（与前面纯文本 aiTap 对照）+ aiInput value + enter ——
   - aiTap: resourceId=com.daimajia.gold:id/ll_search
@@ -110,16 +105,14 @@ steps:
   - ai: 用 screen 读取当前前台包名并原样报告；强停后前台离开掘金、进程消失属预期，不要调用 assert_no_crash
   - launch:
     appId: com.daimajia.gold
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 15000
+  - aiWaitFor: 等「搜索稀土掘金」出现 15s
 
   # —— home 键 + 再次冷启动（文本形态）——
   - aiKeyboardPress: 主屏幕键
     keyName: home
   - sleep: 1
   - launch: com.daimajia.gold
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 15000
+  - aiWaitFor: 等「搜索稀土掘金」出现 15s
   - ai: 确认掘金已回到前台且能看到首页搜索框；若掘金不在前台或进程已退出（冷启动崩溃属已知偶发），重新启动 com.daimajia.gold（最多重试2次，每次等15秒），直到首页搜索框可见
     until: text*=搜索稀土掘金
     maxRounds: 2

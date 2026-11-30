@@ -18,7 +18,7 @@ import {
   ENGINE_TYPES, COORD_TYPES, SPECIAL_TYPES, ALL_TYPES,
   normalizeType, buildToolCall,
 } from './case-steps.js';
-import { waitSelectorFromText, resolveLoopPlan } from './case-loop.js';
+import { waitSelectorFromText, resolveLoopPlan, extractWaitTimeout } from './case-loop.js';
 export { waitSelectorFromText, resolveLoopPlan };
 // 转口导出：只保留有外部消费者的（bin/ask.js、src/tools/、test/ 引用
 // QUERY_TYPES / ENGINE_TYPES / COORD_TYPES / normalizeType / buildToolCall）。
@@ -222,6 +222,16 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
               current.seconds = rawV;
             }
           } else if (type === 'net') current.profile = unquote(kv[2]);
+          else if (type === 'aiWaitFor') {
+            // 内联时长后缀：'等「热榜」出现 12s' → text + timeout（毫秒）。
+            // 引号内不提取（目标文案含数字+单位时不被误吞）；显式 timeout: 参数行优先（见续行分支）。
+            const extracted = extractWaitTimeout(unquote(kv[2]));
+            current.text = extracted.text;
+            if (extracted.timeoutMs != null) {
+              current.timeout = extracted.timeoutMs;
+              current._inlineTimeout = true; // 内部标记：参数行同写时 warn 冲突用，warnUnknownParams 前清除
+            }
+          }
           else current.text = unquote(kv[2]);
           caseObj.steps.push(current);
           continue;
@@ -254,6 +264,10 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
     if (current && indent > 0 && caseObj.steps.length > 0) {
       const p = trimmed.match(/^([\w-]+)\s*[:：]\s*(.*)$/);
       if (p && PARAM_KEYS.has(p[1])) {
+        // aiWaitFor 内联后缀与显式 timeout: 参数行同写：参数行优先，warn 提示冲突
+        if (p[1] === 'timeout' && current._inlineTimeout) {
+          caseObj.warnings.push(`${source}:${i + 1} aiWaitFor 同时写了内联时长后缀与 timeout: 参数行，以参数行为准（内联后缀已忽略）`);
+        }
         current[p[1]] = coerce(p[1], p[2]);
         // sleep 的 ms 参数行：显式毫秒 → 秒（与 flow 形态的隐式换算同口径）
         // 评审 Minor 3：非法 ms（NaN/Infinity）不抛错、不赋 NaN seconds，只 warn 提示
@@ -286,6 +300,7 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
 // selector 是 aiWaitFor 的显式等待 selector（散文解析只作未声明时的兜底）。
 function warnUnknownParams(caseObj, source) {
   caseObj.steps.forEach((s, i) => {
+    delete s._inlineTimeout; // 内部标记不进未知参数告警，也不落 step 对象
     const known = PARAM_KEYS_BY_TYPE[s.type];
     if (!known) return;
     for (const k of Object.keys(s)) {

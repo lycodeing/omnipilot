@@ -9,8 +9,7 @@ steps:
   - terminate: com.daimajia.gold
   - launch: com.daimajia.gold
     clean: true
-  - aiWaitFor: 等「搜索稀土掘金」出现
-    timeout: 20000
+  - aiWaitFor: 等「搜索稀土掘金」出现 20s
 
   # —— 感知参数：screen / uitree clickable 过滤 / locate ——
   - ai: 用 screen 截图一张，报告前台包名、Activity 与屏幕分辨率（只要这三个事实）
@@ -19,8 +18,7 @@ steps:
 
   # —— 进入热榜后测读取参数 ——
   - aiTap: 热榜
-  - aiWaitFor: 等「热度」出现
-    timeout: 12000
+  - aiWaitFor: 等「热度」出现 12s
   - ai: 用 read（readText）以 selector=text=热度 读一次文本；再以 selector=index=0 读当前树第 1 个节点的文本，两次读取结果都报告
   - ai: 用 screen_diff 取当前 UI 树哈希，报告它与首页时不同（把当前哈希值记下来即可，不用截图）
   - ai: 用 wait_idle（timeoutMs=8000）等一次画面稳定，报告 stable 结果

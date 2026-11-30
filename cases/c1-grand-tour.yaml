@@ -12,8 +12,7 @@ name: C1-全站大巡检
 # 先手工关弹窗或改在首步前加 terminate+launch。
 steps:
   - launch: com.daimajia.gold
-  - aiWaitFor: 等「搜索稀土掘金」出现   # 首页的标志性元素
-    timeout: 12000
+  - aiWaitFor: 等「搜索稀土掘金」出现 12s   # 首页的标志性元素
 
   # —— 顶部 6 个分类依次切换（纯引擎；tab 栏始终可见，切换后无需等列表，
   #     因为下一个 aiTap 点的仍是 tab 本身——省 6 次 aiWaitFor，每次约 5.8s）——
@@ -24,8 +23,7 @@ steps:
   - aiTap: 后端
   - aiTap: 前端
   # 六个分类切完只等一次稳定
-  - aiWaitFor: 等「热门文章榜」出现    # 热榜分类的标志
-    timeout: 12000
+  - aiWaitFor: 等「热门文章榜」出现 12s    # 热榜分类的标志
 
   # —— 热榜 → 文章详情 → 滚动两屏 → 取证 → 返回 ——
   - aiTap: 热榜
@@ -34,8 +32,7 @@ steps:
   # 否则它自带 scroll/back 会与后续显式步骤叠加，导致 tab 栏滚出视野、后续 aiTap 全部 LOCATE_MISS。
   # 另：提醒用**短定位词**（完整长标题文本易定位失败，实测过）。
   - ai: 只做一件事：点开热榜列表的第一篇文章进入详情页。不要滚动、不要按返回、不要做其他任何操作。点卡片时用短文本或 resourceId 定位，不要用完整长标题。
-  - aiWaitFor: 等「关注」出现      # 详情页头部按钮
-    timeout: 12000
+  - aiWaitFor: 等「关注」出现 12s      # 详情页头部按钮
   - aiScroll: down
     distancePct: 100
   - aiScroll: down
@@ -93,8 +90,7 @@ steps:
   - aiScroll: up
     until: "text*=搜索稀土掘金"
     max: 6
-  - aiWaitFor: 首页稳定
-    timeout: 12000
+  - aiWaitFor: 首页稳定 12s
 
   # —— 数据提取（需模型判断，保留 ai:）——
   # —— 数据提取（用 ui 模式：确定性、零模型调用；AI 模式实测要 9.5s）——
