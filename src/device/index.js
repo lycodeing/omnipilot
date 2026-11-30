@@ -556,17 +556,19 @@ async function scrollImpl({ adb, getSize, dumpTree, screencap, beforeAction, get
       previousHash = null;
       continue;
     }
-    // ② 签名不变/不可用（冻帧或截图失败）：短暂等待渲染追上后重截一次。
-    // WebView 软渲染下 swipe 后截图可能捕获滚动前冻帧，等 500ms 让渲染完成再比。
-    if (!currentSignature || currentSignature === previousSignature) {
-      await new Promise((r) => setTimeout(r, 500));
-      const retrySignature = await captureScreenSignature(screencap);
-      if (retrySignature && previousSignature && retrySignature !== previousSignature) {
-        changed = true;
-        previousSignature = retrySignature;
-        previousHash = null;
-        continue;
-      }
+    // ② 签名不变/不可用（冻帧或截图失败）：多次重截等待渲染追上。
+    // WebView 软渲染下 swipe 后截图可能捕获滚动前冻帧，需多轮等待+重截。
+    let retrySignature = null;
+    for (let retry = 0; retry < 3; retry++) {
+      await new Promise((r) => setTimeout(r, 800));
+      retrySignature = await captureScreenSignature(screencap);
+      if (retrySignature && previousSignature && retrySignature !== previousSignature) break;
+    }
+    if (retrySignature && previousSignature && retrySignature !== previousSignature) {
+      changed = true;
+      previousSignature = retrySignature;
+      previousHash = null;
+      continue;
     }
     // ③ 重截仍不变：树 hash 判定。
     // 基线可能已被快通道轮置 null——此时无法证伪"没动"，保守按 moved=true 处理。
