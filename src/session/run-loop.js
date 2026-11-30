@@ -549,6 +549,8 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
  */
 const VLM_WAIT_POLL_INTERVAL_MS = 2_000;
 const VLM_WAIT_INITIAL_IDLE_MS = 3_000;
+// 树兜底预算：uia2 健康屏 0.2-0.6s，legacy 健康 ~2s；2.5s 留余量防孤儿
+const TREE_FALLBACK_BUDGET_MS = 2_500;
 
 async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags }) {
   const startTime = Date.now();
@@ -558,15 +560,19 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
   while (Date.now() - startTime < timeoutMs) {
     const shot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
     if (!shot) {
-      // 截图失败：尝试树判定兜底（UiTree 快路径），而非盲 sleep 重试
-      try {
-        const tree = await device.dumpTree({ timeoutMs: 2000 });
-        const flat = flattenNodes(tree?.nodes);
-        // 从 stepText 提取关键词在树中搜索（简单包含匹配）
-        const keywords = stepText.replace(/[「」''""，。？！、]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
-        const found = keywords.some(kw => flat.some(n => String(n.text || n.contentDesc || '').includes(kw)));
-        if (found) return true;
-      } catch { /* 树也不可用，继续下一轮 */ }
+      // 截图失败：尝试树判定兜底（仅正向出现类条件，否定/消失类不启用防误判）
+      const isPositiveCondition = /出现|显示|可见|存在|加载完成|弹出/.test(stepText) && !/消失|不见|隐藏|关闭|移除/.test(stepText);
+      if (isPositiveCondition) {
+        try {
+          const tree = await device.dumpTree({ fresh: true, timeoutMs: TREE_FALLBACK_BUDGET_MS });
+          const flat = flattenNodes(tree?.nodes);
+          // 提取引号内短语 + 中文关键词（≤8字才做匹配，整句不做 includes 防误判）
+          const quoted = [...stepText.matchAll(/[「」""'''"']([^「」""'''"']{2,8})[「」""'''"']/g)].map(m => m[1]);
+          const keywords = quoted.length ? quoted : stepText.replace(/[「」""'''"'，。？！、\s]/g, ' ').split(/\s+/).filter(w => w.length >= 2 && w.length <= 8);
+          const found = keywords.length > 0 && keywords.some(kw => flat.some(n => String(n.text || n.contentDesc || '').includes(kw)));
+          if (found) return true;
+        } catch { /* 树也不可用，继续下一轮 */ }
+      }
       await new Promise((r) => setTimeout(r, VLM_WAIT_POLL_INTERVAL_MS));
       continue;
     }

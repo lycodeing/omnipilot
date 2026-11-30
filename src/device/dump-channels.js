@@ -18,8 +18,7 @@ export function createDumpChannels({ adb, uia2 }) {
   let timeoutSupported = null; // 设备侧 timeout 可用性（null=未探测，false=降级无包裹）
 
   async function dumpXmlRaw({ budgetMs = null } = {}) {
-    // 预算起点必须在 uia2 尝试之前：uia2 source/退避重试同样消耗本次预算，
-    // 若从 legacy 段才起算，重试与 cap() 的"剩余量"会漏掉前段耗时（C-A2）。
+    // 预算起点必须在 uia2 尝试之前：uia2 source 同样消耗本次预算。
     const dumpT0 = Date.now();
     // 两级策略（busy 弹窗态成功 dump 需 38-39s——uiautomator idle 等待本身很长）：
     // ① tty 快通道：设备侧 timeout 10s 快速失败（健康屏 ~2s 出结果；busy 屏不留孤儿——
@@ -27,7 +26,7 @@ export function createDumpChannels({ adb, uia2 }) {
     // ② file 耐久通道：设备侧 50s 等满 idle 等待，&& 串联 cat（dump 失败非零退出不会 cat
     //    陈旧文件）。粘性通道记住上次成功的形态，健康屏仍走快通道。
     // 通道 0：uia2 server（busy 态 157-958ms vs 38-55s）。
-    // 失败退避后重试探测；期间走 legacy 三通道。lastTreeHash 基线在两通道间通用
+    // 失败设退避状态后立刻 throw，上层切 VLM；下次调用在退避期内跳过 uia2。
     // （都是同一棵 a11y 树的 hash）。返回形状与 legacy 完全一致。
     //
     // 退避时长按错误类型区分：uia2 source 超时是 busy 页的**瞬时抖动**
@@ -37,7 +36,12 @@ export function createDumpChannels({ adb, uia2 }) {
       try {
         // uia2 的 source 超时同样受本次 dump 预算约束（默认走 SDK 内部超时）
         const xml = await uia2.source(budgetMs != null ? { timeoutMs: budgetMs } : undefined);
-        if (xml.includes('</hierarchy>')) return xml;
+        if (xml.includes('</hierarchy>')) {
+          // P1-1：成功即解除退避守卫，让恢复后的快通道立即生效
+          uia2DeadUntil = 0;
+          lastUia2Error = '';
+          return xml;
+        }
         throw new Error('uia2 无 hierarchy');
       } catch (e) {
         lastUia2Error = String(e?.message ?? e).slice(0, 100);
@@ -48,6 +52,7 @@ export function createDumpChannels({ adb, uia2 }) {
         const transient = e?.status === undefined && (kind === 'timeout' || kind === 'connection');
         // 槽空闲判定：protocol（HTTP 有应答但非 200，如 500）= 服务活着
         // 但 UiAutomation 没注册上 → 槽空闲；unavailable（ensure 失败）= 服务没起来 → 槽也空闲。
+        // e.status 有值 = HTTP 有应答（兜底无 kind 的注入错误），同样视为槽空闲。
         // 其余（timeout/connection/无 hierarchy）= 服务活着持槽 → legacy 是死路。
         lastUia2SlotFree = kind === 'protocol' || kind === 'unavailable' || e?.status !== undefined;
         const backoffMs = transient ? UIA2_BACKOFF.transientMs : UIA2_BACKOFF.fatalMs;
