@@ -184,7 +184,7 @@ src/tools/              26 个 agent 工具（感知/操作/环境/数据/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器
 src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能
-cases/                  公开用例模板/示例；私有业务用例已 gitignore
+cases/                  掘金公开示例（YAML × 12 + NL × 2）；其它 App 用例一律不入库
 report/                 报告生成端 + Vue 查看器（viewer/）
 scripts/                文档预览/校验等构建脚本
 ```

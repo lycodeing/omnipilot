@@ -33,8 +33,14 @@ Thumbs.db
 # 本地环境变量（含密钥，不提交）
 .env
 
-# 私有业务用例（真实 App 包名/账号数据，仅本地运行；公开示例用 *.yaml.example）
-cases/health-run.yaml
+# cases/ 只保留掘金公开示例；其它 App 的业务用例一律不入库（本地放工作区或备份目录）
+cases/*
+!cases/README.md
+!cases/c[0-9]-*.yaml
+!cases/m[0-9]-*.yaml
+!cases/s[0-9]-*.yaml
+!cases/nl-cases.md
+!cases/nl-p-cases.md
 
 # 设计/契约/验证文档（本地知识库，不入库；scripts/check-doc-drift 等仍读本地文件）
 docs/

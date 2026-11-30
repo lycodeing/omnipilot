@@ -19,7 +19,7 @@
 | `aiLongPress` + `durationMs:` | **引擎直执行** | 长按 |
 | `aiKeyboardPress` + `keyName:` | **引擎直执行** | 按键（enter/back/home/recent） |
 | `aiScroll` + `direction:`/`distancePct:`/`until:` | **引擎直执行** | 滚动（距离/边界/目标 selector，见下；direction 为内容语义：down=前进） |
-| `aiTapEach` + `rows:`/`tap:`/`stopWhen:`/`maxRounds:`/`verify:`/`verifyColor:` | **引擎直执行** | 逐行批量点击（问卷/表单作答；每轮 1 tap + 双信号验证，见 compat 样例） |
+| `aiTapEach` + `rows:`/`tap:`/`stopWhen:`/`maxRounds:`/`verify:`/`verifyColor:` | **引擎直执行** | 逐行批量点击（问卷/表单作答；每轮 1 tap + 双信号验证） |
 | `uiDump` + `path:` | **引擎直执行** | 落盘 UI 树 XML 取证（c1/c3 在用） |
 | `launch` / `terminate` | **引擎直执行** | 启动/强停 App |
 | `tap` + `{ x:, y: }` | **引擎直执行** | 坐标点击。**默认禁止**，须顶层 `allowCoords: true`（见下） |
@@ -129,9 +129,7 @@ steps:
 | c2-data-pipeline | **pass** | 676s | 1/1 |
 | c3-all-commands | **pass** | 657s | 4/4 |
 | c4-collection-pipeline | **pass** | 455s | 3/3 |
-| 健康自测（compat，emulator-5556） | **pass** | 457s | 8/8 |
 
-> 详细报告：C:/opt/scene-kit/2026-10-30/health-verify/RUNLOG.md（2026-10-30 实测当时的工作区路径，项目当时名 `scene-kit`）
 > 注：掘金在 x86_64 靠转译层运行，随机 native 崩溃属环境硬限制；按 pm clear 重置稳定窗口分轮重试后全绿。
 
 ## NL 形态验证矩阵（2026-10-28，历史轮次）
@@ -162,8 +160,8 @@ steps:
 | aiTap 描述性视觉目标（"屏幕最底部导航栏中的'生活'标签"） | 引擎定位 MISS 后**自动降级一轮视觉接地**：附当前屏压缩图让 agent 看屏点击 |
 | aiTap→aiWaitFor→aiAssert 序列 | lint 的 assert-after-click 规则认 aiWaitFor 为等待分隔，不再误报 |
 
-样例：[compat-health-flow.yaml.example](./compat-health-flow.yaml.example)（目标 App 需自行安装；
-本机模拟器无该 App，语法与运行时链路已用相册 App 冒烟验证）。
+兼容能力已用外部框架风格用例冒烟验证（语法与运行时链路）；本目录只保留掘金公开示例，
+其它 App 的业务用例不入库。
 
 已知边界：外部用例的"AI 连续作答直到出现提交按钮"类长任务步（单步 `ai:` 内含多轮工具调用）
 受全局 `--timeout` 约束，建议此类用例 `--timeout 600` 以上。
