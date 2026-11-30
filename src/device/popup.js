@@ -36,15 +36,19 @@ export function isDialogRootPkg(pkg) {
 // 真实权限框必然含 允许/同意（Allow/Agree）类短语之一，检测子集足够。
 export const POPUP_WORD_PACKS = {
   zh: {
-    allowTexts: ['始终允许', '仅在使用时允许', '允许', '同意并接受', '同意', '等待', '确定', '知道了', '好的', '继续'],
-    detectTexts: ['始终允许', '仅在使用时允许', '允许', '同意并接受', '同意'],
+    allowTexts: ['始终允许', '仅在使用时允许', '允许', '同意并接受', '同意', '确定', '知道了', '好的', '继续'],
+    detectTexts: ['始终允许', '仅在使用时允许', '允许', '同意'],
   },
   en: {
     // 长语在前：'Allow only while using the app' 含 'Allow'，优先精确长词避免语义含混
-    allowTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree and accept', 'Agree', 'Wait', 'OK', 'Got it', 'Continue'],
-    detectTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree and accept', 'Agree'],
+    allowTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree and accept', 'Agree', 'OK', 'Got it', 'Continue'],
+    detectTexts: ['Allow only while using the app', 'While using the app', 'Allow', 'Agree'],
   },
 };
+
+// ANR 专用候选表（P1-1/P1-2）：不进通用 allowTexts，避免普通确认框被抢点。
+// dismissDialog 在 reason==='anr-dialog' 时使用此表，且禁用 back 兜底。
+const ANR_DISMISS_TEXTS = ['Wait', '等待'];
 
 function mergeAllPacks() {
   const uniq = (arrs) => [...new Set(arrs.flat())];
@@ -162,7 +166,6 @@ export async function detectDialog(device) {
 
 // App 内嵌权限框检测：locale 文案包（严格子集）+ 复合判据（文本命中且可点链成立）。
 // tree 可复用调用方已 dump 的树。
-// ANR 弹窗（"XX isn't responding" + Wait/Close app）也在此检测：点 Wait 而非 Close。
 async function treeScan(device, fg, tree = null) {
   try {
     const t = tree ?? (await device.dumpTree({ timeoutMs: 3000 }));
@@ -170,25 +173,56 @@ async function treeScan(device, fg, tree = null) {
     if (hasClickableAllowText(t?.nodes, detectTexts)) {
       return { detected: true, reason: 'allow-button-visible', pkg: fg?.package ?? null };
     }
-    // ANR 检测：树中含 "isn't responding"/"无响应" 且有 "Wait"/"等待" 按钮
-    const flat = flattenNodes(t?.nodes);
-    const hasAnrText = flat.some((n) => /isn't responding|无响应|没有响应/i.test(String(n.text || '')));
-    const hasWaitBtn = flat.some((n) => /^(Wait|等待)$/i.test(String(n.text || '').trim()) && n.clickable !== false);
-    if (hasAnrText && hasWaitBtn) {
+    // ANR 检测（P0-1/P0-2 修复）：锚定窗口结构而非全树文案扫描。
+    // 判据：同一根窗口内同时存在 ANR 标题文本 + Close app/关闭应用 兄弟按钮 + Wait/等待 按钮。
+    // 仅当根窗口 pkg 为 android/systemui（系统对话框承载者）时才认定，排除 App 自身错误页。
+    const anrResult = detectAnrInTree(t?.nodes);
+    if (anrResult) {
       return { detected: true, reason: 'anr-dialog', pkg: fg?.package ?? null };
     }
   } catch { /* dump 失败不阻断 */ }
   return { detected: false, reason: null, pkg: fg?.package ?? null };
 }
 
+// ANR 窗口结构检测：遍历每个根窗口，要求三者共存于同一窗口内。
+// Wait 按钮复用祖先可点链判定（与 hasClickableAllowText 同口径，P0-1）。
+const ANR_TITLE_RE = /isn['\u2019]?t responding|is not responding|无响应|没有响应/i;
+const ANR_CLOSE_RE = /^(Close app|关闭应用|Close)$/i;
+const ANR_WAIT_RE = /^(Wait|等待)$/i;
+
+function detectAnrInTree(roots) {
+  for (const root of roots || []) {
+    const pkg = String(root?.pkg || '');
+    // ANR 对话框由 system framework 渲染，根窗口 pkg 通常为 android 或 systemui
+    if (pkg && pkg !== 'android' && !pkg.includes('systemui')) continue;
+    const flat = flattenNodes([root]);
+    const hasTitle = flat.some((n) => ANR_TITLE_RE.test(String(n.text || n.contentDesc || '')));
+    const hasClose = flat.some((n) => ANR_CLOSE_RE.test(String(n.text || '').trim()));
+    if (!hasTitle || !hasClose) continue;
+    // Wait 按钮：祖先可点链判定（叶子文本 clickable=false 但父容器可点是常态）
+    const hasWait = hasClickableTextInSubtree(root, ANR_WAIT_RE);
+    if (hasWait) return true;
+  }
+  return false;
+}
+
+// 检查子树中是否存在匹配正则的可点文本节点（含祖先链）
+function hasClickableTextInSubtree(node, re, ancestorClickable = false) {
+  if (!node) return false;
+  const t = String(node.text || node.contentDesc || '').trim();
+  if (t && re.test(t) && (ancestorClickable || node.clickable === true)) return true;
+  for (const child of node.children || []) {
+    if (hasClickableTextInSubtree(child, re, ancestorClickable || node.clickable === true)) return true;
+  }
+  return false;
+}
+
 // 按优先级点按钮（locale 文案包）；全不中 → back 键兜底。返回 { ok, clicked, error }
-// 取舍说明：detectDialog 的 allow-button-visible 分支在前台是目标 App 时也会触发（防 App 内嵌权限框），
-// 此时 locate(allowTexts) 扫的是整棵树，理论上可能点到目标 App 自己的同名按钮（如"确定/OK"）。
-// 接受该风险：误点后仍有 waitIdle + 后续步骤的 locate 兜底，且弹窗打断用例的代价更高（§2.7）。
-// 成本说明：弹窗上没有任何候选文本时最坏要试 allowTexts.length 次 locate（每次 dump ≈2.2s）。
-export async function dismissDialog(device) {
-  const { allowTexts } = await devicePopupTexts(device);
-  for (const text of allowTexts) {
+// reason==='anr-dialog' 时走专用候选表（Wait/等待），禁用 back 兜底（P1-1/P1-2）。
+export async function dismissDialog(device, reason = null) {
+  const isAnr = reason === 'anr-dialog';
+  const candidates = isAnr ? ANR_DISMISS_TEXTS : (await devicePopupTexts(device)).allowTexts;
+  for (const text of candidates) {
     const loc = await device.locate(text).catch(() => ({ ok: false, bounds: null }));
     if (loc?.ok && loc.bounds) {
       const r = await device.tap(loc.bounds).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
@@ -196,10 +230,13 @@ export async function dismissDialog(device) {
         await device.waitIdle({ quiet: 1, timeoutMs: 3000 }).catch(() => {});
         return { ok: true, clicked: text, error: null };
       }
-      // tap 失败 → 继续试下一个候选（不落到 back，先给其他按钮机会）
     }
   }
-  // 兜底：返回键（能关掉多数系统弹窗）
+  // ANR 场景禁用 back 兜底：部分 ROM back=关闭应用，宁可上报失败
+  if (isAnr) {
+    return { ok: false, clicked: null, error: 'ANR 弹窗 Wait 按钮定位失败，不使用 back 兜底（防误关 App）' };
+  }
+  // 通用兜底：返回键（能关掉多数系统弹窗）
   try {
     await device.key('back');
     await device.waitIdle({ quiet: 1, timeoutMs: 3000 }).catch(() => {});

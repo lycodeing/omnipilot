@@ -264,3 +264,73 @@ test('detectDialog：dumpTree 带 timeoutMs（槽冲突下不空耗）', async (
   assert.ok(receivedOpts, 'dumpTree 应被调用');
   assert.equal(receivedOpts.timeoutMs, 3000, '必须带 3s 小预算');
 });
+
+// ===== ANR 守护测试（P1-3）=====
+
+test('ANR 检测：Material 结构（父容器可点+叶子文本 Wait）→ detected', async () => {
+  const device = {
+    foreground: async () => ({ package: 'com.demo', activity: 'Main' }),
+    dumpTree: async () => ({ nodes: [{
+      index: 0, pkg: 'android', text: '', cls: 'FrameLayout', resourceId: '', contentDesc: '', clickable: false, bounds: [0,0,1080,2400],
+      children: [
+        { index: 1, text: "MyApp isn't responding", cls: 'TextView', resourceId: '', contentDesc: '', clickable: false, bounds: [100,800,900,900], children: [] },
+        { index: 2, text: '', cls: 'ButtonBar', resourceId: '', contentDesc: '', clickable: true, bounds: [100,1000,900,1100], children: [
+          { index: 3, text: 'Wait', cls: 'TextView', resourceId: '', contentDesc: '', clickable: false, bounds: [100,1000,450,1100], children: [] },
+          { index: 4, text: 'Close app', cls: 'TextView', resourceId: '', contentDesc: '', clickable: false, bounds: [500,1000,900,1100], children: [] },
+        ]},
+      ],
+    }] }),
+  };
+  const r = await detectDialog(device);
+  assert.equal(r.detected, true, 'Material 结构 ANR 应检出');
+  assert.equal(r.reason, 'anr-dialog');
+});
+
+test('ANR 检测：正常 App 错误页含"无响应"+等待按钮 → 不误报', async () => {
+  const device = {
+    foreground: async () => ({ package: 'com.demo', activity: 'Main' }),
+    dumpTree: async () => ({ nodes: [{
+      index: 0, pkg: 'com.demo', text: '', cls: 'FrameLayout', resourceId: '', contentDesc: '', clickable: false, bounds: [0,0,1080,2400],
+      children: [
+        { index: 1, text: '服务器无响应，请稍后重试', cls: 'TextView', resourceId: '', contentDesc: '', clickable: false, bounds: [100,800,900,900], children: [] },
+        { index: 2, text: '等待', cls: 'Button', resourceId: '', contentDesc: '', clickable: true, bounds: [400,1000,600,1100], children: [] },
+      ],
+    }] }),
+  };
+  const r = await detectDialog(device);
+  assert.equal(r.detected, false, 'App 自身错误页不应误判为 ANR（pkg≠android/systemui）');
+});
+
+test('ANR dismiss：点 Wait 不点 Close/back', async () => {
+  const clicked = [];
+  const device = {
+    locate: async (t) => (t === 'Wait' ? { ok: true, bounds: [100,1000,450,1100] } : { ok: false, bounds: null }),
+    tap: async (b) => { clicked.push(b); return { ok: true }; },
+    waitIdle: async () => ({ stable: true }),
+    key: async () => { throw new Error('back should not be called for ANR'); },
+  };
+  const r = await dismissDialog(device, 'anr-dialog');
+  assert.equal(r.ok, true);
+  assert.equal(r.clicked, 'Wait');
+  assert.equal(clicked.length, 1, '只点一次 Wait');
+});
+
+test('ANR dismiss：Wait 定位失败 → 不落 back，返回 ok:false', async () => {
+  const device = {
+    locate: async () => ({ ok: false, bounds: null }),
+    key: async () => { throw new Error('back must not be called for ANR'); },
+  };
+  const r = await dismissDialog(device, 'anr-dialog');
+  assert.equal(r.ok, false, 'ANR 下 Wait 失败应上报而非 back');
+  assert.ok(r.error.includes('ANR'));
+});
+
+test('词表纪律：等待/Wait 不在通用 allowTexts/detectTexts 中', async () => {
+  const { POPUP_WORD_PACKS } = await import('../src/device/popup.js');
+  for (const pack of Object.values(POPUP_WORD_PACKS)) {
+    assert.ok(!pack.allowTexts.includes('等待'), '等待不得进通用 allowTexts');
+    assert.ok(!pack.allowTexts.includes('Wait'), 'Wait 不得进通用 allowTexts');
+    assert.ok(!pack.detectTexts.includes('等待'), '等待不得进 detectTexts');
+    assert.ok(!pack.detectTexts.includes('Wait'), 'Wait 不得进 detectTexts');
+  }
+});
