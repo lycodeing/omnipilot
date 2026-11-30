@@ -13,6 +13,10 @@ tmp/
 .pi/
 .zcode/
 
+# agent 约束的本地专属部分（个人环境/内部业务信息，不入库；公共部分在 AGENTS.md）
+AGENTS.local.md
+*.local.md
+
 # 编辑器 / IDE
 .idea/
 .vscode/
