@@ -13,6 +13,13 @@ tmp/
 .pi/
 .zcode/
 
+# 编辑器 / IDE
+.idea/
+.vscode/
+
+# 本地 worktree（git-worktree-isolation 产物，不入库）
+.worktrees/
+
 # 依赖与构建
 node_modules
 report/viewer/dist/
@@ -29,8 +36,8 @@ Thumbs.db
 # 私有业务用例（真实 App 包名/账号数据，仅本地运行；公开示例用 *.yaml.example）
 cases/health-run.yaml
 
-# run 交互取证文档（含真实姓名/包名等隐私数据，仅本地分析用）
-docs/run-*.md
+# 设计/契约/验证文档（本地知识库，不入库；scripts/check-doc-drift 等仍读本地文件）
+docs/
 
 # 报告 viewer 设计原型（HTML 迭代稿，已落地到 report/viewer/src/，不再入库）
 原型/
