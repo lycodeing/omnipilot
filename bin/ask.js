@@ -140,6 +140,32 @@ process.once('SIGINT', () => gracefulExit('SIGINT'));
 process.once('SIGTERM', () => gracefulExit('SIGTERM'));
 
 /**
+ * 进程级崩溃兜底：unhandledRejection / uncaughtException 逃出 main().catch 时的最后出口。
+ * 与 gracefulExit 共用防重入标记（崩溃 + 信号双触发只清理一次）；清理口径一致：
+ * 还原在册 run 设备状态 → 关共享桥 → 释放 shared 读锁，再以环境错误码 2 退出。
+ * 不做 restoreNetwork 之外的重试：程序错误后进程状态不可信，清完资源尽快退出。
+ * @param {string} label 中文归因标签（打印用）
+ * @param {unknown} reason 拒绝原因 / 未捕获异常
+ */
+async function crashExit(label, reason) {
+  if (cleaningUp) return;
+  cleaningUp = true;
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  console.error(`\n${label}：${err.stack || err.message}`);
+  try {
+    for (const activeRun of activeRuns) {
+      await cleanupActiveRun(activeRun);
+    }
+    try { await sharedBridgeRef?.close?.(); } catch { /* ignore */ }
+  } finally {
+    releaseHeldSharedLock();
+    process.exit(EXIT_ENV_ERROR);
+  }
+}
+process.on('unhandledRejection', (reason) => { crashExit('未处理的 Promise 拒绝', reason); });
+process.on('uncaughtException', (err) => { crashExit('未捕获异常', err); });
+
+/**
  * 同步报错退出：打印 Error 后尽力关闭共享桥、释放 shared 读锁，再以指定退出码结束进程。
  * fail 是同步函数、多处同步调用，而 MCP bridge.close 是 async：不 await，进程退出前尽力关闭
  * 共享桥子进程（不改成 async 以免波及全部调用方）；尽力关闭优于完全不关。
