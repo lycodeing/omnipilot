@@ -30,9 +30,9 @@ flowchart TD
     REC["src/recorder/index.js<br/>RunRecorder → run.json"]
   end
 
-  subgraph L4["设备层（自研 adb）"]
-    DEV["src/device/index.js<br/>createDevice 门面"]
-    DEVMOD["adb · screen · uitree · cache · locate<br/>action · input · rollout · state · popup · coord/"]
+  subgraph L4["设备层（平台工厂 + 自研 adb）"]
+    DEV["src/device/index.js<br/>createDevice 平台工厂"]
+    DEVMOD["android/（adb · screen · action · input · state · popup · uia2）<br/>共享：uitree · cache · locate · png · coord/ · profiles/"]
   end
 
   subgraph L5["外部依赖"]
@@ -167,37 +167,35 @@ flowchart LR
 > 实测：主模型单轮往返 **deepseek-v4.1-flash 3.7s** vs **glm-5.3-flash 16.2s**（差 4.4×）。
 > `thinkingLevelMap` 把 `off` 映射为 `reasoning_effort: 'none'`（deepseek 敏感：14.8s → 1.7s）。
 
-## 4. 设备层内部（`createDevice` 门面之下）
+## 4. 设备层内部（`createDevice` 平台工厂之下）
 
 ```mermaid
 flowchart TD
-  F["createDevice 门面<br/>src/device/index.js"]
-  subgraph CORE["感知"]
-    SC["screen.js<br/>screencap(exec-out) · wm size"]
+  F["createDevice 平台工厂<br/>src/device/index.js"]
+  subgraph CORE["感知（共享层 src/device/）"]
     UT["uitree.js<br/>parseXmlDump · flattenNodes · treeHash"]
     CA["cache.js<br/>树缓存三态 fresh/dirty/void TTL 4000ms"]
     LO["locate.js<br/>策略链：exact_text→regex→resource_id→class_index→vlm<br/>R2 identity 校验"]
     CO["coord/<br/>strategy×4 · registry · probe"]
   end
-  subgraph ACT["操作"]
+  subgraph AND["android 实现（src/device/android/）"]
+    SC["screen.js<br/>screencap(exec-out) · wm size"]
     AC["action.js<br/>tap/longPress/swipe/key（bounds 中心）"]
     IN["input.js<br/>yadb 中文输入 + 回读校验"]
-    RO["rollout.js<br/>定位失败回退 + 步骤回滚"]
-  end
-  subgraph ENV["环境"]
     ST["state.js<br/>ResumedActivity 判前台 · pidof"]
     PO["popup.js<br/>系统弹窗侦测/关闭"]
+    AD["adb.js<br/>串行队列 · 单命令超时 · 断连重连<br/>shell(文本) / exec-out(二进制)"]
   end
-  AD["adb.js<br/>串行队列 · 单命令超时 · 断连重连<br/>shell(文本) / exec-out(二进制)"]
 
-  F --> SC & UT & CA & LO & AC & IN & RO & ST & PO
+  F -->|"platform=android"| AND
+  F --> UT & CA & LO
   LO --> CO
-  SC & UT & CA & AC & IN & ST --> AD
+  SC & AC & IN & ST --> AD
   AD -->|"spawn"| EXE["adb.exe"]
   EXE -->|"shell / exec-out"| DV["Android 设备"]
 ```
 
-`createDevice` 门面方法清单（`src/device/index.js` 实际键，工具层只认这些）：
+`createDevice` 门面方法清单（android 实现 `src/device/android/index.js` 实际键，工具层只认这些）：
 
 | 分类 | 方法 |
 |---|---|

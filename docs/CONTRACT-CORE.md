@@ -13,7 +13,7 @@
 
 | 代理 | 文件 | 测试（顶层 test/，`node --test` 直跑） |
 |---|---|---|
-| **A 设备层** | `src/device/adb.js` `screen.js` `uitree.js` `cache.js` `locate.js` `action.js` `input.js` `state.js`、`src/device/net-profile.js`、`src/device/coord/{strategy,registry,probe}.js` | `test/device-*.test.js`（单元，无设备）+ `test/integration-*.test.js`（真机门控：`ASK_TEST_DEVICE=1` 才跑，否则 `t.skip`）+ `test/fixtures/ui-dump.xml`（真实样本） |
+| **A 设备层** | `src/device/index.js`（平台工厂）、`src/device/android/adb.js` `screen.js` `action.js` `input.js` `state.js` `net-profile.js`、共享 `src/device/uitree.js` `cache.js` `locate.js`、`src/device/coord/{strategy,registry,probe}.js` | `test/device-*.test.js`（单元，无设备）+ `test/integration-*.test.js`（真机门控：`ASK_TEST_DEVICE=1` 才跑，否则 `t.skip`）+ `test/fixtures/ui-dump.xml`（真实样本） |
 | **B 会话/工具层** | `bin/ask.js`、`src/session/{create,prompt,persist,model,case}.js`、`src/tools/{index,perception,action,env,data,mcp}.js`、`src/mcp/{client,config,bridge}.js`、`src/lint/rules.js`、`prompts/{system,system.android}.md`、`skills/android-login.md`、`mcp.json` | `test/session-*.test.js` `test/tools-*.test.js` `test/mcp-*.test.js` `test/lint-*.test.js` |
 | **C 数据/报告层** | `src/store/{dataset,query}.js`、`src/recorder/index.js` | `test/store-*.test.js` `test/recorder-*.test.js` |
 
@@ -25,10 +25,11 @@
 
 ### 1.1 设备门面 `src/device/index.js`（A 提供，B 的工具层消费）
 
-A 额外交付 `src/device/index.js`，导出唯一工厂（工具层只认它，不直接 import device 内部模块）：
+A 额外交付 `src/device/index.js`，导出唯一工厂（工具层只认它，不直接 import device 内部模块）。
+工厂按 `platform` 分发到平台实现（`src/device/android/` 等）；缺省 android 向后兼容，未知平台响亮报错：
 
 ```js
-export async function createDevice({ serial, adbPath = process.env.ASK_ADB || 'adb', timeouts } = {});
+export async function createDevice({ platform = 'android', serial, adbPath = process.env.ASK_ADB || 'adb', timeouts } = {});
 // 返回 Device 实例（关闭用 device.close()）：
 // —— 感知 ——
 screencap(): Promise<{ buffer: Buffer(png), size: {w,h} }>
@@ -65,7 +66,7 @@ waitForElement(selector, { timeoutMs = 10000, intervalMs = 50 } = {}):
 waitForAnyElement(selectors, { timeoutMs = 10000, intervalMs = 50 } = {}):
   Promise<{ appeared, dumps, matched, inWebView?, error? }>      // 等任一元素出现，命中其一即返回
 assertNoCrash(expectedPackage): Promise<{ ok, alive, foreground, error }>
-netSetProfile(name): Promise<{ ok, profile, error }>   // 委托 src/device/net-profile.js
+netSetProfile(name): Promise<{ ok, profile, error }>   // 委托 src/device/android/net-profile.js
 netStatus(): Promise<{ profile }>
 // —— 缓存与取证 ——
 markDirty(): void                                   // 每次动作后置脏（§5.0.6）
@@ -181,7 +182,7 @@ export class RunRecorder {
 - `state.js`：前台用 `dumpsys activity` 的 ResumedActivity（mCurrentFocus 不可信 §5.0.1）；
   进程存活 `pidof`；崩溃检测。
 - `action.js`：tap/longPress/swipe/key 基于 bounds 中心点（§5.4）；响应判定 §5.4.3。
-- `src/device/net-profile.js`：`adb shell net <profile>`；档位 off/2g/3g/4g/5g/airplane/cut/custom（§10）。
+- `src/device/android/net-profile.js`：`adb shell net <profile>`；档位 off/2g/3g/4g/5g/airplane/cut/custom（§10）。
 - **单元测试必须全绿且无设备依赖**：coord 三家换算正确、XML 解析（真实样本 fixture）、缓存三态、
   uiautomator 杂质截断、hash 稳定性。集成测试放 `test/integration-*.test.js`，
   无 `ASK_TEST_DEVICE=1` 时整体 skip。（rollout 状态机随死代码清理已移除，DESIGN §5.0.6）
