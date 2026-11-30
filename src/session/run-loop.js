@@ -31,6 +31,7 @@ import { waitSelectorFromText, resolveLoopPlan } from './case-loop.js';
 import { interpolate } from './case.js';
 import { LOCATE_DEGRADE_POLICY, MARATHON_MARKER_WAIT_MS } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
+import { flattenNodes } from '../device/uitree.js';
 import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
 
 // —— 命名常量（原散落在循环体内的魔法数字）——
@@ -557,7 +558,15 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
   while (Date.now() - startTime < timeoutMs) {
     const shot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
     if (!shot) {
-      // 截图失败：短暂等待后重试
+      // 截图失败：尝试树判定兜底（UiTree 快路径），而非盲 sleep 重试
+      try {
+        const tree = await device.dumpTree({ timeoutMs: 2000 });
+        const flat = flattenNodes(tree?.nodes);
+        // 从 stepText 提取关键词在树中搜索（简单包含匹配）
+        const keywords = stepText.replace(/[「」''""，。？！、]/g, ' ').split(/\s+/).filter(w => w.length >= 2);
+        const found = keywords.some(kw => flat.some(n => String(n.text || n.contentDesc || '').includes(kw)));
+        if (found) return true;
+      } catch { /* 树也不可用，继续下一轮 */ }
       await new Promise((r) => setTimeout(r, VLM_WAIT_POLL_INTERVAL_MS));
       continue;
     }

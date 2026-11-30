@@ -49,50 +49,18 @@ export function createDumpChannels({ adb, uia2 }) {
         // 槽空闲判定：protocol（HTTP 有应答但非 200，如 500）= 服务活着
         // 但 UiAutomation 没注册上 → 槽空闲；unavailable（ensure 失败）= 服务没起来 → 槽也空闲。
         // 其余（timeout/connection/无 hierarchy）= 服务活着持槽 → legacy 是死路。
-        lastUia2SlotFree = kind === 'protocol' || kind === 'unavailable';
+        lastUia2SlotFree = kind === 'protocol' || kind === 'unavailable' || e?.status !== undefined;
         const backoffMs = transient ? UIA2_BACKOFF.transientMs : UIA2_BACKOFF.fatalMs;
         uia2DeadUntil = Date.now() + backoffMs;
         console.warn(`[uia2] 不可用（${lastUia2Error}），${Math.round(backoffMs / 1000)}s 内走 legacy dump 通道`);
       }
     }
-    // Android 11 UiAutomation 槽排他：uia2 持槽时 legacy dump 必 rc=137，只能等退避后重试 uia2。
-    // 500=服务活着但 UiAutomation 没注册上 → 槽空闲 → legacy 可用。
-    // lastUia2SlotFree 在每次失败时按结构化 kind 更新（protocol/unavailable = 槽空闲），
-    // 退避期内的调用沿用上次值；lastUia2Error 跨调用保留，跳过 uia2 尝试也能凭上次失败类型入守卫。
+    // UiTree 失败一次立刻放弃，不做 sleep+retry。
+    // 退避状态已设置（下次调用跳过 uia2），但本次直接 throw 让上层切 VLM。
+    // 原则：树模式是快路径，失败即转视觉；退避重试只属于 VLM 路径的容错。
     const slotHeldError = lastUia2Error && !lastUia2SlotFree;
     if (uia2 && slotHeldError) {
-      const pid = await uia2.serverPid().catch(() => null);
-      if (pid) {
-        // 等过退避期，然后给一次 uia2 重试（页面在退避期间继续渲染，往往能出树）
-        // 退避等待受本次 dump 预算约束：不能睡超剩余预算（P1-1 穿透修复）
-        const remain = Math.max(0, uia2DeadUntil - Date.now());
-        const budgetRemain = budgetMs != null ? Math.max(0, budgetMs - (Date.now() - dumpT0)) : Infinity;
-        if (remain > 0 && budgetRemain > 0) await new Promise((r) => setTimeout(r, Math.min(remain, 10_000, budgetRemain)));
-        // 重试前不清零退避：清零后若重试仍失败，uia2DeadUntil 会停在 0，
-        // 下次 dumpTree 直接跳过退避（Date.now() >= 0 恒真）→ 立刻再付
-        // 10s 等待 + 60s source 超时，正是这段退避本要避免的 ≈140s/次成本。
-        // 重试预算受本次 dump 预算约束；预算耗尽则不再重试（P1-1 穿透修复）
-        const retryRemain = budgetMs != null ? budgetMs - (Date.now() - dumpT0) : 60_000;
-        if (retryRemain <= 0) {
-          // N6：预算耗尽不是重试失败，不重置退避状态（避免把 5s 瞬态退避升级成 60s）
-          throw new Error(`dump 预算耗尽（${budgetMs}ms），跳过 uia2 重试；legacy 因 UiAutomation 槽被 uia2 占用不可用`);
-        }
-        try {
-          const retryBudget = Math.max(3_000, retryRemain);
-          const xml = await uia2.source({ timeoutMs: retryBudget });
-          if (xml.includes('</hierarchy>')) {
-            uia2DeadUntil = 0;   // 成功才解除退避
-            return xml;
-          }
-          throw new Error('重试无 hierarchy');
-        } catch (e) {
-          // 重试失败：恢复退避期并记录错误类型，下一轮据 lastUia2Error 继续守卫
-          uia2DeadUntil = Date.now() + UIA2_BACKOFF.fatalMs;
-          lastUia2Error = `uia2 busy 重试失败: ${String(e?.message ?? e).slice(0, 120)}`;
-          lastUia2SlotFree = false;
-          throw new Error(`uia2 busy（重试仍失败: ${String(e?.message ?? e).slice(0, 80)}）；legacy 因 UiAutomation 槽被 uia2 占用不可用（Android 11 排他注册）`);
-        }
-      }
+      throw new Error(`uia2 busy（${lastUia2Error}）；UiTree 失败一次立刻转 VLM，不等待退避重试`);
     }
     // 设备侧 timeout 可用性探测（旧镜像/redroid 老底可能无 toybox timeout）：
     // 缺失时降级为无包裹命令——放弃"到点自杀不留孤儿"，但至少能工作（否则三通道同因失败＝引擎全盲）

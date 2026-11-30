@@ -569,16 +569,16 @@ test('通道决策：uia2 成功 → 直接返回，不碰 legacy', async () => 
 // 守护：uia2 "有应答但无树"（无 hierarchy）时服务必活着=槽被占，
 // 不得掉进注定的 legacy 三通道；应走有界 uia2 重试。重试仍失败 → 抛"槽被占"错误，
 // 且全程零 legacy dump 调用。
-test('通道决策：uia2 无 hierarchy（槽被占）→ 有界重试，绝不碰 legacy', async () => {
+test('通道决策：uia2 无 hierarchy（槽被占）→ 立刻失败，不重试不碰 legacy', async () => {
   const exec = makeExec({});
   const stub = makeUia2Stub({ sourceImpl: async () => '<?xml version="1.0"?><hierarchy rotation="0"/>' });
   const device = await createDeviceWithExecutor({ serial: 'test', exec, uia2: stub, waitReady: false });
   await assert.rejects(
     () => device.dumpTree({ fresh: true, timeoutMs: 30_000 }),
-    /UiAutomation 槽被 uia2 占用/,
+    /UiTree 失败一次立刻转 VLM/,
   );
   assert.equal(exec.calls.filter((c) => c.includes('uiautomator dump')).length, 0, '槽被占时 legacy 是死路，不得触碰');
-  assert.ok(stub.calls.source >= 2, `应有首次 + 有界重试，实际 ${stub.calls.source}`);
+  assert.equal(stub.calls.source, 1, 'UiTree 失败一次立刻放弃，不做重试');
   await device.close();
 });
 
@@ -593,15 +593,17 @@ test('通道决策：uia2 建会话 500（槽空闲）→ 正常走 legacy 三�
   await device.close();
 });
 
-// 槽守卫下 busy 重试成功路径：首次超时（槽被占）→ 退避等待 → 重试拿到树
-test('通道决策：uia2 超时（槽被占）→ 退避后重试成功，不碰 legacy', async () => {
+// 槽守卫下 busy 路径：首次超时（槽被占）→ 立刻失败，不重试（UiTree 失败一次转 VLM）
+test('通道决策：uia2 超时（槽被占）→ 立刻失败，不重试不碰 legacy', async () => {
   const exec = makeExec({});
   let n = 0;
   const stub = makeUia2Stub({ sourceImpl: async () => { if (++n === 1) throw new Error('uia2 超时(30000ms)'); return FIXTURE; } });
   const device = await createDeviceWithExecutor({ serial: 'test', exec, uia2: stub, waitReady: false });
-  const r = await device.dumpTree({ fresh: true });
-  assert.ok(r.nodes.length > 0);
-  assert.equal(stub.calls.source, 2, '首次超时 + 重试一次');
+  await assert.rejects(
+    () => device.dumpTree({ fresh: true }),
+    /UiTree 失败一次立刻转 VLM/,
+  );
+  assert.equal(stub.calls.source, 1, 'UiTree 失败一次立刻放弃');
   assert.equal(exec.calls.filter((c) => c.includes('uiautomator dump')).length, 0);
   await device.close();
 });
