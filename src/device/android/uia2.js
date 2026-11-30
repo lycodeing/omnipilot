@@ -1,7 +1,7 @@
 // uia2 通道：httpRaw 监听 res error/aborted + 客户端整体 deadline 防半途断连挂起；
 // hostPort 线性探测 + 模块级 usedPorts 防多设备并行哈希碰撞串台。
 import http from 'node:http';
-import { withKind } from './errors.js';
+import { withKind } from '../errors.js';
 
 const DEVICE_PORT = 6790;
 const usedPorts = new Set(); // 进程内已占用 host 端口（--parallel 多设备防哈希碰撞）

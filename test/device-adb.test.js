@@ -1,7 +1,7 @@
 // adb 执行器：串行队列 / 单命令超时 / 断连一次重连 / exec-out 二进制（注入假执行器）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Adb } from '../src/device/adb.js';
+import { Adb } from '../src/device/android/adb.js';
 
 test('同设备命令严格串行', async () => {
   let running = 0;

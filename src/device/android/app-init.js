@@ -7,7 +7,7 @@
 //
 // 等待机制：pollUntil 条件轮询（前台包名匹配），非固定盲等。
 
-import { pollUntil } from './poll.js';
+import { pollUntil } from '../poll.js';
 
 /** 启动后默认最大等待时间（毫秒），用例可通过 appInit.launchWaitMs 覆盖 */
 const DEFAULT_LAUNCH_WAIT_MS = 5000;

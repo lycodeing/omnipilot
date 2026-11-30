@@ -1,7 +1,7 @@
 // APP 初始化模块单测
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initializeApp } from '../src/device/app-init.js';
+import { initializeApp } from '../src/device/android/app-init.js';
 
 /** 构造 mock device，记录调用顺序 */
 function makeMockDevice({ terminateOk = true, clearOk = true, launchOk = true, foregroundPkg = 'com.example.app' } = {}) {

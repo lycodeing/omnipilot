@@ -4,7 +4,6 @@
 // 依赖以参数注入，避免与 index.js 形成循环依赖。
 import { decodePng, parseHexColor, isBlueish, isColorish, pixelAt } from './png.js';
 import { flattenNodes, isZeroAreaBounds, hasWebViewContainer } from './uitree.js';
-import * as action from './action.js';
 import { matchNodeSelector as matchNode } from './locate.js';
 import { resolveTiming } from './profiles/index.js';
 
@@ -234,7 +233,9 @@ async function verifyTapEffect(pendingTap, currentTreeHash, { dumpTree, screenca
 }
 
 // ─── 7. 主循环编排 ─────────────────────────────────────────────────────────
-export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) {
+// tapAt：平台注入的坐标点击函数（android 传 action.tap 绑定 adb；web 传 CDP 点击）。
+// 引擎本体平台无关：只消费 dumpTree/screencap/scroll/tapAt 四个能力，不感知传输层。
+export function createTapEachRow({ tapAt, dumpTree, getSize, screencap, scroll }) {
   return async function tapEachRow({ rows, tap, stopWhen = null, maxRounds = null, verify = true, verifyColor = null, profile = null, onQuestion = null } = {}) {
     const result = { rounds: 0, taps: 0, verified: 0, unverified: 0, done: false, bottom: false, error: null, skipped: [] };
 
@@ -362,7 +363,7 @@ export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) 
       noProgressRounds = 0;
       previousScrollKey = null;
       try {
-        await action.tap(adb, target.option.center);
+        await tapAt(target.option.center);
       } catch (e) {
         tapFailCount++;
         if (tapFailCount >= TAP_FAIL_THRESHOLD) {

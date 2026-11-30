@@ -1,8 +1,8 @@
 // state：ResumedActivity 判前台（禁用 mCurrentFocus §5.0.1）/ pidof / 崩溃检测
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Adb } from '../src/device/adb.js';
-import { parseResumedActivity, foreground, processAlive, assertNoCrash } from '../src/device/state.js';
+import { Adb } from '../src/device/android/adb.js';
+import { parseResumedActivity, foreground, processAlive, assertNoCrash } from '../src/device/android/state.js';
 
 const DUMPSYS_APP = `
   mCurrentFocus=Window{abc123 u0 null}

@@ -1,7 +1,7 @@
 // yadb 输入（§5.4.5）：命令拼装 / 单引号转义 / 首推+chmod / keyboardClear→keyboard 序列
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Adb } from '../src/device/adb.js';
+import { Adb } from '../src/device/android/adb.js';
 import {
   shellQuote,
   yadbKeyboardCommand,
@@ -10,7 +10,7 @@ import {
   findNodeAtPoint,
   readTextAt,
   YADB_REMOTE,
-} from '../src/device/input.js';
+} from '../src/device/android/input.js';
 
 test('shellQuote：单引号包裹与转义', () => {
   assert.equal(shellQuote('abc'), `'abc'`);

@@ -4,7 +4,7 @@
 import { Type } from 'typebox';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { textResult } from './perception.js';
-import { assertSafePackage, assertSafeActivity } from '../device/package-guard.js';
+import { assertSafePackage, assertSafeActivity } from '../device/android/package-guard.js';
 
 // —— 命名常量（原散落在各 execute 闭包里的魔法数字/字符串） ——
 
@@ -100,7 +100,7 @@ function actedResult(target, locate, deviceResult) {
  */
 async function handlePopupBeforeAction(ctx, device) {
   try {
-    const { detectDialog, dismissDialog } = await import('../device/popup.js');
+    const { detectDialog, dismissDialog } = await import('../device/android/popup.js');
     const detection = await detectDialog(device);
     if (!detection.detected) return;
     const dismissal = await dismissDialog(device, detection.reason);

@@ -14,7 +14,7 @@ tmp/
 .zcode/
 
 # 依赖与构建
-node_modules/
+node_modules
 report/viewer/dist/
 report/viewer/node_modules/
 
@@ -34,3 +34,6 @@ docs/run-*.md
 
 # 报告 viewer 设计原型（HTML 迭代稿，已落地到 report/viewer/src/，不再入库）
 原型/
+
+# worktree 依赖软链（本地开发产物，不入库）
+/node_modules

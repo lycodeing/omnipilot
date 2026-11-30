@@ -2,7 +2,7 @@
 // 首次推送 vendor/yadb → /data/local/tmp/ + chmod；-keyboardClear 清空 → -keyboard 输入 → 回读校验
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-import { isZeroAreaBounds } from './uitree.js';
+import { isZeroAreaBounds } from '../uitree.js';
 
 export const YADB_REMOTE = '/data/local/tmp/yadb';
 

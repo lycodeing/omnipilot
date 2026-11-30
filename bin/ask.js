@@ -768,7 +768,7 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
     // APP 初始化：确保目标应用在首页干净状态（force-stop → 可选 pm clear → launch → 等待 → 清弹窗）
     const initPackageName = resolveTargetPackage(caseObj);
     if (initPackageName) {
-      const { initializeApp } = await import('../src/device/app-init.js');
+      const { initializeApp } = await import('../src/device/android/app-init.js');
       const appInitConfig = caseObj.appInit || {};
       const shouldClearData = flags['clean-data'] === true || appInitConfig.clearData === true;
       const initResult = await initializeApp(device, {
