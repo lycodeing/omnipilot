@@ -556,11 +556,13 @@ async function scrollImpl({ adb, getSize, dumpTree, screencap, beforeAction, get
       previousHash = null;
       continue;
     }
-    // ② 签名不变/不可用（冻帧或截图失败）：多次重截等待渲染追上。
-    // WebView 软渲染下 swipe 后截图可能捕获滚动前冻帧，需多轮等待+重截。
+    // ② 签名不变/不可用（冻帧或截图失败）：指数退避重截等待渲染追上。
+    // WebView 软渲染下 swipe 后截图可能捕获滚动前冻帧。
+    // 首轮 300ms（健康页快速命中），未变则 800ms、1200ms（busy 页逐步放宽）。
+    const RETRY_DELAYS_MS = [300, 800, 1200];
     let retrySignature = null;
-    for (let retry = 0; retry < 3; retry++) {
-      await new Promise((r) => setTimeout(r, 800));
+    for (const delayMs of RETRY_DELAYS_MS) {
+      await new Promise((r) => setTimeout(r, delayMs));
       retrySignature = await captureScreenSignature(screencap);
       if (retrySignature && previousSignature && retrySignature !== previousSignature) break;
     }

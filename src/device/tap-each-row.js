@@ -281,7 +281,7 @@ export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) 
     for (let round = 0; round < config.maxRounds + readyBumps; round++) {
       result.rounds = round + 1;
 
-      // 取树
+      // 取树（settle 与 dump 重叠：dump 完成后补 settle 差值，保证渲染稳定）
       let flatNodes = [];
       let treeHash = null;
       try {
@@ -292,6 +292,14 @@ export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) 
         result.error = `dump 失败: ${e?.message ?? e}`;
         result.skipped = [...skippedKeys];
         return result;
+      }
+
+      // settle 补偿：若上一轮 tap 后距现在不足 settleMs，补差值等待
+      // （dump 本身耗时通常 > settleMs，多数轮补 0；快 dump 轮补少量，保证树稳定）
+      if (pendingTap?.tapAt) {
+        const elapsed = Date.now() - pendingTap.tapAt;
+        const remaining = config.settleMs - elapsed;
+        if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
       }
 
       // 延迟验证上一轮 tap
@@ -367,8 +375,8 @@ export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) 
       tapFailCount = 0;
       result.taps++;
 
-      // settle 等待 + 挂起验证
-      await new Promise((resolve) => setTimeout(resolve, config.settleMs));
+      // 挂起验证（settle 与下一轮 dump 重叠：不再固定 sleep，
+      // 改为记录 tapAt，下一轮 dump 完成后补差值等待，保证树稳定性）
       pendingTap = {
         preHash: treeHash,
         center: target.option.center,
@@ -376,6 +384,7 @@ export function createTapEachRow({ adb, dumpTree, getSize, screencap, scroll }) 
         rowText: target.cluster.text ?? '',
         rowKey: target.cluster.key ?? target.cluster.text ?? '',
         optionText: String(target.option.text || target.option.contentDesc || ''),
+        tapAt: Date.now(),
       };
     }
 
