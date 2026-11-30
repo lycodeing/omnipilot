@@ -5,7 +5,7 @@ import { resolvePlatform } from '../platform/index.js';
 
 // 版本解析本体在设备层 package-guard.js（纯函数，避免 device → cli 反向依赖）；
 // re-export 保持测试既有的 `../src/cli/pregrant.js` import 路径可用。
-export { parsePackageVersion } from '../device/package-guard.js';
+export { parsePackageVersion } from '../device/android/package-guard.js';
 
 // 从 `dumpsys package <pkg>` 输出里提取请求的运行时权限
 export function parseRequestedPermissions(dumpsysText) {

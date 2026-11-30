@@ -6,7 +6,7 @@
 // （timeoutSupported）**随之一并搬入**——它们只服务于通道决策，index.js 的其余
 // 逻辑不读写。lastTreeHash 基线由 index.js 持有（dumpTree 也写它），经
 // onLastTreeHash 回调同步。
-import { classifyTransportError } from './errors.js';
+import { classifyTransportError } from '../errors.js';
 
 const UIA2_BACKOFF = { transientMs: 5_000, fatalMs: 60_000 };
 

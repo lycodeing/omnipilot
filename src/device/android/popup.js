@@ -8,8 +8,8 @@
 //   ② locale 文案包（按钮长什么样）：POPUP_WORD_PACKS，zh/en 两包。
 // 新增 locale = 加一个词表键；新增弹窗族 = 包集合加一项；引擎逻辑零改。
 // 自定义 locale 可用环境变量 ASK_POPUP_LOCALE 强制（CI/测试/多语言真机）。
-import { flattenNodes } from './uitree.js';
-import { resolvePlatform } from '../platform/index.js';
+import { flattenNodes } from '../uitree.js';
+import { resolvePlatform } from '../../platform/index.js';
 
 // 弹窗族包名表收敛到平台包（纯数据，device → platform 单向依赖，不构成循环）。
 const platform = resolvePlatform('android');

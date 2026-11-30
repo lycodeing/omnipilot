@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createDeviceWithExecutor } from '../src/device/index.js';
+import { createDeviceWithExecutor } from '../src/device/android/index.js';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url)), 'utf8');
 const STATUS_LINE_ONLY = 'UI hierchary dumped to: /dev/tty\n';

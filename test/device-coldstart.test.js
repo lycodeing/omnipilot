@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { createDeviceWithExecutor } from '../src/device/index.js';
-import { isDeviceNotReady, ScreenSizeError, parseWmSize } from '../src/device/screen.js';
+import { createDeviceWithExecutor } from '../src/device/android/index.js';
+import { isDeviceNotReady, ScreenSizeError, parseWmSize } from '../src/device/android/screen.js';
 import { buildTools } from '../src/tools/index.js';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url)), 'utf8');
@@ -169,7 +169,7 @@ test('withRecording：工具异常被转为结构化失败返回（不再 throw 
 });
 
 test('waitForBoot：设备未就绪时超时返回 ready:false（不抛错）', async () => {
-  const { Adb } = await import('../src/device/adb.js');
+  const { Adb } = await import('../src/device/android/adb.js');
   const adb = new Adb({
     serial: 'cold',
     timeouts: { command: 500 },
@@ -186,7 +186,7 @@ test('waitForBoot：设备未就绪时超时返回 ready:false（不抛错）', 
 });
 
 test('waitForBoot：boot_completed=1 且 wm size 可读 → ready:true', async () => {
-  const { Adb } = await import('../src/device/adb.js');
+  const { Adb } = await import('../src/device/android/adb.js');
   const adb = new Adb({
     serial: 'ok',
     timeouts: { command: 500 },

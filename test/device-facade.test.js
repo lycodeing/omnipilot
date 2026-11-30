@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createDeviceWithExecutor } from '../src/device/index.js';
+import { createDeviceWithExecutor } from '../src/device/android/index.js';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url)), 'utf8');
 // 树内容变体 B：根下多一个节点 → hash 变化

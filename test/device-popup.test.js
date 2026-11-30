@@ -1,7 +1,7 @@
 // 系统弹窗侦测与自适应关闭（§2.7）单测
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isSystemDialogForeground, detectDialog, dismissDialog, SYSTEM_DIALOG_PACKAGES } from '../src/device/popup.js';
+import { isSystemDialogForeground, detectDialog, dismissDialog, SYSTEM_DIALOG_PACKAGES } from '../src/device/android/popup.js';
 
 test('isSystemDialogForeground：识别权限/安装器/systemui 弹窗包', () => {
   for (const p of SYSTEM_DIALOG_PACKAGES) assert.equal(isSystemDialogForeground({ package: p }), true, p);
@@ -110,7 +110,7 @@ test('detectDialog：树根 pkg 是系统弹窗包 → 从树即可判弹窗（�
 // —— 弹窗族 registry：locale 文案包 + 复合判据 ——
 // 守护：词表按 locale 分包（英文设备也命中），内嵌检测须复合可点击判据，避免把
 // "您需同意…"静态文案/合法协议页误判成权限框自动点掉。
-import { POPUP_WORD_PACKS, resolvePopupTexts } from '../src/device/popup.js';
+import { POPUP_WORD_PACKS, resolvePopupTexts } from '../src/device/android/popup.js';
 
 test('resolvePopupTexts：完整 tag / 语言前缀 / 未识别 locale 并集兜底', () => {
   assert.equal(resolvePopupTexts('zh-CN'), POPUP_WORD_PACKS.zh);
@@ -326,7 +326,7 @@ test('ANR dismiss：Wait 定位失败 → 不落 back，返回 ok:false', async 
 });
 
 test('词表纪律：等待/Wait 不在通用 allowTexts/detectTexts 中', async () => {
-  const { POPUP_WORD_PACKS } = await import('../src/device/popup.js');
+  const { POPUP_WORD_PACKS } = await import('../src/device/android/popup.js');
   for (const pack of Object.values(POPUP_WORD_PACKS)) {
     assert.ok(!pack.allowTexts.includes('等待'), '等待不得进通用 allowTexts');
     assert.ok(!pack.allowTexts.includes('Wait'), 'Wait 不得进通用 allowTexts');

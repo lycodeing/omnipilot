@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createUia2, hostPort } from '../src/device/uia2.js';
+import { createUia2, hostPort } from '../src/device/android/uia2.js';
 
 const XML = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="root" bounds="[0,0][100,200]"/></hierarchy>`;
 

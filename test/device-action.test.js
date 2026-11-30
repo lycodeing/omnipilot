@@ -1,9 +1,9 @@
 // 动作命令封装（§5.4）：点位换算 / 区域名 / keyevent 映射（注入假 adb 记录命令）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Adb } from '../src/device/adb.js';
-import { centerOf, regionPoint, pickPoint, resolvePoint, tap, longPress, swipe, key, KEYCODES } from '../src/device/action.js';
-import { assertSafePackage, assertSafeActivity } from '../src/device/package-guard.js';
+import { Adb } from '../src/device/android/adb.js';
+import { centerOf, regionPoint, pickPoint, resolvePoint, tap, longPress, swipe, key, KEYCODES } from '../src/device/android/action.js';
+import { assertSafePackage, assertSafeActivity } from '../src/device/android/package-guard.js';
 
 const SIZE = { w: 720, h: 1280 };
 
@@ -57,7 +57,7 @@ test('key：未知按键抛错', async () => {
 });
 
 test('scrollDistancePoints：距离换算 + 方向 + 避开通知栏安全区（真机回归）', async () => {
-  const { scrollDistancePoints } = await import('../src/device/action.js');
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
   const size = { w: 1000, h: 2000 };
   const [from, to] = scrollDistancePoints('down', size, 50);
   assert.equal(from[0], 500, '水平居中');
@@ -76,7 +76,7 @@ test('scrollDistancePoints：距离换算 + 方向 + 避开通知栏安全区（
 });
 
 test('scrollDistancePoints：down 100% 位移不超出安全区', async () => {
-  const { scrollDistancePoints } = await import('../src/device/action.js');
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
   const size = { w: 1080, h: 2400 };
   const [f, t] = scrollDistancePoints('down', size, 100);
   assert.ok(t[1] - f[1] <= Math.round(size.h * 0.88) - Math.round(size.h * 0.12), '位移不超过安全区跨度');
@@ -123,7 +123,7 @@ test('assertSafeActivity：合法 Activity（含 $InnerClass）放行，元字�
 });
 
 test('assertSafePropName：合法属性名放行，shell 元字符拒绝', async () => {
-  const { assertSafePropName } = await import('../src/device/package-guard.js');
+  const { assertSafePropName } = await import('../src/device/android/package-guard.js');
   assert.equal(assertSafePropName('ro.build.version.release'), 'ro.build.version.release');
   for (const bad of ['ro.x; id', 'ro.x$(id)', 'ro.x|cat', '']) {
     assert.throws(() => assertSafePropName(bad), /属性名非法/);
