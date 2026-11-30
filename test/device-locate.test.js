@@ -195,11 +195,11 @@ test('clickable=false 且无祖先可点 → 向下找可点子孙（§5.4.2 顺
 });
 
 test('within 行内作用域定位：scope 行内的目标按钮', async () => {
-  // 两行列表：行1=中医体质辨识+测评按钮A，行2=卒中风险评估+测评按钮B
+  // 两行列表：行1=年度体检套餐+测评按钮A，行2=专项筛查套餐+测评按钮B
   const flat = [
-    { index:0, text:'中医体质辨识', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,300,700,400], center:[370,350], children:[] },
+    { index:0, text:'年度体检套餐', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,300,700,400], center:[370,350], children:[] },
     { index:1, text:'测评', cls:'TextView', resourceId:'', contentDesc:'', clickable:true, bounds:[800,320,1000,380], center:[900,350], children:[] },
-    { index:2, text:'卒中风险评估', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,450,700,550], center:[370,500], children:[] },
+    { index:2, text:'专项筛查套餐', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,450,700,550], center:[370,500], children:[] },
     { index:3, text:'测评', cls:'TextView', resourceId:'', contentDesc:'', clickable:true, bounds:[800,470,1000,530], center:[900,500], children:[] },
   ];
   const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-w-')), 'family-probe.json');
@@ -210,7 +210,7 @@ test('within 行内作用域定位：scope 行内的目标按钮', async () => {
     vlmCache: new Map(),
     probeFile,
   });
-  const r = await locate('within=text=中医体质辨识::text=测评', {});
+  const r = await locate('within=text=年度体检套餐::text=测评', {});
   assert.equal(r.ok, true);
   assert.equal(r.strategy, 'within');
   assert.deepEqual(r.bounds, [800,320,1000,380], '应命中行1的测评按钮而非行2');
@@ -314,7 +314,7 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
   // 目标节点统一为 contentDesc='确认'、零面积 bounds；各形态 selector 都应命中它
   const flat = [
     { index: 0, text: '', contentDesc: '确认', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 0, 0, 0], children: [] },
-    { index: 1, text: '中医体质辨识', contentDesc: '', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 100, 200, 150], children: [] },
+    { index: 1, text: '年度体检套餐', contentDesc: '', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 100, 200, 150], children: [] },
   ];
   const targets = ['text=确认', 'text*=确', 'desc=确认', 're:确认'];
   for (const target of targets) {
@@ -335,7 +335,7 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
   // within：主链不过 inScreen，MISS 只可能是「作用域内无合规 inner」。
   // 诊断必须给出 within 专属文案，而不是笼统的「无匹配节点」。
   const wFlat = [
-    { index: 0, text: '中医体质辨识', contentDesc: '', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 100, 200, 150], children: [] },
+    { index: 0, text: '年度体检套餐', contentDesc: '', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 100, 200, 150], children: [] },
     { index: 1, text: '别的按钮', contentDesc: '', resourceId: '', cls: 'Button', clickable: false, bounds: [420, 110, 660, 145], children: [] },
   ];
   const wDir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
@@ -346,7 +346,7 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
     vlmCache: new Map(),
     missDumpDir: wDir,
   });
-  const wr = await wLocate('within=text=中医体质辨识::text=确认');
+  const wr = await wLocate('within=text=年度体检套餐::text=确认');
   assert.equal(wr.ok, false, 'within 作用域内无「确认」应 MISS');
   const wf = readdirSync(wDir).find((x) => x.startsWith('locate-miss-'));
   const wsnap = JSON.parse(readFileSync(join(wDir, wf), 'utf8'));

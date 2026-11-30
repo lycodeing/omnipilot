@@ -165,7 +165,7 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
       }
       continue;
     }
-    // 步骤区起始：steps: 或 flow:（外部框架别名，兼容健康自测类用例）。
+    // 步骤区起始：steps: 或 flow:（外部框架别名）。
     // flow: 形态标记 isFlow——sleep 值 >100 在该形态下仍按毫秒兼容（外部框架资产），
     // steps: 形态则要求 ≤100 秒或显式 ms: 参数行（见 sleep 分支）。
     if (/^(?:steps|flow)\s*[:：]?\s*$/.test(trimmed)) {

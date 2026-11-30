@@ -75,21 +75,21 @@ test('pruneStepHistory：digest 为空 → 用兜底文案', () => {
 
 test('buildStepDigest：进度 + 最近步骤行 + 断言计数 + 失败列表', () => {
   const d = buildStepDigest({
-    caseName: '健康自测',
+    caseName: '热榜速览',
     caseTotal: 27,
     steps: [
       { index: 0, type: 'aiWaitFor', target: '导航栏', result: 'ok' },
-      { index: 1, type: 'tap', target: '生活', result: 'ok' },
+      { index: 1, type: 'tap', target: '热榜', result: 'ok' },
       { index: 2, type: 'tap', target: '健康', result: 'failed', error: 'LOCATE_MISS' },
     ],
     assertions: [{ text: '标题可见', passed: true }, { text: '按钮可见长文本断言…', passed: false }],
     vars: { m4_hot: '热榜第一' },
   });
   assert.ok(d.includes(STEP_DIGEST_PREFIX));
-  assert.ok(d.includes('《健康自测》'));
+  assert.ok(d.includes('《热榜速览》'));
   assert.ok(d.includes('共 27 步'));
   assert.ok(d.includes('已完成 3 步'));
-  assert.ok(d.includes('#1 tap 生活 ✓'));
+  assert.ok(d.includes('#1 tap 热榜 ✓'));
   assert.ok(d.includes('#2 tap 健康 ✗ LOCATE_MISS'));
   assert.ok(d.includes('断言 1/2 通过'));
   assert.ok(d.includes('失败：'));
