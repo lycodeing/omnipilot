@@ -4,7 +4,7 @@
 // （ENGINE_TYPES / COORD_TYPES 等）与之同属一个单元。case.js 的解析器
 // 经 import 消费这些集合；对外 API 由 case.js 重新导出保持不变。
 
-// 步骤命令集（不再兼容旧名 do/ask/assert——用旧名会报错并提示新名）：
+// 步骤命令集：
 //   agent  : ai / aiAct                    自主决策
 //   assert : aiAssert                      模型判定
 //   query  : aiQuery                       数据/问答；带 name 时提示落库
@@ -31,7 +31,7 @@ export const ALL_TYPES = new Set([
   ...ENGINE_TYPES, ...COORD_TYPES, ...SPECIAL_TYPES,
 ]);
 
-// 命令名归一化（仅 aiAct → ai）；旧名不再兼容，返回 null 表示非法命令
+// 命令名归一化（仅 aiAct → ai）；未知命令返回原值，由装载器统一报错
 export function normalizeType(raw) {
   const t = String(raw ?? '').trim();
   if (t === 'aiAct') return 'ai';

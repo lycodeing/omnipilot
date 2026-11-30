@@ -152,7 +152,7 @@ steps:
     const c = parseCaseText(yaml, { source: 'cases/相册.yaml' });
     assert.equal(c.name, '相册弱网');
     assert.equal(c.steps.length, 7);
-    // Midscene 命名：ai / aiAssert
+    // DSL 命名：ai / aiAssert
     assert.deepEqual(c.steps.map((s) => s.type), ['net', 'ai', 'ai', 'sleep', 'net', 'ai', 'aiAssert']);
     assert.equal(c.steps[0].profile, 'off');
     assert.equal(c.steps[3].seconds, 2);
@@ -233,8 +233,8 @@ describe('model', () => {
   });
 });
 
-// —— Midscene 命名（旧名已废弃） ——
-describe('midscene naming', () => {
+// —— 步骤 DSL 命名 ——
+describe('step DSL naming', () => {
   test('新名解析：ai / aiTap / aiInput / aiAssert / aiScroll / aiKeyboardPress / launch / terminate', () => {
     const yaml = [
       'name: 新语法',
@@ -261,10 +261,10 @@ describe('midscene naming', () => {
     assert.equal(c.steps[8].seconds, 2);
   });
 
-  test('旧名（do/ask/assert）已废弃：解析报错并提示新名', () => {
-    assert.throws(() => parseCaseText('steps:\n  - do: 打开首页\n'), /已废弃[\s\S]*ai:/);
-    assert.throws(() => parseCaseText('steps:\n  - ask: 有几条\n'), /已废弃[\s\S]*aiQuery:/);
-    assert.throws(() => parseCaseText('steps:\n  - assert: 看到列表\n'), /已废弃[\s\S]*aiAssert:/);
+  test('非 DSL 命令（do/ask/assert 等）：统一走未知步骤命令报错', () => {
+    assert.throws(() => parseCaseText('steps:\n  - do: 打开首页\n'), /未知步骤命令/);
+    assert.throws(() => parseCaseText('steps:\n  - ask: 有几条\n'), /未知步骤命令/);
+    assert.throws(() => parseCaseText('steps:\n  - assert: 看到列表\n'), /未知步骤命令/);
   });
 
   test('aiQuery 是独立步骤类型：不被静默降级为 ai（回归：ALL_TYPES 曾漏收）', () => {

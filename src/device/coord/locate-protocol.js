@@ -1,4 +1,4 @@
-// 统一 VLM 定位提示词组装 + 响应解析（设计文档 §3.6，借鉴 Midscene 三段式）。
+// 统一 VLM 定位提示词组装 + 响应解析（设计文档 §3.6，三段式协议）。
 // System = intro（适配器提供或通用默认）+ groundingRules（全局 7 条定位纪律）+ responseInstructions（由坐标元数据自动生成）。
 // User = "Find: {target}"。
 // protocol 与 codec 正交：本模块只管提示词骨架与响应结构（json/xml-tags/raw-numbers），
@@ -134,7 +134,7 @@ export function buildSystemPrompt(adapter) {
 }
 
 /**
- * 组装用户提示词（Midscene 同款极简形态，目标描述独占一行）。
+ * 组装用户提示词（极简形态，目标描述独占一行）。
  * @param {string} target - 目标元素描述（如 "text=确认" 或自然语言描述）
  * @returns {string} 用户提示词
  */

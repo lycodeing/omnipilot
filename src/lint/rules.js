@@ -116,7 +116,7 @@ const RULES = [
       const prev = (allLines[idx - 1] || '')
         .replace(/(不要|勿|禁止|严禁|切忌|切莫|别|不能|不得)[\u4e00-\u9fa5]{0,6}?(点击|跳转|启动|navigate|launch|tap)/g, '')
         .replace(/\b(do not|don't|never|avoid|without)\b[\w\s]{0,10}?\b(click|tap|launch|open|navigate|press)\b/gi, '');
-      // 点击/跳转类动作：旧名（tap/click/点击）+ 新引擎名（aiTap/aiInput/launch/…）+ 英文动词
+      // 点击/跳转类动作：自然语言动词（tap/click/点击）+ 引擎命令（aiTap/aiInput/launch/…）
       if (!/(tap|click|点击|跳转|navigate|launch|启动|aiTap|aiInput|aiLongPress|aiKeyboardPress|\bopen\b|\bpress\b)/.test(prev)) return false;
       // 前一行是点击且之间没有 wait_idle/sleep/aiWaitFor，且当前行之前也没有
       // （aiWaitFor 是等待步骤：外部框架风格用例常用它分隔点击与断言）
@@ -147,7 +147,7 @@ const RULES = [
 function definedVars(text) {
   const defs = new Set();
   for (const line of text.split('\n')) {
-    // 旧名与新名：data_extract / aiQuery 的参数 name: 定义变量
+    // 数据类命令：data_extract / aiQuery 的参数 name: 定义变量
     for (const m of line.matchAll(/\b(?:data_extract|data_query|aiQuery|aiExtract|set|var)\s*[:：]\s*([\w-]+)/g)) defs.add(m[1]);
     for (const m of line.matchAll(/^\s*-\s*(?:name|as)\s*[:：]\s*([\w-]+)/gm)) defs.add(m[1]);
     // 步骤参数行的 name:（aiQuery 落库名 / data_extract 数据集名）
