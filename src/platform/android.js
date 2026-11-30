@@ -41,6 +41,9 @@ export const androidPlatform = {
     'com.android.systemui',
   ],
   residentSystemPackages: ['com.android.systemui'],
+  // launch clean 清弹窗循环的"前台仍是系统弹窗包"判定（tools/action.js 消费）。
+  // 收敛进平台包：web 平台的对应物是浏览器原生 dialog/权限提示，判定逻辑不同。
+  systemDialogPackagePattern: /permissioncontroller|packageinstaller/,
   toolDescriptionExamples: {
     read: 'class=android.widget.TextView#index=1',
   },

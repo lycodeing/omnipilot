@@ -48,6 +48,10 @@ flow:
 更早步骤原文折叠删除——上下文不随步数线性膨胀。默认 N=3；`context: all` 保留全部；CLI `--context-steps=<n|all>` 优先。
 设计依据见 `docs/CONTEXT-COMPRESSION-RESEARCH.md`（Cline/Claude Code"保近摘要远"共识 + Manus 前缀稳定 + OpenHands 确定性压缩）。
 
+**目标平台**（顶层 `platform:` 键）：声明用例跑在哪类设备上（当前支持 `android`；web/iOS/桌面按同一缝扩展）。
+缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2）。
+平台决定三件事：设备实现工厂（`src/device/<平台>/`）、L2 系统提示词（`prompts/system.<平台>.md`）、平台知识包（`src/platform/<平台>.js`）。
+
 > 旧名迁移：`do:` → `ai:`，`ask:` → `aiQuery:`，`assert:` → `aiAssert:`。
 
 **混合执行的意义**：`aiTap` 这类显式命令由引擎直接调用对应工具（不经 agent 选工具），更快、更省 token、

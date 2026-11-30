@@ -168,6 +168,7 @@ const usage = `ask — 跨端场景测试 agent（当前落地：Android）
 
 全局参数:
   --device <serial>    adb 设备序列号（默认首个在线设备）
+  --platform <name>    目标平台（当前支持: android；覆盖 YAML 顶层 platform: 键）
   --model-url/--model-key/--model-name/--model-family   覆盖 ASK_MODEL_* 环境变量
   --prompt <t> --prompt-file <f> --prompt-mode append|replace|none
   --vlm-locate         视觉定位兜底（run 默认启用；ask 需显式开启）
@@ -379,6 +380,13 @@ async function cmdRun({ positional, flags }) {
   }
 
   const cases = await loadCases(targets, flags);
+  // 平台早校验：未知平台在取设备锁/连接之前响亮失败（退出码 2），
+  // 不浪费真机时间跑到 assembleDevice 才报错。CLI --platform 覆盖 YAML。
+  const { resolvePlatform } = await import('../src/platform/index.js');
+  for (const caseObj of cases) {
+    try { resolvePlatform(flags.platform || caseObj.platform || 'android'); }
+    catch (error) { fail(error.message); }
+  }
   const activeGroups = distributeCasesToDevices(cases, serials);
   const sharedBridge = await createSharedMcpBridge(flags);
 
@@ -404,12 +412,15 @@ async function cmdRun({ positional, flags }) {
  * @param {object} flags CLI flags
  * @returns {{opts: object, runDeadline: number}} opts 供 createRunContext；runDeadline 为 0 表示不限
  */
-function buildRunOptions(flags) {
+function buildRunOptions(flags, caseObj = null) {
   const opts = {
     yes: !!flags.yes,
     timeoutMs: flags.timeout != null ? Number(flags.timeout) * 1000 : 0,
     vlmLocate: !!flags['vlm-locate'],
     freshLocate: !!flags['fresh-locate'],
+    // 平台优先级：CLI --platform > YAML 顶层 platform: > android（向后兼容）。
+    // createRunContext 内 resolvePlatform 校验合法性，未知平台响亮报错。
+    platform: flags.platform || caseObj?.platform || 'android',
   };
   const runDeadline = opts.timeoutMs > 0 ? Date.now() + opts.timeoutMs : 0;
   return { opts, runDeadline };
@@ -419,15 +430,16 @@ function buildRunOptions(flags) {
  * 连接目标设备，按 case 隔离诊断快照目录：避免 workspace 级共享导致长马拉松后上限静默失效，
  * 也避免 --parallel 多 run 并发计数竞态。caseName sanitize 防路径注入。
  * 连接失败打印错误并返回 null（调用方以退出码 2 结束本条用例）。
- * @param {object} caseObj 用例对象（取 name 生成 slug）
+ * @param {object} caseObj 用例对象（取 name 生成 slug、platform 选设备实现）
  * @param {string} serial 设备序列号
+ * @param {object} flags CLI flags（--platform 覆盖 YAML）
  * @returns {Promise<object|null>} 设备实例；连接失败为 null
  */
-async function assembleDevice(caseObj, serial) {
+async function assembleDevice(caseObj, serial, flags = {}) {
   const { createDevice } = await import('../src/device/index.js');
-  const caseSlug = String(caseObj.name ?? 'unknown').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]/g, '_').slice(0, CASE_SLUG_MAX_LENGTH);
+  const caseSlug = String(caseObj.name ?? 'unknown').replace(/[^a-zA-Z0-9一-鿿_-]/g, '_').slice(0, CASE_SLUG_MAX_LENGTH);
   try {
-    return await createDevice({ serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug) });
+    return await createDevice({ platform: flags.platform || caseObj.platform || 'android', serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug) });
   } catch (error) {
     console.error(`设备连接失败（${serial}）：${error.message}`);
     return null;
@@ -588,9 +600,9 @@ async function assembleModelClient(ctx, modelConfig) {
  * @param {string} serial 设备序列号
  * @returns {Promise<object|null>} 设备事实；采集失败为 null
  */
-async function collectFactsAndSelfCheck(device, serial) {
+async function collectFactsAndSelfCheck(device, serial, platform = null) {
   let deviceFacts = null;
-  try { deviceFacts = await collectDeviceFacts(device, { serial }); } catch { /* 降级 */ }
+  try { deviceFacts = await collectDeviceFacts(device, { serial, platform }); } catch { /* 降级 */ }
   if (deviceFacts && deviceFacts.netSupported === true) {
     try {
       const netProfile = deviceFacts.netProfile ?? null;
@@ -628,6 +640,7 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
     promptFile: flags['prompt-file'] || '',
     projectRoot: PROJECT_ROOT,
     facts: deviceFacts,
+    platform: ctx.platform, // L2 按平台包选（android/web/…），与设备实现同源
   });
   for (const warning of prompt.warnings) console.warn(`[warn] ${warning}`);
 
@@ -736,9 +749,9 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
   const { createRunContext } = await import('../src/session/create.js');
   const { resolveModelConfig } = await import('../src/session/model.js');
 
-  const { opts, runDeadline } = buildRunOptions(flags);
+  const { opts, runDeadline } = buildRunOptions(flags, caseObj);
 
-  const device = await assembleDevice(caseObj, serial);
+  const device = await assembleDevice(caseObj, serial, flags);
   if (!device) return EXIT_ENV_ERROR;
 
   let ctx = null;        // 提到 try 外：finally 的网络还原用本 run 自己的 ctx（不用共享指针）
@@ -792,7 +805,7 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
 
     const { persist, sessionManager } = await assembleSessionPersistence(caseObj, flags);
     const { model, modelRuntime } = await assembleModelClient(ctx, modelConfig);
-    const deviceFacts = await collectFactsAndSelfCheck(device, serial);
+    const deviceFacts = await collectFactsAndSelfCheck(device, serial, ctx.platform);
     // P1-4：targetPackage 注入 L2 设备事实，模型可用 {{TARGET_PACKAGE}} 获知被测包名
     if (deviceFacts && caseObj) deviceFacts.targetPackage = resolveTargetPackage(caseObj) || null;
     const { session, toolMap, governor, planCache } = await assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, model, modelRuntime });
@@ -855,12 +868,13 @@ async function assembleAskSession({ ctx, device, serial, model, modelRuntime }) 
 
   // 设备事实采集（L2 占位符填充）：try/catch 包住，采集失败降级为不传
   let deviceFacts = null;
-  try { deviceFacts = await collectDeviceFacts(device, { serial }); } catch { /* 降级 */ }
+  try { deviceFacts = await collectDeviceFacts(device, { serial, platform: ctx.platform }); } catch { /* 降级 */ }
   const prompt = assemblePrompt({
     mode: 'replace',
     prompt: '你是只读问答助手。只允许观察（screen/uitree/read/data_query），绝不点击或输入。回答要基于工具返回的事实。',
     projectRoot: PROJECT_ROOT,
     facts: deviceFacts,
+    platform: ctx.platform,
   });
   for (const warning of prompt.warnings) console.warn(`[warn] ${warning}`);
   // 只读工具白名单过滤
@@ -920,10 +934,10 @@ async function cmdAsk({ positional, flags }) {
   heldSharedLock = { root: WORKSPACE.lockRoot, serial };
   let device;
   let ctx = null; // 提升到 try 外：finally 的坐标缓存 flush 需要可见
-  try { device = await createDevice({ serial, probeFile: WORKSPACE.probeFile }); } catch (error) { fail(`设备连接失败（${serial}）：${error.message}`); }
+  try { device = await createDevice({ platform: flags.platform || 'android', serial, probeFile: WORKSPACE.probeFile }); } catch (error) { fail(`设备连接失败（${serial}）：${error.message}`); }
   try {
     const store = openDataset({ dataDir: WORKSPACE.datasetDir });
-    ctx = createRunContext({ device, recorder: null, store, opts: { yes: true, timeoutMs: Number(flags.timeout || ASK_DEFAULT_TIMEOUT_SECONDS) * 1000, vlmLocate: !!flags['vlm-locate'] } }); ctx.stateDir = WORKSPACE.stateDir;
+    ctx = createRunContext({ device, recorder: null, store, opts: { yes: true, timeoutMs: Number(flags.timeout || ASK_DEFAULT_TIMEOUT_SECONDS) * 1000, vlmLocate: !!flags['vlm-locate'], platform: flags.platform || 'android' } }); ctx.stateDir = WORKSPACE.stateDir;
     const { model, modelRuntime } = await assembleAskModel(ctx, flags);
     const { session, governor } = await assembleAskSession({ ctx, device, serial, model, modelRuntime });
     const answer = await askWithNudge(session, governor, question);
@@ -1099,7 +1113,7 @@ async function checkProbeFamily(flags) {
     const { probeFamily } = await import('../src/device/coord/probe.js');
     const serials = await resolveSerials(flags);
     const serial = serials[0];
-    device = await createDevice(serial ? { serial, probeFile: WORKSPACE.probeFile } : { probeFile: WORKSPACE.probeFile });
+    device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}), probeFile: WORKSPACE.probeFile });
     const screenSize = await device.screenSize();
     const screenshot = await device.screencap();
     const bounds = await findKnownBackBounds(device);
@@ -1156,7 +1170,7 @@ async function checkDevice(flags) {
   const { createDevice } = await import('../src/device/index.js');
   try {
     const serial = flags.device === true ? undefined : flags.device;
-    const device = await createDevice(serial ? { serial } : {});
+    const device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}) });
     const screenSize = await device.screenSize().catch((error) => ({ error: error.message }));
     const entry = { item: 'device', ok: !screenSize.error, serial: serial || '(auto)', size: screenSize };
     await device.close();

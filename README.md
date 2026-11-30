@@ -101,7 +101,8 @@ ASK_WORKSPACE=/tmp/my-run node bin/ask.js run s1-hotlist.yaml --yes   # 全部�
 | `doctor` | 环境自检（`--device` / `--model` / `--cache-report <run.json>`） |
 | `mcp list\|check\|call` | MCP 工具管理 |
 
-全局参数：`--device <serial>`、`--model-url/-key/-name/-family`、`--prompt/--prompt-file/--prompt-mode`、
+全局参数：`--device <serial>`、`--platform <name>`（当前 android；覆盖 YAML 顶层 `platform:` 键）、
+`--model-url/-key/-name/-family`、`--prompt/--prompt-file/--prompt-mode`、
 `--vlm-locate`、`--yes`、`--timeout <sec>`、`--fresh-locate`、`--json`、`--quiet`、
 会话保留 `--keep/--fresh/--continue/--session <file> --keep-data`。
 
