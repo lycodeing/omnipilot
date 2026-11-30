@@ -25,3 +25,12 @@ Thumbs.db
 
 # 本地环境变量（含密钥，不提交）
 .env
+
+# 私有业务用例（真实 App 包名/账号数据，仅本地运行；公开示例用 *.yaml.example）
+cases/health-run.yaml
+
+# run 交互取证文档（含真实姓名/包名等隐私数据，仅本地分析用）
+docs/run-*.md
+
+# 报告 viewer 设计原型（HTML 迭代稿，已落地到 report/viewer/src/，不再入库）
+原型/
