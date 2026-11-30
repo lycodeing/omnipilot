@@ -128,6 +128,12 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
       caseObj.targetPackage = unquote(trimmed.replace(/^targetPackage\s*[:：]/, '')).trim();
       continue;
     }
+    // 顶层 platform：目标平台（android/web/…）。缺省不写 → 消费方按 android 兜底（向后兼容）。
+    // 合法性在装配期由 resolvePlatform 校验（未知平台响亮报错），parser 只负责取值。
+    if (!inSteps && /^platform\s*[:：]/.test(trimmed)) {
+      caseObj.platform = unquote(trimmed.replace(/^platform\s*[:：]/, '')).trim().toLowerCase();
+      continue;
+    }
     // 顶层 stopOnFailure：步骤失败后是否终止后续执行（默认 true）。
     // false 时即使某步失败也继续执行剩余步骤（兼容需要完整跑完的场景）。
     if (!inSteps && /^stopOnFailure\s*[:：]/.test(trimmed)) {

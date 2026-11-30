@@ -545,6 +545,13 @@ test('parseCaseText：无 appInit 时 caseObj.appInit 为 undefined（向后兼�
   assert.equal(c.appInit, undefined);
 });
 
+test('parseCaseText：platform 顶层键解析（小写归一；缺省 undefined 由消费方兜底 android）', () => {
+  const c = parseCaseText('name: test\nplatform: Web\nsteps:\n  - ai: hello\n', { source: 't.yaml' });
+  assert.equal(c.platform, 'web');
+  const legacy = parseCaseText('name: test\nsteps:\n  - ai: hello\n', { source: 't.yaml' });
+  assert.equal(legacy.platform, undefined, '旧用例不写 platform 保持 undefined（向后兼容）');
+});
+
 test('parseCaseText：appInit clearData=false 正确解析', () => {
   const yaml = `name: test
 appInit:

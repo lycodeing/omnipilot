@@ -26,8 +26,9 @@ const ANSWER_ROW_TITLE_MAX_LENGTH = 24;
 const SWIPE_REGION_NAMES = ['bottom', 'top', 'left', 'right'];
 /** key 工具支持的系统按键名白名单 */
 const SUPPORTED_KEY_NAMES = ['back', 'home', 'enter', 'recent'];
-/** launch clean 清弹窗循环判定"前台仍是系统弹窗包"的正则（权限控制器/安装器） */
-const SYSTEM_DIALOG_PACKAGE_PATTERN = /permissioncontroller|packageinstaller/;
+// launch clean 清弹窗循环的"前台仍是系统弹窗包"判定收敛到平台包
+// （ctx.platform.systemDialogPackagePattern）：android 是权限控制器/安装器正则，
+// web 平台可声明自己的对应物（浏览器原生 dialog 等），引擎逻辑零改。
 
 // 写/敏感操作确认钩子：opts.yes 直通；交互模式由 ctx.confirm 提供扩展点（§13.3）
 // 告警标志挂在 ctx 上（而非模块级）：bin/ask.js 支持多 run 并发，模块级标志会
@@ -299,10 +300,13 @@ function validateLaunchAppId(appId) {
  * @param {object} device 设备门面
  */
 export async function cleanLaunchPopups(ctx, device) {
+  // 平台包未声明判定（如未来 web 平台无"弹窗包"概念）→ 关一轮即停，不空转
+  const dialogPkgPattern = ctx.platform?.systemDialogPackagePattern ?? null;
   for (let round = 0; round < LAUNCH_CLEAN_POPUP_MAX_ROUNDS; round++) {
     await handlePopupBeforeAction(ctx, device);
+    if (!dialogPkgPattern) break;
     const foreground = await device.foreground().catch(() => null);
-    if (!foreground?.package || !SYSTEM_DIALOG_PACKAGE_PATTERN.test(foreground.package)) break;
+    if (!foreground?.package || !dialogPkgPattern.test(foreground.package)) break;
   }
 }
 

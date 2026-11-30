@@ -18,6 +18,43 @@ test('androidPlatform：知识表完整', () => {
   assert.ok(androidPlatform.lintPlatformFragments.includes('android:'));
 });
 
+test('androidPlatform：清弹窗判定正则收敛在平台包（tools/action.js 消费）', () => {
+  const re = androidPlatform.systemDialogPackagePattern;
+  assert.ok(re instanceof RegExp);
+  assert.ok(re.test('com.android.permissioncontroller'));
+  assert.ok(re.test('com.google.android.packageinstaller'));
+  assert.ok(!re.test('com.daimajia.gold'), '普通 App 包不得命中');
+});
+
 test('listPlatforms：当前只有 android', () => {
   assert.deepEqual(listPlatforms(), ['android']);
+});
+
+// —— 设备门面工厂缝（createDevice 平台分发）——
+import { createDevice, listDevicePlatforms } from '../src/device/index.js';
+
+test('createDevice：未知平台响亮报错（不静默回退 android）', async () => {
+  await assert.rejects(() => createDevice({ platform: 'ios' }), /未知设备平台/);
+  await assert.rejects(() => createDevice({ platform: 'web' }), /未知设备平台/);
+});
+
+test('createDevice：缺省 android（向后兼容既有调用）', async () => {
+  // 不真连设备：android 实现对连接失败是容错的（warn 后继续），故断言返回的门面
+  // 具备 android 专有方法（readSms/netSetProfile）——证明缺省分发到了 android 实现。
+  const prev = process.env.ASK_BOOT_TIMEOUT_MS;
+  process.env.ASK_BOOT_TIMEOUT_MS = '1';
+  try {
+    const device = await createDevice({ serial: '__no_such_device__' });
+    assert.equal(typeof device.readSms, 'function', 'android 门面应有 readSms');
+    assert.equal(typeof device.netSetProfile, 'function', 'android 门面应有 netSetProfile');
+    assert.equal(device.serial, '__no_such_device__');
+    await device.close?.();
+  } finally {
+    if (prev === undefined) delete process.env.ASK_BOOT_TIMEOUT_MS;
+    else process.env.ASK_BOOT_TIMEOUT_MS = prev;
+  }
+});
+
+test('listDevicePlatforms：与平台注册表同步', () => {
+  assert.deepEqual(listDevicePlatforms(), listPlatforms());
 });
