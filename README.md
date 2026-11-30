@@ -54,12 +54,13 @@ steps:
 不想写 YAML？命令行三种姿势，按意图选：
 
 ```bash
-ask "现在屏幕上是什么页面？"                        # 只读问答：不点击、不输入
-do  "打开掘金看看热榜前3名，存到数据集 hotlist"      # 自然语言任务：agent 自主决策
-run cases/s1-hotlist.yaml --yes                    # YAML 用例：可复现、可并发
+omnipilot ask "现在屏幕上是什么页面？"                  # 只读问答：不点击、不输入
+omnipilot do  "打开掘金看看热榜前3名，存到数据集 hotlist"  # 自然语言任务：agent 自主决策
+omnipilot run cases/s1-hotlist.yaml --yes              # YAML 用例：可复现、可并发
 ```
 
-> 完整命令为 `node bin/ask.js <子命令>`；仓库自带 [12 份掘金公开示例](./cases/)（简单 3-5 页 → 复杂 10-20 页分级），
+> 短别名 `op` 等效（`op run …`）；未全局安装时用 `node bin/ask.js <子命令>`。
+> 仓库自带 [12 份掘金公开示例](./cases/)（简单 3-5 页 → 复杂 10-20 页分级），
 > 覆盖全部[步骤命令](./cases/README.md)：`aiTap` / `aiInput` / `aiScroll` / `aiWaitFor` / `aiAssert` / `aiQuery` / `aiTapEach`（逐行批量作答）等。
 
 ## 👁️ 视觉定位，确定性验证
@@ -116,17 +117,18 @@ busy 页面（WebView 模态态）下 uia2 快通道 157-958ms 出树，对比 l
 | 🧠 **会话治理** | 上下文窗口压缩（保近摘要远）、动作计划缓存、坐标探测缓存，长马拉松不膨胀 |
 | 🔐 **凭据安全** | secret 调用触发 transcript 自动销毁；截图脱敏；包名白名单校验防注入 |
 | 🔌 **MCP 桥** | 外部工具经 MCP 协议接入，写操作/敏感读取有确认钩子（`--yes` 直通 CI） |
-| 📏 **静态校验** | `ask lint` 9 条规则（裸坐标/平台片段/未定义变量/断言时序…），行内豁免须附理由 |
+| 📏 **静态校验** | `omnipilot lint` 9 条规则（裸坐标/平台片段/未定义变量/断言时序…），行内豁免须附理由 |
 
 ## 🚀 快速上手
 
 环境：Node 22+（ESM）· adb · 一台 Android 设备/模拟器（USB 或 TCP 可达）
 
 ```bash
-# 1. 依赖
-npm ci
+# 1. 安装（克隆仓库后本机全局链接；命令 omnipilot / 短别名 op 随处可用）
+git clone https://github.com/lycodeing/omnipilot.git && cd omnipilot
+npm ci && npm link
 
-# 2. 模型配置（OpenAI 兼容网关）
+# 2. 模型配置（OpenAI 兼容网关；写进 shell 环境或仓库根 .env，参考 .env.example）
 export ASK_MODEL_URL=https://your-gateway/v1
 export ASK_MODEL_KEY=sk-...
 export ASK_MODEL_NAME=qwen3-vl-plus
@@ -135,10 +137,13 @@ export ASK_MODEL_FAMILY=qwen-vl    # 决定坐标策略族
 # 3. 报告查看器（一次性构建；缺失时报告降级为可解析兜底壳）
 npm --prefix report/viewer ci && npm --prefix report/viewer run build
 
-# 4. 自检 → 跑用例
-node bin/ask.js doctor --device --model
-node bin/ask.js run cases/s1-hotlist.yaml --yes
+# 4. 自检 → 跑用例（任意目录均可调用）
+omnipilot doctor --device --model
+omnipilot run cases/s1-hotlist.yaml --yes
 ```
+
+> 不想全局安装？仓库内直接 `node bin/ask.js <子命令>` 等效。
+> `.env` 查找链：当前目录 → 仓库根（全局调用时配置放仓库里即可，无需每个目录复制）。
 
 跑完打开工作区 `report/<runId>/index.html` —— 三栏布局（步骤列表 | 设备回放 | 步骤详情），
 总览仪表盘 + 逐步"为什么成功/失败"归因 + 原始 JSON 数据。
