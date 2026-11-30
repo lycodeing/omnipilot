@@ -237,8 +237,8 @@ npm run docs:drift    # 文档对账（工具数/lint 规则数/底座版本/契
 
 <div align="center">
 
-**致谢** · [Midscene.js](https://github.com/web-infra-dev/midscene)（命令命名与报告形态灵感）· [Pi](https://github.com/earendil-works/pi)（agent 底座）· [Appium uia2](https://github.com/appium/appium-uiautomator2-server)（快通道树抓取）· [MCP](https://github.com/modelcontextprotocol)（工具桥接协议）
+**构建于** · [Pi](https://github.com/earendil-works/pi)（agent 底座）· [Appium uia2](https://github.com/appium/appium-uiautomator2-server)（快通道树抓取）· [MCP](https://github.com/modelcontextprotocol)（工具桥接协议）
 
-<sub>内部项目，暂未开源许可声明 · 曾用名 android-scene-kit → OmniScene → OmniPilot</sub>
+<sub>内部项目，暂未开源许可声明</sub>
 
 </div>

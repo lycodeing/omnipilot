@@ -1,6 +1,6 @@
-// 用例装载器（§13.2）：Midscene 命名。
+// 用例装载器（§13.2）：OmniPilot 步骤 DSL。
 //
-// 步骤命令集（不再兼容旧名 do/ask/assert——用旧名会报错并提示新名）：
+// 步骤命令集：
 //   agent  : ai / aiAct                    自主决策
 //   assert : aiAssert                      模型判定
 //   query  : aiQuery                       数据/问答；带 name 时提示落库
@@ -26,13 +26,6 @@ export { waitSelectorFromText, resolveLoopPlan };
 export {
   QUERY_TYPES, ENGINE_TYPES, COORD_TYPES,
   normalizeType, buildToolCall,
-};
-
-// 已废弃的旧名 → 新名（仅用于给出清晰的迁移报错）
-const RENAMED = {
-  do: 'ai',
-  ask: 'aiQuery',
-  assert: 'aiAssert',
 };
 
 // 类型集合与 buildToolCall 见 case-steps.js。
@@ -67,9 +60,6 @@ export class CaseParseError extends Error {
 function classifyCommand(name) {
   const t = String(name ?? '').trim();
   if (ALL_TYPES.has(t) || t === 'aiAct') return { ok: true };
-  if (RENAMED[t]) {
-    return { ok: false, error: `步骤命令 "${t}:" 已废弃，请改用 "${RENAMED[t]}:"（旧名 do/ask/assert 不再兼容）` };
-  }
   return { ok: false, error: null };
 }
 
@@ -245,7 +235,7 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
           const isCoordLike = parseCoords(kv[2]) || /^\{.*\}$/.test(String(kv[2]).trim());
           const hint = isCoordLike
             ? `看起来是坐标/对象形态的步骤，但 DSL 只支持坐标 "tap: { x, y }"（且需顶层 allowCoords: true）。`
-            : `可用命令见 cases/README.md 步骤命令表（aiTap/aiScroll/aiInput/aiAct/assert/sleep 等）；` +
+            : `可用命令见 cases/README.md 步骤命令表（aiTap/aiScroll/aiInput/aiAct/aiAssert/sleep 等）；` +
               `纯文本任务请直接写 "- <描述>"（不带冒号）。`;
           throw new CaseParseError(
             `${source}:${i + 1} 未知步骤命令 "${kv[1]}: ${unquote(kv[2])}"。${hint}`,

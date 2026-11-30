@@ -674,7 +674,7 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
   // 使 buildToolCall 产出的坐标调用也能命中有记账包装的实例。
   const toolMap = new Map([...runTools, ...buildEngineTools(ctx)].map((tool) => [tool.name, tool]));
 
-  // —— 动作计划缓存（Midscene caching 同款）——
+  // —— 动作计划缓存（重复执行 0 模型往返）——
   // 只建缓存实例；工具调用记账包装与 planKey 构造已下沉到 runCaseLoop（toolMap 与
   // session 共享实例，run-loop 内就地包装 execute 即可记录模型路径的调用序列）。
   const planCache = createPlanCache(WORKSPACE.stateDir);

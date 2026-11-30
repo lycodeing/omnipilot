@@ -149,7 +149,7 @@ export function buildReplayScripts(execution);   // execution = dump.executions[
 ```
 
 AnimationScript 形状（kind ∈ `img | insight | spinning-pointer`；**不生成 0 帧 pointer 脚本**，
-指针状态直接挂在动作后的 img 脚本上——对 Midscene 行为等价、实现更简，契约层面已定）：
+指针状态直接挂在动作后的 img 脚本上——回放行为等价、实现更简，契约层面已定）：
 
 ```jsonc
 {
@@ -379,7 +379,7 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 
 | 日期 | 偏差 | 理由 |
 |---|---|---|
-| 2026-11-24 | §4.1 `parseReportDocument` 实际返回 `{meta, executions, screenshots, assertions, networkTimeline, rollbacks}`，比契约多 3 个字段 | 断言与网络时间线是报告的**核心价值**（Midscene 风格回放），缺失则报告只剩截图流。多返字段为**超集**，不破坏契约消费方 |
+| 2026-11-24 | §4.1 `parseReportDocument` 实际返回 `{meta, executions, screenshots, assertions, networkTimeline, rollbacks}`，比契约多 3 个字段 | 断言与网络时间线是报告的**核心价值**（可解释回放），缺失则报告只剩截图流。多返字段为**超集**，不破坏契约消费方 |
 | 2026-11-24 | §5.1 `writeReport` 新增 `runDir` 与 `secrets` 两个**可选**参数 | `runDir`：截图相对路径的解析基准（工作区模式下 runsDir 为绝对路径，按 cwd 推断会找错文件）；`secrets`：CLI 路径缺全文脱敏兜底，模型在后续任务回显密钥时会明文进报告。均为向后兼容的加法，原调用方式不受影响 |
 | 2026-11-24 | §1 转义规定由 `</` 改为 `<` 全量转义；§2 status 映射由两态改为四态 + `[REDACTED]`→finished | 见 §1 / §2 正文的新说明——原规定**无法达成其声明的目标**（`<!--<script>` 仍会摧毁报告；成功的 secret_get 被显示为 failed） |
 

@@ -4,9 +4,9 @@
 > 两种格式：`*.yaml`（`omnipilot run` 执行）与 `nl-cases.md`（`omnipilot do` / `omnipilot ask` 执行）。
 > 分级：简单 3-5 页（S1/S2）、中等 5-10 页（M1/M2）、复杂 10-20 页（C1/C2）。
 
-## 步骤命令（Midscene 命名）
+## 步骤命令
 
-本 kit 采用 Midscene 风格的步骤命名。**旧名（do/ask/assert）已废弃**——用旧名会解析报错并提示对应新名。
+OmniPilot 的步骤 DSL：`ai*` 前缀命令按执行方式分三类——agent 自主（`ai`）、模型判定（`aiAssert`）、引擎直执行（`aiTap`/`aiScroll`/…，0 模型往返）。未知命令装载期报错并提示可用形态。
 
 | 命令 | 执行方式 | 说明 |
 |---|---|---|
@@ -51,8 +51,6 @@ flow:
 **目标平台**（顶层 `platform:` 键）：声明用例跑在哪类设备上（当前支持 `android`；web/iOS/桌面按同一缝扩展）。
 缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2）。
 平台决定三件事：设备实现工厂（`src/device/<平台>/`）、L2 系统提示词（`prompts/system.<平台>.md`）、平台知识包（`src/platform/<平台>.js`）。
-
-> 旧名迁移：`do:` → `ai:`，`ask:` → `aiQuery:`，`assert:` → `aiAssert:`。
 
 **混合执行的意义**：`aiTap` 这类显式命令由引擎直接调用对应工具（不经 agent 选工具），更快、更省 token、
 结果可复现；`ai:` 保留 agent 自主决策能力。执行后会把 `[engine] aiTap「热榜」→ 成功` 注入上下文，保持 agent 不失忆。

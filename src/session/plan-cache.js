@@ -1,10 +1,10 @@
-// 动作计划缓存（Midscene caching / AutoDroid-V2 思想）：
+// 动作计划缓存（确定性回放思想）：
 // ai/aiAct 步的模型往返（单轮 wall 的 144-527s 大头）在重复执行同一用例时是纯浪费——
 // 同样的步骤文本 + 同样的页面 → 同样的工具调用。按（用例源 + 步骤文本 sha1）
 // 缓存该步实际使用的工具调用，二次执行直接回放（0 模型往返）；回放失败（LOCATE_MISS
 // 等）由调用方自动回退模型规划并覆盖缓存条目。
 // 设计边界：只缓存"单工具调用且成功"的步——马拉松/多工具步的后续动作依赖中间页面
-// 状态，整段回放不安全（Midscene 同款取舍：计划中途失败不写回缓存）。
+// 状态，整段回放不安全（取舍：计划中途失败不写回缓存）。
 // 存 <stateDir>/plan-cache.json，LRU 200 条（按写入时间截断），损坏即重建。
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -52,7 +52,7 @@ export function createPlanCache(stateDir, { maxEntries = 200 } = {}) {
     get: (key) => map.get(key) ?? null,
     put(key, call) {
       // call: { tool, params, plan? } —— plan 为该步完整工具调用序列（多调用步整体回放，
-      // Midscene 计划同款）；无 plan 时退化为单调用。
+      // 多调用步整体回放）；无 plan 时退化为单调用。
       map.set(key, {
         tool: String(call.tool),
         params: call.params ?? {},

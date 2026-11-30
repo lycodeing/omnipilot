@@ -1,4 +1,4 @@
-// 声明式适配器 → 运行时解析器（设计文档 §3.3-3.4，借鉴 Midscene resolve 模式）。
+// 声明式适配器 → 运行时解析器（设计文档 §3.3-3.4，声明式 resolve 模式）。
 // ModelAdapterDefinition 只写与默认不同的槽位；ResolvedModelAdapter 逐项 ?? 填默认实现。
 // 目标：新增一个 family ≤ 30 行配置。
 //
