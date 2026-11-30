@@ -412,7 +412,7 @@ test('外部框架兼容：ai 步的 timeout 参数保留但 warn 忽略；aiWai
 
 test('外部框架兼容：aiWaitFor 直引号文本可提取 selector', async () => {
   const { waitSelectorFromText } = await import('../src/session/case.js');
-  assert.equal(waitSelectorFromText("屏幕底部出现'生活'这一排导航栏"), '生活');
+  assert.equal(waitSelectorFromText("屏幕底部出现'热榜'这一排导航栏"), '热榜');
 });
 
 test('lint：aiWaitFor 作为点击与断言之间的等待分隔，不误报 assert-after-click', async () => {
