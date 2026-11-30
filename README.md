@@ -82,7 +82,8 @@ node bin/ask.js run cases/s3-engine-params.yaml --yes --device 192.168.1.50:5555
   （更名前的历史工作区 `scene-kit` 若已存在会自动沿用，保证历史 run / 设备锁 / 探测缓存连续）
 - `ASK_WORKSPACE` 可直接钉死整个实例目录（CI/测试用）；`ASK_DATE` / `ASK_INSTANCE` 覆盖日期与实例名
 - `ask run <用例>` 支持**裸文件名**：先按给定路径找，找不到再回退 `<实例>/case/` 目录
-- 项目根的 `cases/` 是**用例模板/示例**（交付内容）；实际运行请用工作区目录
+- 项目根的 `cases/` 是**公开用例模板/示例**（交付内容，掘金 App）；实际运行请用工作区目录。
+  私有业务用例（如 `health-run.yaml`，含真实 App 包名/账号数据）**不入库**，已 gitignore，仅本地保留
 
 ```bash
 ASK_WORKSPACE=/tmp/my-run node bin/ask.js run s1-hotlist.yaml --yes   # 全部产物落该目录
@@ -118,15 +119,17 @@ src/tools/              26 个 agent 工具（感知/操作/环境/数据/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器
 src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能（技能生效路径 .pi/skills/）
-cases/                  用例模板/示例（YAML × 12 + 自然语言 × 2 份）；运行时拷贝到工作区
+cases/                  公开用例模板/示例（YAML × 12 + 自然语言 × 2 份）；私有业务用例已 gitignore
 report/                 报告生成端 + Vue 查看器（viewer/）
-docs/                   设计/契约/验证/调研文档（索引见 docs/README.md）
+docs/                   设计/契约/验证/调研文档（索引见 docs/README.md）；run-*.md 交互取证不入库
 scripts/                文档预览/校验等构建脚本
 tmp/                    临时文件（调试取证 tmp/forensics/、一次性脚本、探针）；已 gitignore
+原型/                   报告 viewer 设计原型迭代稿（已落地到 report/viewer/src/）；已 gitignore
 ```
 
 > **运行时产物不在此树内**：runs / datasets / 报告等写入工作区 `<ASK_HOME>/<日期>/<实例>/`（见上节）。
-> `.gitignore` 已忽略 `runs/`、`datasets/`、`.ask/`、`sessions/`、`dist/`、`tmp/`。
+> `.gitignore` 已忽略 `runs/`、`datasets/`、`.ask/`、`sessions/`、`dist/`、`tmp/`，
+> 以及隐私内容：`cases/health-run.yaml`（私有业务用例）、`docs/run-*.md`（run 交互取证）、`原型/`。
 > **临时文件约定**：调试用的 UI dump、一次性脚本、验证探针一律放 `tmp/`（子目录 `tmp/forensics/` 存取证），不散落在项目根。
 
 ## 测试
