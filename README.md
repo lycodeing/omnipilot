@@ -6,7 +6,7 @@
 - 定位：**一套用例 DSL + agent 循环 + 报告流水线，跨 Android / iOS / Web / 桌面端**。平台差异只隔离在设备层适配器（契约 §1.1），当前已落地 Android（adb）适配器
 - 环境：Node 22+（ESM）
 - 依赖：`@earendil-works/pi-coding-agent`、`@modelcontextprotocol/sdk`（其余为 Node 内置）
-- 文档：[docs/DESIGN.md](./docs/DESIGN.md) 设计稿 · [docs/CONTRACT-CORE.md](./docs/CONTRACT-CORE.md) 开发契约 · [docs/VERIFICATION-REPORT.md](./docs/VERIFICATION-REPORT.md) 真机验证报告
+- 文档：`docs/` 为本地知识库（设计稿/开发契约/验证报告，不入库）；入库文档见本 README 与 `cases/README.md`、`report/CONTRACT.md`
 - 曾用名：`android-scene-kit`（2026-10-28 起更名 OmniScene，2026-11-24 起再更名 OmniPilot）
 
 ## 快速上手
@@ -110,8 +110,6 @@ ASK_WORKSPACE=/tmp/my-run node bin/ask.js run s1-hotlist.yaml --yes   # 全部�
 
 ## 目录结构
 
-见 [docs/DESIGN.md §4](./docs/DESIGN.md)。要点：
-
 ```
 bin/ask.js              CLI 入口（参数解析/锁/设备事实采集/工作区解析已抽到 src/cli/）
 src/device/             平台工厂（index.js）+ 共享层（uitree/locate/cache/coord/profiles）+ android/ 实现
@@ -122,15 +120,15 @@ src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能（技能生效路径 .pi/skills/）
 cases/                  公开用例模板/示例（YAML × 12 + 自然语言 × 2 份）；私有业务用例已 gitignore
 report/                 报告生成端 + Vue 查看器（viewer/）
-docs/                   设计/契约/验证/调研文档（索引见 docs/README.md）；run-*.md 交互取证不入库
 scripts/                文档预览/校验等构建脚本
+docs/                   本地知识库（设计/契约/验证/调研）；已 gitignore，不入库
 tmp/                    临时文件（调试取证 tmp/forensics/、一次性脚本、探针）；已 gitignore
 原型/                   报告 viewer 设计原型迭代稿（已落地到 report/viewer/src/）；已 gitignore
 ```
 
 > **运行时产物不在此树内**：runs / datasets / 报告等写入工作区 `<ASK_HOME>/<日期>/<实例>/`（见上节）。
 > `.gitignore` 已忽略 `runs/`、`datasets/`、`.ask/`、`sessions/`、`dist/`、`tmp/`，
-> 以及隐私内容：`cases/health-run.yaml`（私有业务用例）、`docs/run-*.md`（run 交互取证）、`原型/`。
+> 以及本地内容：`docs/`（知识库）、`cases/health-run.yaml`（私有业务用例）、`原型/`、`.pi/`、`.idea/`、`.worktrees/`。
 > **临时文件约定**：调试用的 UI dump、一次性脚本、验证探针一律放 `tmp/`（子目录 `tmp/forensics/` 存取证），不散落在项目根。
 
 ## 测试
@@ -146,7 +144,7 @@ npm run docs:check    # 校验 DESIGN.md 的 mermaid 图表可渲染
 ## 设备事实而非硬编码
 
 系统提示词 L2 层的分辨率/型号/Android 版本/net 命令支持一律**运行期读取**（`src/cli/device-facts.js`），
-不写死具体设备；采集失败降级为查询提示。详见 [docs/VERIFICATION-REPORT.md](./docs/VERIFICATION-REPORT.md) §9.1。
+不写死具体设备；采集失败降级为查询提示。详见本地知识库 docs/VERIFICATION-REPORT.md §9.1（不入库）。
 
 ## 多平台支持（路线图）
 
