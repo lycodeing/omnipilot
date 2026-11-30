@@ -514,9 +514,9 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
 }
 
 /**
- * aiWaitFor 步（§21）：**优先"等具体元素出现"**（语义化、通常更快：首次 dump 命中即返回），
- * 无法解析出具体元素时退回"等树稳定"（quiet 可配，默认 2）。纯引擎，不调模型
- * （WebView 命中的视觉确认除外）。显式 selector 参数行优先；散文解析仅作未声明时的兜底。
+ * aiWaitFor 步（§21）：优先树模式快速完成，失败立刻 VLM 截图判定。
+ * - 有 selector → waitForElementWithVisualConfirm（切片5s + 视觉确认）
+ * - 无 selector → 先短等树稳定(3s)，再截图+VLM 轮询判定目标是否可见（替代盲等 waitIdle 90s）
  */
 async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway }) {
   const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
@@ -528,13 +528,52 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
   if (selector) {
     const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway });
     handle.end({ result: confirmed ? 'ok' : 'failed' });
-    attachStepShot(handle.index); // 报告取证：aiWaitFor 步没有工具层截图钩子，这里补终态截图
+    attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${confirmRounds} 轮）`);
   } else {
-    await device.waitIdle({ quiet: quietLevel, timeoutMs });
-    handle.end({ result: 'ok' });
+    // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
+    const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
+    handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
+    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
   }
+}
+
+/**
+ * 无 selector 时的 aiWaitFor 降级路径：树稳定快检 + VLM 截图轮询。
+ * 规则：优先树模式快速完成，失败立刻 VLM 截图解决。
+ * - 先 waitIdle({quiet:1, timeoutMs:3000}) 给页面一个短暂稳定窗口
+ * - 然后每轮截图问模型"条件是否满足"，满足即返回；轮间 sleep 2s
+ * - 总时间受 timeoutMs 约束，单轮 VLM prompt 通常 1-3s
+ */
+const VLM_WAIT_POLL_INTERVAL_MS = 2_000;
+const VLM_WAIT_INITIAL_IDLE_MS = 3_000;
+
+async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags }) {
+  const startTime = Date.now();
+  // Phase 1: 短等树稳定（给弹窗/转场一个渲染窗口）
+  try { await device.waitIdle({ quiet: 1, timeoutMs: VLM_WAIT_INITIAL_IDLE_MS }); } catch { /* 不阻断 */ }
+  // Phase 2: VLM 截图轮询
+  while (Date.now() - startTime < timeoutMs) {
+    const shot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+    if (!shot) {
+      // 截图失败：短暂等待后重试
+      await new Promise((r) => setTimeout(r, VLM_WAIT_POLL_INTERVAL_MS));
+      continue;
+    }
+    const images = [{ type: 'image', data: shot.data, mimeType: shot.mimeType }];
+    foldForGateway();
+    await session.prompt(
+      `视觉判定（不要调用任何工具）：随附截屏中，以下条件是否已满足？「${stepText}」\n若已满足回复 YES；若未满足回复 NO。只回复这一个词。`,
+      { images },
+    );
+    const answer = lastAssistantText(session);
+    if (answer && /^(YES|是|满足|已满足|true)/i.test(answer.trim())) return true;
+    // 未满足或空响应：等待后重试
+    if (Date.now() - startTime >= timeoutMs) break;
+    await new Promise((r) => setTimeout(r, VLM_WAIT_POLL_INTERVAL_MS));
+  }
+  return false;
 }
 
 /**
