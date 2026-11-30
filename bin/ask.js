@@ -49,12 +49,15 @@ const CASE_SLUG_MAX_LENGTH = 60;
 const CACHE_HIT_RATE_DECIMALS = 3;
 
 /**
- * .env 加载（零依赖）：cwd/.env 逐行 KEY=VALUE，不覆盖已有环境变量。
- * 须在 WORKSPACE 解析前调用；无 .env 文件属正常情况，静默跳过。
+ * .env 加载（零依赖）：逐行 KEY=VALUE，不覆盖已有环境变量。
+ * 查找链（全局安装友好）：cwd/.env → 包根/.env（npm link 开发机把配置放仓库里，任意 cwd 可用）。
+ * 先找到的文件生效；须在 WORKSPACE 解析前调用；无 .env 文件属正常情况，静默跳过。
  */
 function loadEnvFile() {
-  try {
-    const envText = fs.readFileSync(path.resolve('.env'), 'utf8');
+  const candidates = [path.resolve('.env'), path.join(PROJECT_ROOT, '.env')];
+  for (const envPath of candidates) {
+    let envText;
+    try { envText = fs.readFileSync(envPath, 'utf8'); } catch { continue; }
     for (const line of envText.split(/\r?\n/)) {
       const match = /^\s*([A-Za-z_][\w]*)\s*=\s*(.*)\s*$/.exec(line);
       if (!match || line.trim().startsWith('#')) continue;
@@ -62,7 +65,8 @@ function loadEnvFile() {
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
       if (process.env[match[1]] === undefined) process.env[match[1]] = value;
     }
-  } catch { /* 无 .env 正常 */ }
+    return; // 首个命中的文件生效，不叠加（避免两处配置互相污染的歧义）
+  }
 }
 loadEnvFile();
 
@@ -153,9 +157,9 @@ function fail(message, exitCode = EXIT_ENV_ERROR) {
 }
 
 // buildVlmLocate 已迁移至 src/vlm/locate-factory.js（顶部 import），三个调用点直接复用。
-const usage = `ask — 跨端场景测试 agent（当前落地：Android）
+const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android）
 
-用法: ask <command> [args] [flags]
+用法: omnipilot <command> [args] [flags]（短别名: op；子命令 ask 与命令名同名时以子命令优先）
 
 子命令:
   run <file...>        执行 YAML 用例（--parallel N --devices a,b,c 批量并发）

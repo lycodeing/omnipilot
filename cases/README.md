@@ -1,7 +1,7 @@
 # cases/ — 稀土掘金验证用例集
 
 > 目标设备：emulator-5554（Android 15，1080×2400），掘金包名 `com.daimajia.gold`（已登录）。
-> 两种格式：`*.yaml`（`ask run` 执行）与 `nl-cases.md`（`ask do` / `ask ask` 执行）。
+> 两种格式：`*.yaml`（`omnipilot run` 执行）与 `nl-cases.md`（`omnipilot do` / `omnipilot ask` 执行）。
 > 分级：简单 3-5 页（S1/S2）、中等 5-10 页（M1/M2）、复杂 10-20 页（C1/C2）。
 
 ## 步骤命令（Midscene 命名）
@@ -42,7 +42,7 @@ flow:
   点击从未发生却无任何告警）。
 - 其他坐标形态命令（`longpress: { x, y }` 等）同样报"未知步骤命令"，不静默降级。
 - 模型工具面**不含**坐标工具（`point_tap` 仅引擎直执行用），模型仍被禁止给像素坐标。
-- `ask lint` 的 `pixel-coords`（error）对本形态同样生效；声明 `allowCoords: true` 后该用例放行。
+- `omnipilot lint` 的 `pixel-coords`（error）对本形态同样生效；声明 `allowCoords: true` 后该用例放行。
 
 **步骤上下文窗口**（顶层 `context:` 键）：保留最近 N 步原文 + 一条确定性"整体描述"（进度/最近步骤/断言计数/已落库数据集/变量），
 更早步骤原文折叠删除——上下文不随步数线性膨胀。默认 N=3；`context: all` 保留全部；CLI `--context-steps=<n|all>` 优先。
