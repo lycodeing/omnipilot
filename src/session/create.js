@@ -1,9 +1,26 @@
 // 会话装配（§1.2 / §11）：createRunContext + createAskSession
 // Pi 自带 read/bash/edit/write 一律关闭（noTools:'builtin'），工具全部来自 buildTools(ctx)。
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createAgentSession, DefaultResourceLoader, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { buildTools } from '../tools/index.js';
 import { resolvePlatform } from '../platform/index.js';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+// 包内技能源目录：全局安装（npm i -g / npm link）时 cwd 不在仓库，
+// .pi/skills 发现路径失效——用 additionalSkillPaths 显式注入包内 skills/*.md，
+// 任何 cwd 下都能加载。本地开发时与 .pi/skills 副本按 realpath 去重（SDK loadSkills 内置）。
+const PACKAGED_SKILLS_DIR = path.resolve(MODULE_DIR, '../../skills');
+
+function packagedSkillPaths() {
+  try {
+    return fs.readdirSync(PACKAGED_SKILLS_DIR)
+      .filter((f) => f.endsWith('.md') && f !== 'README.md')
+      .map((f) => path.join(PACKAGED_SKILLS_DIR, f));
+  } catch { return []; } // 目录缺失不阻断（技能是增强项，非必需）
+}
 
 // 运行上下文（§1.2，逐字遵守的字段：device/recorder/store/vars/opts/secretCalls；
 // 其余为会话层内部扩展：mcp/confirm/chat/vlm/runStartMs/currentStepIndex/assertions）
@@ -42,6 +59,7 @@ export async function createAskSession(ctx, { systemPrompt, sessionManager, mode
   const loader = new DefaultResourceLoader({
     cwd: process.cwd(),
     agentDir: getAgentDir(), // win32 上缺省会崩（normalizeWindowsShellPath 对 undefined 调 startsWith）
+    additionalSkillPaths: packagedSkillPaths(), // 包内技能随安装分发，不依赖 cwd/.pi/skills
     ...(systemPrompt
       ? {
           systemPromptOverride: () => systemPrompt,

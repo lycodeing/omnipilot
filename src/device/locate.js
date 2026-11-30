@@ -685,7 +685,7 @@ async function runVlmFallback({ vlm, screencap, vlmCache, probeFile, missDumpDir
   family = family ?? loadProbeFamily(probeFile);
   const coordStrategy = family ? resolveStrategy(family) : null;
   if (!coordStrategy) {
-    return vlmFail('无法确定坐标策略：请设置 ASK_MODEL_FAMILY 或运行 ask doctor --probe-family');
+    return vlmFail('无法确定坐标策略：请设置 ASK_MODEL_FAMILY 或运行 omnipilot doctor --probe-family');
   }
   const converted = coordStrategy.toPixels(raw, size);
   if (!converted.bounds && !converted.center) {

@@ -1,12 +1,39 @@
 {
   "name": "omnipilot",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
-  "description": "Cross-platform scenario test agent: Pi agent loop + pluggable device layer + MCP bridge",
-  "bin": {
-    "ask": "./bin/ask.js"
+  "description": "Natural-language driven cross-platform UI testing agent: Pi agent loop + pluggable device layer + MCP bridge",
+  "keywords": [
+    "ui-testing",
+    "android",
+    "agent",
+    "vlm",
+    "adb",
+    "e2e",
+    "natural-language"
+  ],
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lycodeing/omnipilot.git"
   },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "omnipilot": "./bin/ask.js",
+    "op": "./bin/ask.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "prompts/",
+    "skills/",
+    "cases/",
+    "mcp.json",
+    ".env.example",
+    "README.md"
+  ],
   "scripts": {
     "test": "node --test",
     "docs:check": "node scripts/check-mermaid.mjs",
