@@ -793,6 +793,8 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
     const { persist, sessionManager } = await assembleSessionPersistence(caseObj, flags);
     const { model, modelRuntime } = await assembleModelClient(ctx, modelConfig);
     const deviceFacts = await collectFactsAndSelfCheck(device, serial);
+    // P1-4：targetPackage 注入 L2 设备事实，模型可用 {{TARGET_PACKAGE}} 获知被测包名
+    if (deviceFacts && caseObj) deviceFacts.targetPackage = resolveTargetPackage(caseObj) || null;
     const { session, toolMap, governor, planCache } = await assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, model, modelRuntime });
 
     // —— 逐步执行编排（Task 8 下沉）——

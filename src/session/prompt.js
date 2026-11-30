@@ -52,6 +52,7 @@ function fillDeviceFacts(l2, facts, warnings) {
   const ver = has ? nonEmpty(facts.androidVersion) : null;
   const model = has ? nonEmpty(facts.deviceModel) : null;
   const net = has && typeof facts.netSupported === 'boolean' ? facts.netSupported : null;
+  const targetPkg = has ? nonEmpty(facts.targetPackage) : null;
 
   const missing = [];
   if (!size) missing.push('screenSize');
@@ -66,7 +67,8 @@ function fillDeviceFacts(l2, facts, warnings) {
     .replaceAll('{{SCREEN_SIZE}}', () => size ?? '未预读，先用 screen 工具获取实际分辨率')
     .replaceAll('{{DEVICE_MODEL}}', () => model ?? '型号未探测')
     .replaceAll('{{ANDROID_VERSION}}', () => ver ?? '未探测')
-    .replace('{{NET_PROFILE_SECTION}}', () => netSectionText(net));
+    .replace('{{NET_PROFILE_SECTION}}', () => netSectionText(net))
+    .replaceAll('{{TARGET_PACKAGE}}', () => targetPkg ?? '未声明，用 screen/assert_no_crash 确认前台包名');
 }
 
 export function assemblePrompt({

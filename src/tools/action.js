@@ -103,7 +103,7 @@ async function handlePopupBeforeAction(ctx, device) {
     const { detectDialog, dismissDialog } = await import('../device/popup.js');
     const detection = await detectDialog(device);
     if (!detection.detected) return;
-    const dismissal = await dismissDialog(device);
+    const dismissal = await dismissDialog(device, detection.reason);
     if (dismissal.ok) {
       console.warn(`[warn] 检测到系统弹窗（${detection.reason}），已按「${dismissal.clicked}」关闭`);
     } else {
