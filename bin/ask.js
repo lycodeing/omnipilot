@@ -229,8 +229,8 @@ async function resolveSerials(flags) {
 }
 
 /**
- * 用例文件路径解析：给定路径优先（cwd 相对/绝对），不存在再回退工作区 case 目录的同名文件。
- * 便于 `ask run s1.yaml` 直接引用工作区用例，也兼容显式相对路径。
+ * 用例文件路径解析：给定路径优先（cwd 相对/绝对），不存在依次回退
+ * 工作区 case 目录 → 包内 cases/ 示例目录（全局安装时 `omnipilot run s1-hotlist.yaml` 随处可跑）。
  * @param {string} casePathArg 用户给定的用例路径
  * @returns {string} 解析后的绝对路径（都不存在时返回 direct，交给调用方报错并带上已尝试路径）
  */
@@ -239,6 +239,8 @@ function resolveCasePath(casePathArg) {
   if (fs.existsSync(directPath)) return directPath;
   const workspacePath = path.join(WORKSPACE.caseDir, casePathArg);
   if (fs.existsSync(workspacePath)) return workspacePath;
+  const packagedPath = path.join(PROJECT_ROOT, 'cases', casePathArg);
+  if (fs.existsSync(packagedPath)) return packagedPath;
   return directPath; // 交给调用方报错，错误信息里带上已尝试路径
 }
 
