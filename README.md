@@ -18,7 +18,7 @@
 
 ---
 
-## 回到 UI 测试的本质
+## 🎯 回到 UI 测试的本质
 
 传统自动化把断言绑在代码结构上：`resource-id` 一改、布局一调，用例就碎。
 而用户从不关心控件树——他们只看屏幕上**有什么**、点下去**发生了什么**。
@@ -29,11 +29,9 @@ OmniPilot 让测试回到用户视角：
 
 视觉模型负责"看懂"，确定性引擎负责"快与稳"，每一步都留下可回放的证据链。
 
-| | |
-|---|---|
-| ✍️ **自然语言即用例** | `aiTap: 热榜`、`aiAssert: 页面显示热榜列表`——不写选择器也能跑 |
-| ⚡ **混合执行** | 显式命令走引擎直执行（0 模型往返），自由任务交给 agent 自主决策；快路径优先，失败一次立刻转视觉兜底 |
-| 🎬 **证据链报告** | 每步截图、定位策略、模型思考、断言判定、网络时间线，全部落 run.json，HTML 查看器逐步回放 |
+- ✍️ **自然语言即用例** — `aiTap: 热榜`、`aiAssert: 页面显示热榜列表`，不写选择器也能跑
+- ⚡ **混合执行** — 显式命令走引擎直执行（0 模型往返），自由任务交给 agent 自主决策；快路径优先，失败一次立刻转视觉兜底
+- 🎬 **证据链报告** — 每步截图、定位策略、模型思考、断言判定、网络时间线，全部落 run.json，HTML 查看器逐步回放
 
 ## ✍️ 用自然语言写测试
 
@@ -43,8 +41,10 @@ OmniPilot 让测试回到用户视角：
 name: 热榜速览与数据提取
 steps:
   - ai: 启动稀土掘金App，等待首页加载稳定
-  - aiTap: 热榜                          # 引擎直执行：语义定位并点击
-  - aiScroll: down                       # 内容语义：down = 前进
+  # 引擎直执行：语义定位并点击
+  - aiTap: 热榜
+  # 内容语义：down = 前进
+  - aiScroll: down
     distancePct: 80
   - aiQuery: 提取当前屏热榜条目（排名 + 标题），存为数据集 hotlist
     name: hotlist
@@ -54,9 +54,12 @@ steps:
 不想写 YAML？命令行三种姿势，按意图选：
 
 ```bash
-omnipilot ask "现在屏幕上是什么页面？"                  # 只读问答：不点击、不输入
-omnipilot do  "打开掘金看看热榜前3名，存到数据集 hotlist"  # 自然语言任务：agent 自主决策
-omnipilot run cases/s1-hotlist.yaml --yes              # YAML 用例：可复现、可并发
+# 只读问答：不点击、不输入
+omnipilot ask "现在屏幕上是什么页面？"
+# 自然语言任务：agent 自主决策
+omnipilot do "打开掘金看看热榜前3名，存到数据集 hotlist"
+# YAML 用例：可复现、可并发
+omnipilot run cases/s1-hotlist.yaml --yes
 ```
 
 > 短别名 `op` 等效（`op run …`）；未全局安装时用 `node bin/ask.js <子命令>`。
@@ -109,15 +112,13 @@ busy 页面（WebView 模态态）下 uia2 快通道 157-958ms 出树，对比 l
 
 ## 🧩 工程底座
 
-| | |
-|---|---|
-| 📦 **产物分离** | 用例/run/报告/数据集统一落工作区 `<ASK_HOME>/<日期>/<实例>/`，项目树保持干净 |
-| 🔀 **多机并发** | `--parallel N --devices a:5555,b:5556` 轮转分配，设备独占锁按 serial 全局互斥 |
-| 🌍 **远程设备** | adb over TCP 直接吃 `host:port` 序列号，断连自动重连；云真机/设备农场可作 serial 源接入 |
-| 🧠 **会话治理** | 上下文窗口压缩（保近摘要远）、动作计划缓存、坐标探测缓存，长马拉松不膨胀 |
-| 🔐 **凭据安全** | secret 调用触发 transcript 自动销毁；截图脱敏；包名白名单校验防注入 |
-| 🔌 **MCP 桥** | 外部工具经 MCP 协议接入，写操作/敏感读取有确认钩子（`--yes` 直通 CI） |
-| 📏 **静态校验** | `omnipilot lint` 9 条规则（裸坐标/平台片段/未定义变量/断言时序…），行内豁免须附理由 |
+- 📦 **产物分离** — 用例/run/报告/数据集统一落工作区 `<ASK_HOME>/<日期>/<实例>/`，项目树保持干净
+- 🔀 **多机并发** — `--parallel N --devices a:5555,b:5556` 轮转分配，设备独占锁按 serial 全局互斥
+- 🌍 **远程设备** — adb over TCP 直接吃 `host:port` 序列号，断连自动重连；云真机/设备农场可作 serial 源接入
+- 🧠 **会话治理** — 上下文窗口压缩（保近摘要远）、动作计划缓存、坐标探测缓存，长马拉松不膨胀
+- 🔐 **凭据安全** — secret 调用触发 transcript 自动销毁；截图脱敏；包名白名单校验防注入
+- 🔌 **MCP 桥** — 外部工具经 MCP 协议接入，写操作/敏感读取有确认钩子（`--yes` 直通 CI）
+- 📏 **静态校验** — `omnipilot lint` 9 条规则（裸坐标/平台片段/未定义变量/断言时序…），行内豁免须附理由
 
 ## 🚀 快速上手
 
@@ -151,8 +152,6 @@ omnipilot run cases/s1-hotlist.yaml --yes
 <details>
 <summary>📋 能力前置条件</summary>
 
-<br/>
-
 - **弱网档位（net_profile）**：依赖设备侧 `/system/bin/net` 脚本（redroid 镜像自带）。普通模拟器/真机无此脚本时返回 `ok=false`（属预期），报告网络时间线为空。
 - **uia2 快通道**：依赖设备预装 Appium uiautomator2 server APK。未预装时自动降级 legacy dump 通道（慢但可用）。
 - **多机并发（--parallel）**：实现已落地但未在真实多机环境实测，设备农场接入前请先小规模验证。
@@ -161,8 +160,6 @@ omnipilot run cases/s1-hotlist.yaml --yes
 
 <details>
 <summary>⌨️ CLI 子命令与全局参数</summary>
-
-<br/>
 
 | 命令 | 用途 |
 |---|---|
@@ -182,8 +179,6 @@ omnipilot run cases/s1-hotlist.yaml --yes
 
 <details>
 <summary>🗂️ 工作区布局与目录结构</summary>
-
-<br/>
 
 运行时产物统一写入工作区，不落项目树：
 
