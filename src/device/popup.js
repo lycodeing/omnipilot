@@ -139,7 +139,7 @@ export async function detectDialog(device) {
   let fg = null;
   let tree = null;
   try {
-    tree = await device.dumpTree({ timeoutMs: 3000 });
+    tree = await device.dumpTree({ timeoutMs: 2000 });
     // 必须看**所有**根节点：uiautomator dump 每窗口一个根，权限弹窗叠在应用窗口之上时
     // 会解析出两个根（应用 + permissioncontroller）。只取 nodes[0] 拿到的是底层窗口
     // （应用自己），于是"前台是系统弹窗"的判定永远不成立——恰恰是弹窗处理存在的场景。
