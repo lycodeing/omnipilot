@@ -10,8 +10,8 @@
 [快速上手](#-快速上手) · [用例示例](#-用自然语言写测试) · [跨平台](#-跨平台一套-dsl) · [步骤命令表](./cases/README.md) · [报告契约](./report/CONTRACT.md)
 
 ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
-![Platform](https://img.shields.io/badge/Android_%E2%9C%85-Web_%F0%9F%9A%A7-iOS_%F0%9F%9A%A7-00a8f0?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-691_%7C_0_fail-brightgreen?style=flat-square)
+![Platform](https://img.shields.io/badge/Android_%E2%9C%85-Web_%E2%9C%85-iOS_%F0%9F%9A%A7-00a8f0?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-832_%7C_0_fail-brightgreen?style=flat-square)
 ![Agent](https://img.shields.io/badge/agent-Pi_SDK_1.6-8a2be2?style=flat-square)
 
 </div>
@@ -63,7 +63,7 @@ omnipilot run cases/s1-hotlist.yaml --yes
 ```
 
 > 短别名 `op` 等效（`op run …`）；未全局安装时用 `node bin/ask.js <子命令>`。
-> 仓库自带 [12 份掘金公开示例](./cases/)（简单 3-5 页 → 复杂 10-20 页分级），
+> 仓库自带 [15 份公开示例](./cases/)（掘金 Android × 12 + Web × 3，简单 3-5 页 → 复杂 10-20 页分级），
 > 覆盖全部[步骤命令](./cases/README.md)：`aiTap` / `aiInput` / `aiScroll` / `aiWaitFor` / `aiAssert` / `aiQuery` / `aiTapEach`（逐行批量作答）等。
 
 ## 👁️ 视觉定位，确定性验证
@@ -86,16 +86,17 @@ VLM 坐标策略按模型家族适配（qwen-vl / gpt / gemini / glm / doubao / 
 | 平台 | 感知通道 | 操作通道 | 状态 |
 |---|---|---|:---:|
 | **Android** | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am`/`monkey` | ✅ |
-| **Web** | 页面截图 + a11y/DOM 树（Playwright，Chromium 先行） | `mouse.click/wheel`、`keyboard.insertText` | 🚧 |
+| **Web** | 页面截图 + a11y/DOM 树（Playwright，Chromium 先行） | `mouse.click/wheel`、`keyboard.insertText` | ✅ |
 | **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 📋 |
 | **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 📋 |
 
 <sub>✅ 已落地（全部验证基于此） · 🚧 进行中 · 📋 规划中</sub>
 
-> **Web 🚧 进度**：适配器 + 平台包 + `--platform web` 全链路已落地（run/do/ask、lint、doctor、报告均可用），
-> 但公开站点端到端验收未全绿（2026-12-01 实测 3 份 web 用例：1 pass / 2 fail，fail 含站点反爬网关 400、
-> 等待超时与数据集脏行断言），按设计验收标准（断言通过率 100%）暂不转 ✅。
-> 未完成项：tapEachRow Web 版、弱网档位、Firefox/WebKit、connectOverCDP 实现、`--parallel` 多 context 并发
+> **Web ✅ 验收**（2026-12-01）：3 份公开示例用例（HN 榜单/掘金导航/掘金搜索）端到端断言全过，
+> run/do/ask 三模式、lint、doctor、HTML 报告回放均验证；真浏览器集成测试 20 项全绿
+> （含 dumpTree P95<500ms、SPA identity 锚、密码脱敏、swipe 手势时长）。
+> 首期范围 Chromium 先行；不做项：tapEachRow Web 版、弱网档位、Firefox/WebKit、
+> connectOverCDP 实现（`--cdp` 接口已留缝）、`--parallel` 多 context 并发（响亮报错）
 > （详见下方「能力前置条件」Web 段与设计文档 §7 不做清单）。
 
 可移植性由三条设计约束保证：步骤命令与 selector 语法不携带平台语义；坐标由设备层换算；
@@ -111,7 +112,7 @@ busy 页面（WebView 模态态）下 uia2 快通道 157-958ms 出树，对比 l
 
 | 端到端耗时 | 断言通过率 | 逐题作答 | 单元测试 |
 |:---:|:---:|:---:|:---:|
-| **302s** <sub>（优化前 468s）</sub> | **8/8** | **666ms/行** <sub>（0 模型往返）</sub> | **691 项 / 0 fail** |
+| **302s** <sub>（优化前 468s）</sub> | **8/8** | **666ms/行** <sub>（0 模型往返）</sub> | **832 项 / 0 fail** |
 
 **系统弹窗自愈** — 权限授权/安装器/ANR 弹窗自动侦测关闭（locale 文案包 zh/en，窗口结构锚定防误判），
 不计入用例步骤、不打断流程。
@@ -165,8 +166,8 @@ omnipilot run cases/s1-hotlist.yaml --yes
   - **Chromium 先行**：优先本机 Chrome channel（免下载二进制），缺失时回退 Playwright chromium（需 `npx playwright install chromium`）；Firefox/WebKit 留扩展位不实现。viewport 固定 1280×800。`doctor --device --platform web` 可自检浏览器环境。
   - **弱网降级**：`netSetProfile` 返回 `ok:false`（web 平台暂不支持弱网档位，属预期降级，与无 net 脚本的 Android 设备同口径）；`netStatus` 返回 `{profile:'unknown'}`。
   - **tapEachRow 不支持**：逐行作答引擎依赖 Android 列表控件语义，Web 版响亮报错（不静默）。
-  - **connectOverCDP 留缝**：`mode:'cdp'` 接口已留、首期抛「暂未实现」；二期接管带 `--remote-debugging-port` 的本机 Chrome 复用登录态。
-  - **其它不做**：`--parallel` 多 context 并发（首期单浏览器实例）、deepLocate 二次定位、截图后缩放、Chrome 扩展/Bridge Server。`key` 仅支持 enter/back/tab/delete（home/recent 无浏览器对应物，返回 `ok:false` 附原因）。
+  - **connectOverCDP 留缝**：`--cdp <url>` CLI 入口已留、首期抛「暂未实现」；二期接管带 `--remote-debugging-port` 的本机 Chrome 复用登录态。`--headed` 可有头调试。
+  - **其它不做**：`--parallel` 多 context 并发（首期单浏览器实例，响亮报错）、deepLocate 二次定位、截图后缩放、Chrome 扩展/Bridge Server。`key` 支持 enter/back/tab/delete/menu/volume_up/volume_down（home/recent 无浏览器对应物，返回 `ok:false` 附原因）。
 
 </details>
 
@@ -218,7 +219,7 @@ src/tools/              26 个 agent 工具（感知/操作/环境/数据/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器
 src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能
-cases/                  掘金公开示例（YAML × 12 + NL × 2）；其它 App 用例一律不入库
+cases/                  公开示例（掘金 Android YAML × 12 + Web YAML × 3 + NL × 2）；其它 App 用例一律不入库
 report/                 报告生成端 + Vue 查看器（viewer/）
 scripts/                文档预览/校验等构建脚本
 ```
@@ -228,7 +229,7 @@ scripts/                文档预览/校验等构建脚本
 ## 🧪 测试
 
 ```bash
-npm test              # node --test，691 项；需真机的用例自动 skip（ASK_TEST_DEVICE=1 开启）
+npm test              # node --test，832 项；需真机/真浏览器的用例自动 skip（ASK_TEST_DEVICE=1 / ASK_TEST_WEB=1 开启）
 npm run docs:check    # 校验本地知识库 mermaid 图表可渲染
 npm run docs:drift    # 文档对账（工具数/lint 规则数/底座版本/契约路径）
 ```
@@ -237,7 +238,7 @@ npm run docs:drift    # 文档对账（工具数/lint 规则数/底座版本/契
 
 - [cases/README.md](./cases/README.md) — 步骤命令表、selector 语法、外部框架兼容
 - [report/CONTRACT.md](./report/CONTRACT.md) — 报告系统三方开发契约（run.json → dump → HTML）
-- [cases/](./cases/) — 12 份公开示例用例 + 2 份自然语言用例集
+- [cases/](./cases/) — 15 份公开示例用例（Android × 12 + Web × 3）+ 2 份自然语言用例集
 - `docs/` — 本地知识库（设计稿/开发契约/验证报告，不入库）
 
 ---
