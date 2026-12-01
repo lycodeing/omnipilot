@@ -4,7 +4,7 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
-## 未发布
+## v0.2.0 — 2026-12-01
 
 ### 新功能
 
@@ -13,6 +13,11 @@
   （HN 榜单/掘金导航/掘金搜索）；web 豁免 adb 设备清单；设计见
   `docs/superpowers/specs/2026-11-30-web-platform-design.md`
 - selector DSL 共享层统一认 `resourceId=` 驼峰（与 `id=`/`resource-id=` 同义，跨端一致）
+
+### 测试
+
+- test(device): 补齐 web action/state 层单测（48 项），与 Android 端测试覆盖对齐；
+  注入假 page 记录 mouse/keyboard/evaluate 调用序列，无浏览器依赖
 
 ### 已知限制（Web）
 
