@@ -112,7 +112,7 @@ function area([left, top, right, bottom]) {
 // ─── selector 解析 ─────────────────────────────────────────────────────────
 /**
  * 解析 target 字符串为结构化 selector。支持形态：
- * 'text=xx' | 'id=xx' | 'resource-id=xx' | 'class=C#index=N' | 'type=C' | 'desc=xx' | 're:pattern' | 自动
+ * 'text=xx' | 'id=xx' | 'resource-id=xx' | 'resourceId=xx' | 'class=C#index=N' | 'type=C' | 'desc=xx' | 're:pattern' | 自动
  * 'within=<scopeSel>::<targetSel>'：行内作用域定位——先找 scope 节点，再在其 bounds 内匹配 target。
  * 用于点某一行右侧按钮这类需求（列表行序与 #index 不一致时 index 定位会点错行）。
  */
@@ -122,7 +122,9 @@ export function parseTarget(target) {
   if ((match = /^within=(.+?)::(.+)$/s.exec(trimmed))) {
     return { kind: 'within', scope: match[1], inner: match[2] };
   }
-  if ((match = /^(?:resource-id|id)=(.+?)(?:#index=(\d+))?$/i.exec(trimmed))) {
+  // resourceId= 驼峰与 id=/resource-id= 同义（工具层描述向模型承诺 resourceId=，
+  // 共享层统一认账，消除跨端 DSL 分叉——web 门面 normalizeSelector 因此可退役）
+  if ((match = /^(?:resource-id|resourceId|id)=(.+?)(?:#index=(\d+))?$/i.exec(trimmed))) {
     return { kind: 'resource_id', id: match[1], index: match[2] ? Number(match[2]) : 0 };
   }
   if ((match = /^(?:class|type)=(.+?)(?:#index=(\d+))?$/i.exec(trimmed))) {

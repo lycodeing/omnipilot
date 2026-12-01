@@ -19,6 +19,8 @@ import { createLocator, matchSelector, matchNodeSelector as matchNode } from '..
 const NAV_TIMEOUT_MS = 30_000;
 /** dumpTree 未显式传 timeoutMs 时的硬上限（防 busy 页面单次 dump 无限阻塞） */
 const DEFAULT_DUMP_BUDGET_MS = 8_000;
+/** screencap 默认超时（与 Android adb DEFAULT_TIMEOUTS.screencap=15000 同口径） */
+const DEFAULT_SCREENCAP_TIMEOUT_MS = 15_000;
 /** readText 等值 MISS 后的包含兜底：识别 text=xx（可带 #index=N 后缀） */
 const TEXT_EQUALS_SELECTOR_PATTERN = /^text=(.+?)(?:#index=\d+)?$/;
 /** 弱网降级文案（与无 net 脚本的 Android 设备同口径，README 已有先例） */
@@ -29,11 +31,9 @@ function errorMessage(error) {
 }
 
 /**
- * selector 前缀归一（web 门面层，评审修复）：共享 parseTarget（locate.js:125）只认
- * id=/resource-id=，而 matchNodeSelector（locate.js:183）与工具层描述（tools/env.js:74、
- * tools/perception.js:162）向模型承诺 resourceId=。同一 DSL 不得三种行为——
- * 门面入口统一把 resourceId= 归一为 id=（含 within= 作用域两段），再进共享匹配器。
- * 共享层分叉属既有契约缺陷（Android 同样存在），此处只在 web 门面收敛，不动共享文件。
+ * selector 前缀归一（历史兼容层）：共享 parseTarget/matchNodeSelector 已统一认
+ * resourceId= 驼峰（locate.js:127，跨端 DSL 分叉已在共享层修复），本函数不再是
+ * 正确性必需——保留为幂等归一（resourceId=→id=），既有调用点与测试零改。
  */
 export function normalizeSelector(selector) {
   const s = String(selector ?? '');
@@ -153,9 +153,9 @@ async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direct
 /**
  * 创建 Web 设备门面。
  * @param {object} opts - { mode='launch', cdpUrl=null, headless=true, viewport, timeouts, probeFile, missDumpDir, playwright }
- *   timeouts：契约 §1.1 入口参数，web 侧消费两个键（与 Android DEFAULT_TIMEOUTS 同名语义对齐）：
- *     dump → 单次 dumpTree 默认预算（缺省 8000ms）；command → launch/terminate 导航超时（缺省 30000ms）。
- *     其余键（screencap/connect）web 暂不消费——Playwright screenshot 走 context 默认超时。
+ *   timeouts：契约 §1.1 入口参数，web 侧消费三个键（与 Android DEFAULT_TIMEOUTS 同名语义对齐）：
+ *     dump → 单次 dumpTree 默认预算（缺省 8000ms）；command → launch/terminate 导航超时（缺省 30000ms）；
+ *     screencap → page.screenshot 超时（缺省 15000ms，与 Android adb screencap 同口径）。
  *   playwright 仅测试注入用；契约入口透传 CLI 的 probeFile/missDumpDir。
  * @returns {Promise<object>} 设备门面（契约 §1.1 方法集）
  */
@@ -164,6 +164,7 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
   const { page } = session;
   const dumpBudgetMs = Number(timeouts.dump) > 0 ? Number(timeouts.dump) : DEFAULT_DUMP_BUDGET_MS;
   const navTimeoutMs = Number(timeouts.command) > 0 ? Number(timeouts.command) : NAV_TIMEOUT_MS;
+  const screencapTimeoutMs = Number(timeouts.screencap) > 0 ? Number(timeouts.screencap) : DEFAULT_SCREENCAP_TIMEOUT_MS;
 
   const cache = new TreeCache();
   const vlmCache = new Map();
@@ -200,7 +201,7 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
   }
 
   const screencap = async () => {
-    const buffer = await page.screenshot({ type: 'png' });
+    const buffer = await page.screenshot({ type: 'png', timeout: screencapTimeoutMs });
     let size = null;
     try { size = await getSize(); } catch { size = null; }
     return { buffer, size };
@@ -219,6 +220,7 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
 
   const device = {
     serial: null, // Web 无设备序列号概念（run.json device.serial 落 null）
+    platform: 'web', // 自报平台（recorder snapshotDevice → run.json device.platform → 报告 deviceType）
     // —— 感知 ——
     screencap,
     dumpTree,
@@ -286,7 +288,9 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     },
     // terminate：goto about:blank（保持 page 句柄有效，后续 launch 可复用）。
     // 不 close page：close 后门面句柄失效，与 Android terminate 后设备仍可用语义对齐。
-    async terminate() {
+    // 契约 §1.1 签名 terminate(packageName)：web 语义映射为「把页面导到空白页」，
+    // packageName 入参保留（调用方按契约传 URL/origin），当前单 page 会话不区分子目标。
+    async terminate(_packageName) {
       try {
         await page.goto('about:blank', { timeout: navTimeoutMs });
         invalidateTreeBaseline();
@@ -304,7 +308,10 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     async screenSize() {
       return getSize();
     },
-    async processAlive() {
+    // 契约 §1.1 签名 processAlive(packageName)：web 语义映射为「页面存活」。
+    // 跨平台语义分叉声明（设计 §9）：terminate 后 about:blank 页面仍活恒 true，
+    // 与 Android 杀进程后 false 相反——web 无进程概念，调用方按平台理解。
+    async processAlive(_packageName) {
       return state.processAlive(page);
     },
     async waitIdle({ quiet = state.DEFAULT_WAIT_IDLE_QUIET, intervalMs = state.DEFAULT_POLL_INTERVAL_MS, timeoutMs = state.DEFAULT_WAIT_TIMEOUT_MS } = {}) {
@@ -323,7 +330,8 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     // 预期降级（设计 §3 表）：netSetProfile ok:false；netStatus 守契约形状 {profile}，
     // 'unknown' 与 Android 无 net 脚本设备同口径（net-profile.js:29-31），
     // device-facts.js:39 对非 NET_PROFILES 值判 netSupported=false 属预期降级。
-    async netSetProfile() {
+    // 契约 §1.1 签名 netSetProfile(name)：入参保留，web 恒预期降级 ok:false。
+    async netSetProfile(_name) {
       return { ok: false, profile: null, error: NET_UNSUPPORTED_ERROR };
     },
     async netStatus() {

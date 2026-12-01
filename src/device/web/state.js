@@ -31,20 +31,22 @@ function remainingDumpBudgetMs(timeoutMs, startedAt) {
 }
 
 /**
- * foreground：{ package: origin, activity: pathname, resumedActivity: href }。
+ * foreground：{ package: origin, activity: pathname, resumedActivity: href, title }。
+ * 契约 §1.1 三字段形状不变；title 是 web 附加字段（设计 §2.1「URL+标题」承诺，
+ * L2/system.web.md 消费），Android 门面无此字段，消费方须可选读取。
  * about:blank / 未导航时 origin 为 'null' → 三字段置 null（与 Android 解析失败同形态）。
  * @param {object} page - Playwright Page
- * @returns {Promise<{package: string|null, activity: string|null, resumedActivity: string|null}>}
+ * @returns {Promise<{package: string|null, activity: string|null, resumedActivity: string|null, title: string|null}>}
  */
 export async function foreground(page) {
   try {
     const info = await page.evaluate(() => ({
-      origin: location.origin, pathname: location.pathname, href: location.href,
+      origin: location.origin, pathname: location.pathname, href: location.href, title: document.title || null,
     }));
-    if (!info.origin || info.origin === 'null') return { package: null, activity: null, resumedActivity: null };
-    return { package: info.origin, activity: info.pathname, resumedActivity: info.href };
+    if (!info.origin || info.origin === 'null') return { package: null, activity: null, resumedActivity: null, title: info.title ?? null };
+    return { package: info.origin, activity: info.pathname, resumedActivity: info.href, title: info.title ?? null };
   } catch {
-    return { package: null, activity: null, resumedActivity: null };
+    return { package: null, activity: null, resumedActivity: null, title: null };
   }
 }
 
