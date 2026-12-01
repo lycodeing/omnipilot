@@ -26,8 +26,8 @@ test('androidPlatform：清弹窗判定正则收敛在平台包（tools/action.j
   assert.ok(!re.test('com.daimajia.gold'), '普通 App 包不得命中');
 });
 
-test('listPlatforms：当前只有 android', () => {
-  assert.deepEqual(listPlatforms(), ['android']);
+test('listPlatforms：android 与 web（web 平台包注册，spec §5.1）', () => {
+  assert.deepEqual(listPlatforms(), ['android', 'web']);
 });
 
 // —— 设备门面工厂缝（createDevice 平台分发）——
@@ -35,7 +35,9 @@ import { createDevice, listDevicePlatforms } from '../src/device/index.js';
 
 test('createDevice：未知平台响亮报错（不静默回退 android）', async () => {
   await assert.rejects(() => createDevice({ platform: 'ios' }), /未知设备平台/);
-  await assert.rejects(() => createDevice({ platform: 'web' }), /未知设备平台/);
+  // web 已注册（spec 阶段 1 适配器落地）：不再是未知平台；cdp 留缝分支响亮报错且不启动浏览器，
+  // 用它验证「web 分发到了 web 实现」而不泄漏 Chrome 进程。
+  await assert.rejects(() => createDevice({ platform: 'web', mode: 'cdp' }), /暂未实现/);
 });
 
 test('createDevice：缺省 android（向后兼容既有调用）', async () => {
@@ -55,6 +57,8 @@ test('createDevice：缺省 android（向后兼容既有调用）', async () => 
   }
 });
 
-test('listDevicePlatforms：与平台注册表同步', () => {
+test('listDevicePlatforms：与平台注册表同步（web 适配器已注册，spec 阶段 1）', () => {
+  // FACTORIES 与 PLATFORMS 均已含 android+web：恢复全等断言。
+  assert.deepEqual(listDevicePlatforms(), ['android', 'web']);
   assert.deepEqual(listDevicePlatforms(), listPlatforms());
 });
