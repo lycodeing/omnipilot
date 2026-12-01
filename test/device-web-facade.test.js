@@ -397,13 +397,17 @@ test('swipe：区域名按 viewport 换算 + durationMs 为整段手势时长（
     assert.ok(downIdx >= 0 && upIdx > downIdx);
     // bottom=[640,640] top=[640,160]（regionPoint 0.8h/0.2h）
     assert.ok(calls.some(([name, x, y]) => name === 'move' && x === 640 && y === 640));
-    // down/up 之间：12 步 move，每步后延时 300/12=25ms，总延时=300ms（整段手势时长语义）
+    // down/up 之间：12 步 move，deadline 调度（每步延时=目标进度时刻-当前时刻，
+    // 扣除 RPC 耗时）：fake page 的 move 即时返回，各步延时≈300*progress 递进，
+    // 最后一步延时收敛到 ≈300ms（整段手势时长语义；真实 RPC 负载下自动压缩，
+    // 集成测试 integration-web「swipe 拖拽整段手势时长」按页面侧计时验证）。
     const between = calls.slice(downIdx + 1, upIdx);
     const delays = between.filter(([name]) => name === 'waitForTimeout').map(([, ms]) => ms);
     const moves = between.filter(([name]) => name === 'move');
     assert.equal(moves.length, 12, '分 12 步移动');
     assert.equal(delays.length, 12, '每步后延时');
-    assert.equal(delays.reduce((a, b) => a + b, 0), 300, '延时总和=durationMs');
+    assert.ok(delays.every((ms) => ms >= 0 && ms <= 300), '各步延时在 [0, durationMs] 内');
+    assert.ok(Math.abs(delays[delays.length - 1] - 300) < 50, '末步延时收敛到 ≈durationMs（deadline 调度）');
     // 终点到达 to 区域
     assert.deepEqual(moves[moves.length - 1].slice(1), [640, 160]);
   } finally { await device.close(); }

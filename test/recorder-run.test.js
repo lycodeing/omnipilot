@@ -78,7 +78,7 @@ test('finish 产出 §14.1 完整形状，逐字段断言', async (t) => {
   assert.match(doc.startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
   assert.equal(typeof doc.durationMs, 'number');
   assert.ok(doc.durationMs >= 30);
-  assert.deepEqual(doc.device, { serial: '172.16.198.174:5555', model: 'redroid', size: '720x1280' });
+  assert.deepEqual(doc.device, { serial: '172.16.198.174:5555', model: 'redroid', size: '720x1280', platform: 'android' });
   assert.deepEqual(doc.model, { family: 'glm', name: 'glm-4.6v', baseUrlHash: 'a1b2c3d4' });
   assert.deepEqual(doc.contextLayers, [{ name: 'KIT', chars: 1204 }, { name: 'USER', chars: 388 }]);
 
@@ -257,7 +257,7 @@ test('无 device/model 时字段为 null，size 支持描述对象形态', async
   const rec = new RunRecorder({ runsDir, caseName: null, device: { serial: 'emulator-5554', size: '720x1280' } });
   const doc = await rec.finish('pass');
   assert.equal(doc.model, null);
-  assert.deepEqual(doc.device, { serial: 'emulator-5554', model: null, size: '720x1280' });
+  assert.deepEqual(doc.device, { serial: 'emulator-5554', model: null, size: '720x1280', platform: 'android' });
   const rec2 = new RunRecorder({ runsDir });
   assert.equal((await rec2.finish('pass')).device, null);
 });
