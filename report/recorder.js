@@ -192,7 +192,9 @@ export function buildDump(runJson, opts = {}) {
     sdkVersion: 'ask-0.1.0',
     groupName,
     groupDescription: '',
-    deviceType: 'android',
+    // deviceType 从 run.json device.platform 取（recorder snapshotDevice 写入）；
+    // 旧 run.json 无此字段时兜底 'android'（向后兼容，viewer 导航栏消费）。
+    deviceType: run.device?.platform || 'android',
     modelBriefs: run.model?.name ? [{ intent: 'planning', name: run.model.name }] : [],
     executions: [{
       id: opts.runId ?? run.runId ?? 'run-unknown',

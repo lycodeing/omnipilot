@@ -27,6 +27,24 @@ test('collectDatasetFacts：无数据集引用 → null', async () => {
   assert.equal(facts, null);
 });
 
+test('collectDatasetFacts：runId 过滤跨 run 残留（旧脏行不作本次断言证据）', async () => {
+  const store = { read: async () => [
+    { title: null, _run: 'run-old' },
+    { title: '旧书', _run: 'run-old' },
+    { title: '新书', _run: 'run-new' },
+  ] };
+  // 本 run 写入计数缺失（提取被内容去重 written=0）时按过滤后行数报 1 条，
+  // 样本只含本 run 行——旧 null 脏行不得进证据。
+  const facts = await collectDatasetFacts('数据集 books 至少1条且标题非空', new Map(), store, 'run-new');
+  assert.ok(facts.includes('books=1条'), '按本 run 行数计');
+  assert.ok(facts.includes('新书'), '本 run 行在样本');
+  assert.ok(!facts.includes('null'), '旧 run null 脏行被过滤');
+  assert.ok(!facts.includes('旧书'), '旧 run 正常行也不作本次证据');
+  // 不传 runId 保持旧口径（向后兼容既有调用）
+  const legacy = await collectDatasetFacts('数据集 books 至少1条', new Map(), store);
+  assert.ok(legacy.includes('books=3条'), '缺省不过滤');
+});
+
 test('buildAssertPrompt：屏幕类断言保持原口径', () => {
   const p = buildAssertPrompt({ stepText: '列表按时间倒序', fgNote: '', datasetFacts: null });
   assert.ok(p.includes('只依据随附的当前屏幕截图'));
