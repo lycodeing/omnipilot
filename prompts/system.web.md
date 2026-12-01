@@ -31,4 +31,10 @@
 
 - 浏览器没有 Android 式系统权限弹窗（permissioncontroller/packageinstaller），也没有 pm grant 预授权：**不存在"允许/始终允许"授权框自愈流程**。
 - 网页自己的 cookie 同意条、登录提示、订阅弹层是**页面内容**：按用例意图处理（点「同意/关闭/跳过」），处理后 `wait_idle` 继续；它们不是系统弹窗，也不是用例失败。
-- 意外跳走（跳到登录页/第三方域名/错误页）：先 `screen` 或 `assert_no_crash` 确认当前 URL，再用 `launch` 回到目标 URL（{{TARGET_PACKAGE}}），不要在陌生页面乱点。
+- 意外跳走（跳到登录页/第三方域名/错误页）：先 `screen` 或 `assert_no_crash` 确认当前 URL，再用 `launch` 回到目标 URL（{{TARGET_PACKAGE}}），不要在陌生页面乱点。launch 只接受完整 http/https URL；若目标值不是完整 URL，用当前用例 launch 步的原始 URL。
+
+## 数据提取（data_extract / data_store）
+
+- 落库前先保证行内容真实：ui 模式字段 selector 未命中会产 null 值——**含 null 字段的行不要落库**，换更精确的 selector（优先可见文本 text=）重提，或改 mode=ai 从截图提取。
+- 列表容器选择：container 必须命中「重复卡片」层级（每个卡片含全部目标字段），不要用页面级大容器（class=web.div#index=0 这类首层 div 会把整页当一行）。
+- 同名数据集跨 run 累积：断言只关心本次提取时，用 data_store action=clear 携 rows 一次性替换（先清后写），不要 append 后指望旧行消失。

@@ -48,8 +48,9 @@ export async function collectDeviceFacts(device, { serial = null, platform = nul
 
   const facts = { ...stat, netSupported: null, netProfile: null };
   try {
-    // web 门面不实现 netStatus（spec §3 undefined 降级）：typeof 探测。
-    // 缺失时三态保持 null（未探测），不得误判为 false——false 语义是"探测过且不支持"。
+    // netStatus typeof 探测：门面未实现时三态保持 null（未探测），不得误判为
+    // false——false 语义是"探测过且不支持"。web 门面实现 netStatus 但返回
+    // {profile:'unknown'}（spec §3 降级），不在 NET_PROFILES 内 → netSupported=false。
     if (typeof device.netStatus === 'function') {
       const st = await device.netStatus();
       facts.netSupported = st?.profile != null && NET_PROFILES.includes(st.profile);

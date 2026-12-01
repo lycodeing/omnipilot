@@ -200,6 +200,8 @@ const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android�
   --device <serial>    adb 设备序列号（默认首个在线设备）
   --platform <name>    目标平台（已注册: android, web；web 用本机 Chrome/chromium，无需 adb 设备；
                       doctor --device --platform web 可自检浏览器环境；覆盖 YAML 顶层 platform: 键）
+  --headed             web 平台有头浏览器（调试用；缺省 headless）
+  --cdp <url>          web 平台接管既有 Chrome 的 CDP 地址（二期实现，当前响亮报错）
   --model-url/--model-key/--model-name/--model-family   覆盖 ASK_MODEL_* 环境变量
   --prompt <t> --prompt-file <f> --prompt-mode append|replace|none
   --vlm-locate         视觉定位兜底（run 默认启用；ask 需显式开启）
@@ -409,6 +411,11 @@ async function cmdRun({ positional, flags }) {
   if (!targets.length) fail('run 需要至少一个用例文件或任务文本');
   const parallelCount = Number(flags.parallel || 1);
 
+  // web 平台首期单实例（设计 §3.1/§7）：多 context 并发未实现，响亮报错不静默起多浏览器。
+  if (String(flags.platform || '').toLowerCase() === 'web' && parallelCount > 1) {
+    fail(`web 平台暂不支持 --parallel ${parallelCount}（首期单浏览器实例；多 context 并发二期交付）`);
+  }
+
   // 设备清单与 --parallel 校验（§13.2.1）
   const serials = await resolveSerials(flags);
   if (!serials.length) fail('未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定');
@@ -475,8 +482,13 @@ function buildRunOptions(flags, caseObj = null) {
 async function assembleDevice(caseObj, serial, flags = {}) {
   const { createDevice } = await import('../src/device/index.js');
   const caseSlug = String(caseObj.name ?? 'unknown').replace(/[^a-zA-Z0-9一-鿿_-]/g, '_').slice(0, CASE_SLUG_MAX_LENGTH);
+  const platform = flags.platform || caseObj.platform || 'android';
+  // web 浏览器选项透传（设计 §4.4 cdp 留缝需要 CLI 入口）：--headed 调试、--cdp <url> 二期接管。
+  const webOpts = String(platform).toLowerCase() === 'web'
+    ? { headless: flags.headed !== true, ...(flags.cdp ? { mode: 'cdp', cdpUrl: String(flags.cdp) } : {}) }
+    : {};
   try {
-    return await createDevice({ platform: flags.platform || caseObj.platform || 'android', serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug) });
+    return await createDevice({ platform, serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug), ...webOpts });
   } catch (error) {
     console.error(`设备连接失败（${serial}）：${error.message}`);
     return null;
@@ -898,7 +910,7 @@ async function assembleAskModel(ctx, flags) {
 }
 
 /**
- * 装配 ask 的只读会话：replace 模式提示词（跳过 L1 引擎层、保留 L2 安卓层，并把只读约束
+ * 装配 ask 的只读会话：replace 模式提示词（跳过 L1 引擎层、保留 L2 平台层（按 ctx.platform 选 android/web），并把只读约束
  * 作为 L3 用户层注入；之前用 none 会把这段约束整个丢掉——评审发现 L3 在 none 模式下被跳过）
  * + 白名单过滤后的工具 + fresh 会话管理器 + 治理执行后端（评审 C-A1，与 runOne 同款）。
  * @param {object} params 装配所需上下文（ctx/device/serial/model/modelRuntime）
@@ -1139,6 +1151,16 @@ async function findKnownBackBounds(device) {
 }
 
 /**
+ * web 平台已知锚点（doctor --probe-family 用）：HN 顶栏「Hacker News」链接恒在且位置稳定。
+ * @param {object} device 已连接的 web 设备
+ * @returns {Promise<object|null>} 元素 bounds
+ */
+async function findKnownWebAnchorBounds(device) {
+  const hit = await device.locate('Hacker News', { vlm: null }).catch(() => null);
+  return hit?.ok ? hit.bounds : null;
+}
+
+/**
  * doctor --probe-family：用一次 VLM 调用探测模型坐标 family，结果落 probe 缓存供坐标策略复用。
  * 需要屏幕上有"返回箭头"类已知位置元素，且已配置 ASK_MODEL_*。
  * @param {object} flags CLI flags
@@ -1158,13 +1180,20 @@ async function checkProbeFamily(flags) {
     const serials = await resolveSerials(flags);
     const serial = serials[0];
     device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}), probeFile: WORKSPACE.probeFile });
+    const isWeb = String(flags.platform || '').toLowerCase() === 'web';
+    if (isWeb) {
+      // web 无 Android 导航栏「返回」箭头：先导航到稳定公开页，用页面恒在元素做已知锚点。
+      await device.launch('https://news.ycombinator.com/').catch(() => null);
+    }
     const screenSize = await device.screenSize();
     const screenshot = await device.screencap();
-    const bounds = await findKnownBackBounds(device);
+    const bounds = isWeb ? await findKnownWebAnchorBounds(device) : await findKnownBackBounds(device);
     if (!bounds) {
-      return { item: 'probe-family', ok: false, error: '未找到已知位置元素（返回箭头），请把屏幕停在含"返回"按钮的页面后重试' };
+      return { item: 'probe-family', ok: false, error: isWeb
+        ? '未找到已知位置元素（Hacker News 顶栏链接），请确认网络可达后重试；或设置 ASK_MODEL_FAMILY 跳过探测'
+        : '未找到已知位置元素（返回箭头），请把屏幕停在含"返回"按钮的页面后重试' };
     }
-    const knownElement = { target: '返回箭头', bounds };
+    const knownElement = { target: isWeb ? 'Hacker News 顶栏首链接' : '返回箭头', bounds };
     // 复用 runOne/cmdAsk 的视觉定位工厂：chat 客户端 + 截图压缩 + 策略提示词
     // transcript 落工作区 run/doctor-probe-<时间戳>/，探测请求响应留档供排查
     let probeTranscriptWriter = null;
