@@ -23,6 +23,11 @@ export function buildEnvTools(ctx) {
       }
       const gate = await confirmWrite(ctx, 'net_profile', params.profile);
       if (!gate.allowed) return denied('net_profile');
+      // web 门面无 netSetProfile（spec §3 undefined 降级）：预期 ok:false，不抛异常、不记账
+      if (typeof device.netSetProfile !== 'function') {
+        const body = { ok: false, error: '本平台不支持 net 命令（设备差异，属预期而非故障）', requested: params.profile };
+        return { content: [{ type: 'text', text: JSON.stringify(body) }], details: { ok: false, profile: params.profile } };
+      }
       // 切网前记录改动（§2.6）：run 收尾/中断时据此还原到改动前的档位
       try {
         const { recordNetMutation } = await import('../state-mutations.js');
@@ -46,6 +51,11 @@ export function buildEnvTools(ctx) {
     description: '查询当前网络档位（记账 + 设备核验）。',
     parameters: Type.Object({}),
     execute: async () => {
+      // web 门面无 netStatus（spec §3 undefined 降级）：typeof 探测，返回预期 ok:false 而非抛异常
+      if (typeof device.netStatus !== 'function') {
+        const body = { ok: false, error: '本平台不支持 net 命令（设备差异，属预期而非故障）' };
+        return { content: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+      }
       const r = await device.netStatus();
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...r }) }], details: { ok: true, profile: r.profile } };
     },

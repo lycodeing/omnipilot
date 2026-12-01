@@ -43,32 +43,50 @@ function netSectionText(netSupported) {
     + '说明本设备不支持 `net` 命令（设备差异，属预期），放弃切档并改用其他方式观察。';
 }
 
-// L2 占位符填充：facts 由调用方采集传入；缺省/残缺时降级为查询提示并 warn（不虚构设备事实）
-function fillDeviceFacts(l2, facts, warnings) {
+// L2 占位符填充：facts 由调用方采集传入；缺省/残缺时降级为查询提示并 warn（不虚构设备事实）。
+// 审计键按平台分支：android 审 androidVersion/deviceModel；web 审 browserVersion/userAgent
+// （factsKeys 同源），不得拿安卓键审计 web facts（完整采集也误报缺失）。
+function fillDeviceFacts(l2, facts, warnings, platformName = 'android') {
   const has = facts != null && typeof facts === 'object';
   const size = has && facts.screenSize && Number(facts.screenSize.w) > 0 && Number(facts.screenSize.h) > 0
     ? `${Number(facts.screenSize.w)}×${Number(facts.screenSize.h)}` : null;
   const nonEmpty = (v) => (v != null && String(v).trim() !== '' ? String(v).trim() : null);
   const ver = has ? nonEmpty(facts.androidVersion) : null;
   const model = has ? nonEmpty(facts.deviceModel) : null;
-  const net = has && typeof facts.netSupported === 'boolean' ? facts.netSupported : null;
+  const browserVer = has ? nonEmpty(facts.browserVersion) : null;
+  const userAgent = has ? nonEmpty(facts.userAgent) : null;
+  // web 门面无 netStatus（spec §3 undefined 降级）：netSupported=null 不是"未探测"，
+  // 而是平台性不支持——填『不支持』段，避免指引模型调必然失败的 net_status。
+  const net = platformName === 'web'
+    ? (has && facts.netSupported === true ? true : false)
+    : (has && typeof facts.netSupported === 'boolean' ? facts.netSupported : null);
   const targetPkg = has ? nonEmpty(facts.targetPackage) : null;
 
   const missing = [];
   if (!size) missing.push('screenSize');
-  if (!ver) missing.push('androidVersion');
-  if (!model) missing.push('deviceModel');
-  if (net === null) missing.push('netSupported');
+  if (platformName === 'web') {
+    if (!browserVer) missing.push('browserVersion');
+    if (!userAgent) missing.push('userAgent');
+  } else {
+    if (!ver) missing.push('androidVersion');
+    if (!model) missing.push('deviceModel');
+    if (net === null) missing.push('netSupported');
+  }
   if (missing.length) {
     warnings.push(`设备事实未采集完整（缺 ${missing.join('/')}），L2 对应内容已降级为查询提示`);
   }
 
+  const targetFallback = platformName === 'web'
+    ? '未声明，用 screen/assert_no_crash 确认当前页面 URL'
+    : '未声明，用 screen/assert_no_crash 确认前台包名';
   return l2
     .replaceAll('{{SCREEN_SIZE}}', () => size ?? '未预读，先用 screen 工具获取实际分辨率')
     .replaceAll('{{DEVICE_MODEL}}', () => model ?? '型号未探测')
     .replaceAll('{{ANDROID_VERSION}}', () => ver ?? '未探测')
+    .replaceAll('{{BROWSER_VERSION}}', () => browserVer ?? '未探测')
+    .replaceAll('{{USER_AGENT}}', () => userAgent ?? '未探测')
     .replace('{{NET_PROFILE_SECTION}}', () => netSectionText(net))
-    .replaceAll('{{TARGET_PACKAGE}}', () => targetPkg ?? '未声明，用 screen/assert_no_crash 确认前台包名');
+    .replaceAll('{{TARGET_PACKAGE}}', () => targetPkg ?? targetFallback);
 }
 
 export function assemblePrompt({
@@ -96,7 +114,7 @@ export function assemblePrompt({
 
   let l2 = readIfExists(path.join(projectRoot, p.l2PromptFile));
   if (l2) {
-    l2 = fillDeviceFacts(l2, facts, warnings);
+    l2 = fillDeviceFacts(l2, facts, warnings, p.name);
     layers.push({ name: l2Name, content: l2 });
   } else {
     warnings.push(`${p.l2PromptFile} 不存在，L2 缺失`);
@@ -133,7 +151,9 @@ export function assemblePrompt({
       const l2 = layers.find((l) => l.name === l2Name);
       if (l2) {
         const cut = Math.min(remaining, l2.content.length);
-        l2.content = trimMiddle(l2.content, l2.content.length - cut, '安卓段');
+        // 裁剪标签按平台自述（L2-web 被裁时标「安卓段」是错误自述）
+        const l2Label = p.name === 'android' ? '安卓段' : `${p.displayName} 段`;
+        l2.content = trimMiddle(l2.content, l2.content.length - cut, l2Label);
         remaining -= cut;
       }
     }

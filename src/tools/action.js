@@ -5,6 +5,7 @@ import { Type } from 'typebox';
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { textResult } from './perception.js';
 import { assertSafePackage, assertSafeActivity } from '../device/android/package-guard.js';
+import { resolvePlatform } from '../platform/index.js';
 
 // —— 命名常量（原散落在各 execute 闭包里的魔法数字/字符串） ——
 
@@ -96,10 +97,17 @@ function actedResult(target, locate, deviceResult) {
 /**
  * 写操作前的弹窗检查（§2.7）：遇系统弹窗先关闭，避免用例被授权框打断。
  * 不计入 steps、不产生断言；关闭失败只 warn + 记 rollback（不阻断原操作）。
+ * 平台守卫：popup.js 的弹窗包表/「允许·同意」文案扫描是 android 专有知识
+ * （resolvePlatform('android') 硬编码）。web 无系统弹窗概念，页面内 cookie 条/登录提示
+ * 属页面内容，由模型按用例意图处理（system.web.md）——引擎不得抢点或盲按 back（=历史后退）。
  * @param {object} ctx 运行上下文（recorder/currentStepIndex 用于失败记账）
  * @param {object} device 设备门面
  */
 async function handlePopupBeforeAction(ctx, device) {
+  // 平台包声明了 systemDialogPackagePattern=null（web）→ 无"弹窗包"判定依据，整体跳过。
+  // ctx.platform 缺失（旧式裸 ctx）按 android 兜底，与 createRunContext 缺省同口径。
+  const platform = ctx.platform ?? resolvePlatform('android');
+  if (platform.systemDialogPackagePattern === null) return;
   try {
     const { detectDialog, dismissDialog } = await import('../device/android/popup.js');
     const detection = await detectDialog(device);
@@ -293,6 +301,22 @@ function validateLaunchAppId(appId) {
 }
 
 /**
+ * web 平台 launch/terminate 目标校验（spec §3：包名白名单替换为 URL 协议校验）。
+ * 只放行 http/https；javascript:/file:/data: 等一律拒（注入面与包名白名单同级别的第一道防线）。
+ * @param {string} url 目标 URL
+ * @returns {string|null} 非法时返回错误消息；合法返回 null
+ */
+function validateWebUrl(url) {
+  const trimmed = String(url ?? '').trim();
+  let parsed;
+  try { parsed = new URL(trimmed); } catch { return `URL 非法: "${trimmed}"（web 平台 launch/terminate 需要 http/https URL）`; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return `URL 协议非法: "${parsed.protocol}"（仅支持 http/https）`;
+  }
+  return null;
+}
+
+/**
  * launch clean=true 的清弹窗循环：冷启动常伴随权限/安装器弹窗，复用写动作前的
  * 同一套 detectDialog+dismissDialog 循环关闭（最多 LAUNCH_CLEAN_POPUP_MAX_ROUNDS
  * 轮，弹窗消失或前台离开弹窗包即停），不再靠用例里的防御咒语。
@@ -312,6 +336,9 @@ export async function cleanLaunchPopups(ctx, device) {
 
 export function buildActionTools(ctx) {
   const { device } = ctx;
+  // 平台包（缺省 android，与 createRunContext 同口径）：launch/terminate 目标校验按平台分支
+  const platform = ctx.platform ?? resolvePlatform('android');
+  const isWeb = platform.name === 'web';
   // 带缓存的定位（§1.5）：由 buildTools 注入共享实例；动作工具不再直连 device.locate（绕过缓存）
   const locateWithCache = ctx.locateWithCache ?? ((target) => device.locate(target));
 
@@ -510,14 +537,16 @@ export function buildActionTools(ctx) {
   const launch = defineTool({
     name: 'launch',
     label: 'launch',
-    description: '冷启动应用（包名或 包名/activity）。clean=true 时启动后自动清掉系统弹窗（权限/安装器）。',
+    description: isWeb
+      ? '打开 URL（http/https）。clean=true 时启动后自动清掉系统弹窗（web 无系统弹窗概念，此参数无效）。'
+      : '冷启动应用（包名或 包名/activity）。clean=true 时启动后自动清掉系统弹窗（权限/安装器）。',
     parameters: Type.Object({
       appId: Type.String(),
       clean: Type.Optional(Type.Boolean({ description: '启动后自动清弹窗（detectDialog + dismissDialog 最多 3 轮）' })),
     }),
     execute: async (_id, params) => {
-      // 包名白名单（第一道防线，见 validateLaunchAppId）
-      const validationError = validateLaunchAppId(params.appId);
+      // 目标白名单（第一道防线）：android 包名 / web URL 协议（spec §3）
+      const validationError = isWeb ? validateWebUrl(params.appId) : validateLaunchAppId(params.appId);
       if (validationError) return textResult({ ok: false, error: validationError });
       const gate = await confirmWrite(ctx, 'launch', params.appId);
       if (!gate.allowed) return denied('launch');
@@ -525,19 +554,28 @@ export function buildActionTools(ctx) {
       if (params.clean && deviceResult.ok) {
         await cleanLaunchPopups(ctx, device);
       }
-      return { content: [{ type: 'text', text: JSON.stringify({ ...deviceResult, appId: params.appId }) }], details: { ok: deviceResult.ok } };
+      // web 站点客户端重定向（登录墙/路由守卫）：设备层附 warning，工具层响亮透传——
+      // 引擎直执行步不经模型，content 里的 warning 无人读，必须 console.warn 进 run 日志。
+      if (deviceResult.warning) console.warn(`[warn] launch: ${deviceResult.warning}`);
+      return { content: [{ type: 'text', text: JSON.stringify({ ...deviceResult, appId: params.appId }) }], details: { ok: deviceResult.ok, warning: deviceResult.warning ?? null } };
     },
   });
 
   const terminate = defineTool({
     name: 'terminate',
     label: 'terminate',
-    description: '强杀应用进程。',
+    description: isWeb ? '把页面导到空白页（about:blank），浏览器仍存活，可再次 launch。参数是 URL。' : '强杀应用进程。',
     parameters: Type.Object({ packageName: Type.String() }),
     execute: async (_id, params) => {
-      // 包名白名单（第一道防线，同 launch）
-      try { assertSafePackage(params.packageName); }
-      catch (error) { return textResult({ ok: false, error: error.message }); }
+      // 目标白名单（第一道防线，同 launch）：android 包名 / web URL 协议
+      let validationError;
+      if (isWeb) {
+        validationError = validateWebUrl(params.packageName);
+      } else {
+        try { assertSafePackage(params.packageName); validationError = null; }
+        catch (error) { validationError = error.message; }
+      }
+      if (validationError) return textResult({ ok: false, error: validationError });
       const gate = await confirmWrite(ctx, 'terminate', params.packageName);
       if (!gate.allowed) return denied('terminate');
       const deviceResult = await device.terminate(params.packageName);
