@@ -30,13 +30,14 @@ function trimMiddle(text, budget, label = '提示词') {
 }
 
 // net 段按探测结果三态：支持 → 档位语义；不支持 → 设备差异说明；未探测 → 先探测提示
-function netSectionText(netSupported) {
+function netSectionText(netSupported, platformName = 'android') {
   if (netSupported === true) {
     return '- 档位语义：`off` 断网恢复默认、`2g`/`3g`/`4g`/`5g` 弱网档、`airplane` 飞行模式、`cut` 阶梯限速、`custom` 自定义。'
       + '\n- 弱网观察必须**先点击再切档**（让请求发生在弱网生效后），观察完立即恢复 `off`。';
   }
   if (netSupported === false) {
-    return '- 本设备不支持 `net` 命令（设备差异，redroid 之外常见）：`net_profile` 会返回 ok=false，**属预期而非故障**，'
+    const reason = platformName === 'web' ? '浏览器平台无系统级网络档位' : '设备差异，redroid 之外常见';
+    return `- 本${platformName === 'web' ? '平台' : '设备'}不支持 \`net\` 命令（${reason}）：\`net_profile\` 会返回 ok=false，**属预期而非故障**，`
       + '不要重试切档，也不要设计依赖弱网档位的步骤。';
   }
   return '- 本设备的网络档位支持情况未探测：先用 `net_status` 确认；若 `net_profile` 返回 ok=false，'
@@ -55,8 +56,8 @@ function fillDeviceFacts(l2, facts, warnings, platformName = 'android') {
   const model = has ? nonEmpty(facts.deviceModel) : null;
   const browserVer = has ? nonEmpty(facts.browserVersion) : null;
   const userAgent = has ? nonEmpty(facts.userAgent) : null;
-  // web 门面无 netStatus（spec §3 undefined 降级）：netSupported=null 不是"未探测"，
-  // 而是平台性不支持——填『不支持』段，避免指引模型调必然失败的 net_status。
+  // web 门面 netStatus 返回 {profile:'unknown'}（守契约形状），facts.netSupported
+  // 据此判 false——平台性不支持，填『不支持』段，避免指引模型调必然失败的 net_status。
   const net = platformName === 'web'
     ? (has && facts.netSupported === true ? true : false)
     : (has && typeof facts.netSupported === 'boolean' ? facts.netSupported : null);
@@ -85,7 +86,7 @@ function fillDeviceFacts(l2, facts, warnings, platformName = 'android') {
     .replaceAll('{{ANDROID_VERSION}}', () => ver ?? '未探测')
     .replaceAll('{{BROWSER_VERSION}}', () => browserVer ?? '未探测')
     .replaceAll('{{USER_AGENT}}', () => userAgent ?? '未探测')
-    .replace('{{NET_PROFILE_SECTION}}', () => netSectionText(net))
+    .replace('{{NET_PROFILE_SECTION}}', () => netSectionText(net, platformName))
     .replaceAll('{{TARGET_PACKAGE}}', () => targetPkg ?? targetFallback);
 }
 
@@ -103,7 +104,7 @@ export function assemblePrompt({
   const warnings = [];
   const layers = [];
 
-  if (mode === 'replace') warnings.push('--prompt-mode replace：已跳过引擎层 L1，安卓层 L2 仍强制保留');
+  if (mode === 'replace') warnings.push(`--prompt-mode replace：已跳过引擎层 L1，${p.displayName} 层 L2 仍强制保留`);
   if (mode === 'none') warnings.push('--prompt-mode none：L1 引擎层与 L3 用户层均跳过');
 
   if (mode === 'append') {
@@ -131,8 +132,8 @@ export function assemblePrompt({
   const userLayer = layers.find((l) => l.name === 'L3-user');
   const total = layers.reduce((n, l) => n + l.content.length, 0);
   if (total > budget) {
-    // 裁剪优先级：L3-user（用户段，可牺牲）→ L1（引擎段）→ L2（安卓段，最后动）。
-    // L1+L2 本身超预算时（引擎段或安卓段变长），只裁用户段补不齐缺口，须逐层裁到预算内。
+    // 裁剪优先级：L3-user（用户段，可牺牲）→ L1（引擎段）→ L2（平台段，最后动）。
+    // L1+L2 本身超预算时（引擎段或平台段变长），只裁用户段补不齐缺口，须逐层裁到预算内。
     let remaining = total - budget;
     if (userLayer && remaining > 0) {
       const cut = Math.min(remaining, userLayer.content.length);

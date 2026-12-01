@@ -27,6 +27,9 @@ const ANSWER_ROW_TITLE_MAX_LENGTH = 24;
 const SWIPE_REGION_NAMES = ['bottom', 'top', 'left', 'right'];
 /** key 工具支持的系统按键名白名单 */
 const SUPPORTED_KEY_NAMES = ['back', 'home', 'enter', 'recent'];
+// web 门面键集（device/web/action.js key 实现）：back/enter + EDIT_KEYS 扩展键；
+// home/recent 放行到门面拿「无对应物」降级原因（L2 已告知属预期），不在工具层挡死。
+const WEB_KEY_NAMES = ['back', 'home', 'enter', 'recent', 'tab', 'delete', 'menu', 'volume_up', 'volume_down'];
 // launch clean 清弹窗循环的"前台仍是系统弹窗包"判定收敛到平台包
 // （ctx.platform.systemDialogPackagePattern）：android 是权限控制器/安装器正则，
 // web 平台可声明自己的对应物（浏览器原生 dialog 等），引擎逻辑零改。
@@ -459,7 +462,7 @@ export function buildActionTools(ctx) {
     parameters: Type.Object({
       direction: Type.String({ description: 'down（看更多下方内容，内容上移）/ up（回看上方）/ left / right' }),
       distancePct: Type.Optional(Type.Number({ description: '滚动距离（屏高百分比）：整屏=100、0.75屏=75、半屏=50' })),
-      until: Type.Optional(Type.String({ description: "edge（滚到边界即停，用于'翻到最底部'）| top（回到顶部）| 目标 selector 字符串（小步滚动直到该元素在屏可见，抗 WebView fling 过冲）" })),
+      until: Type.Optional(Type.String({ description: isWeb ? "edge（滚到边界即停，用于'翻到最底部'）| top（回到顶部）| 目标 selector 字符串（小步滚动直到该元素在屏可见）" : "edge（滚到边界即停，用于'翻到最底部'）| top（回到顶部）| 目标 selector 字符串（小步滚动直到该元素在屏可见，抗 WebView fling 过冲）" })),
       max: Type.Optional(Type.Number({ description: '最大滚动次数，默认 5（until 时默认 20）' })),
       stopWhenNoChange: Type.Optional(Type.Boolean({ description: '默认 true' })),
     }),
@@ -500,6 +503,13 @@ export function buildActionTools(ctx) {
       // 不上抛（上抛会把整个 run 判 error）
       let answerResult;
       try {
+        // web 平台逐行作答整体不支持（设计 §7）：视觉模式只用通用门面方法，
+        // 不经过 device.tapEachRow 的响亮报错守卫——在工具入口统一拦截，
+        // 两种模式同口径，不做清单不留绕过路径。
+        if (ctx.platform?.name === 'web') {
+          const message = 'web 平台暂不支持 tap_each_row（视觉/selector 模式均不支持；逐行作答引擎依赖 Android 列表控件语义，二期交付）';
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: message }) }], details: { ok: false, error: message } };
+        }
         if (!params.rows || !params.tap) {
           if (params.stopWhen) {
             const message = 'stopWhen 仅 selector 形态支持；视觉模式的终止条件内建（VLM 判定提交按钮可见且无未答题目）';
@@ -519,18 +529,24 @@ export function buildActionTools(ctx) {
   const key = defineTool({
     name: 'key',
     label: 'key',
-    description: '按系统键：back / home / enter / recent。',
+    description: isWeb
+      ? '按键：back（历史后退）/ enter / tab / delete / menu。home/recent 无对应物（ok=false 附原因，属预期）。'
+      : '按系统键：back / home / enter / recent。',
     parameters: Type.Object({
-      name: Type.String({ description: 'back|home|enter|recent' }),
+      name: Type.String({ description: isWeb ? 'back|enter|tab|delete|menu（home/recent 不支持）' : 'back|home|enter|recent' }),
     }),
     execute: async (_id, params) => {
-      if (!SUPPORTED_KEY_NAMES.includes(params.name)) {
+      // web 门面扩展键（EDIT_KEYS：tab/delete/menu 等）放行；android 保持原白名单。
+      const allowedKeys = isWeb ? WEB_KEY_NAMES : SUPPORTED_KEY_NAMES;
+      if (!allowedKeys.includes(params.name)) {
         return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `不支持的按键 ${params.name}` }) }], details: { ok: false } };
       }
       const gate = await confirmWrite(ctx, 'key', params.name);
       if (!gate.allowed) return denied('key');
       const deviceResult = await device.key(params.name);
-      return { content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, key: params.name }) }], details: { ok: deviceResult.ok } };
+      // error 透传：门面降级原因（如 web home/recent「无对应物」）须让模型看到，
+      // L2 承诺「ok=false 附原因」，丢弃 error 会诱导模型盲目重试。
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, key: params.name, ...(deviceResult.error ? { error: deviceResult.error } : {}) }) }], details: { ok: deviceResult.ok } };
     },
   });
 

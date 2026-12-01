@@ -446,6 +446,16 @@ export function buildDataTools(ctx) {
         return textResult({ ok: false, error: `未知模式 ${params.mode}` });
       }
 
+      // null 脏行守卫（Web-S2 验收实锤：container 选错层级时 ui 模式整页当一行，
+      // 字段 selector 全 miss 产 {title:null} 落库，污染后续 aiAssert 判定）。
+      // 全字段皆 null/undefined 的行是提取失败不是数据——剔除并回报，让模型换
+      // selector 重提；部分字段有值的行保留（可能是合法的可选字段缺失）。
+      const droppedNullRows = rows.filter((r) => r && typeof r === 'object'
+        && Object.entries(r).filter(([k]) => !k.startsWith('_')).every(([, v]) => v == null));
+      if (droppedNullRows.length) {
+        rows = rows.filter((r) => !droppedNullRows.includes(r));
+      }
+
       let written = null;
       if (params.name && store) {
         written = await store.append(params.name, rows, { run: recorder?.runId ?? null, step: ctx.currentStepIndex ?? null });
@@ -463,6 +473,8 @@ export function buildDataTools(ctx) {
         dataset: params.name || null,
         written: written ? written.written : null,
         sample: rows.slice(0, CONTEXT_SAMPLE_ROWS),
+        // 全 null 行被剔除时显式回报：模型据此换 selector/容器重提，不误信提取成功
+        ...(droppedNullRows.length ? { droppedNullRows: droppedNullRows.length, warning: `${droppedNullRows.length} 行全字段为空（selector 未命中），已剔除不落库；请检查 container/fields selector 后重提` } : {}),
         lastRowVars: lastRow
           ? Object.fromEntries(Object.entries(lastRow).map(([fieldName, fieldValue]) => [`${params.name}.${fieldName}`, fieldValue]))
           : {},
