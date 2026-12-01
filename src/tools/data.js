@@ -502,10 +502,10 @@ export function buildDataTools(ctx) {
   const dataStore = defineTool({
     name: 'data_store',
     label: 'data_store',
-    description: '把行数据写入数据集（append 追加 / clear 清空 / upsert 按主键去重）。',
+    description: '把行数据写入数据集（append 追加 / clear 清空 / upsert 按主键去重）。clear 携带 rows 时＝替换语义：先清空再写入这些行。',
     parameters: Type.Object({
       name: Type.String(),
-      action: Type.Optional(Type.String({ description: 'append（默认）| upsert | clear' })),
+      action: Type.Optional(Type.String({ description: 'append（默认）| upsert | clear（携 rows 时先清后写＝替换）' })),
       rows: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }), { description: '要写入的行' })),
       key: Type.Optional(Type.String({ description: 'upsert 主键字段' })),
     }),
@@ -519,6 +519,15 @@ export function buildDataTools(ctx) {
       try {
         if (action === 'clear') {
           await store.clear(params.name);
+          const replacementRows = params.rows || [];
+          // clear+rows＝替换语义（M1 验收实锤：模型用 clear 携 rows 想替换数据集，
+          // 旧实现只清不写还回 ok:true，数据集被删空、模型误信已落库 → aiAssert 判 0 条）。
+          // 携 rows 时清后必须写入；纯 clear（无 rows）保持原语义。
+          if (replacementRows.length) {
+            const writeResult = await store.append(params.name, replacementRows, { run: recorder?.runId ?? null, step: ctx.currentStepIndex ?? null });
+            await recordDatasetWriteCount(ctx, params.name, replacementRows.length);
+            return textResult({ ok: true, action, name: params.name, ...sampleForContext(replacementRows, writeResult.written) });
+          }
           // clear 也要更新留痕：否则整体描述继续宣称旧计数（"以此为准"口径下的陈旧权威证据）
           ctx.datasetWrites = ctx.datasetWrites ?? new Map();
           ctx.datasetWrites.set(params.name, 0);
