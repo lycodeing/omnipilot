@@ -1,10 +1,10 @@
 // 动作封装（web 平台设计 §3）：Playwright mouse/keyboard → 契约点位动作。
-// 点位解析复用 android/action.js 的纯几何函数（resolvePoint/pickPoint/regionPoint，
-// 无 adb 依赖，bounds/[x,y]/区域名语法跨端一致）。动作成功后由门面统一 markDirty。
+// 点位解析复用共享层 point.js 的纯几何函数（resolvePoint/pickPoint/regionPoint，
+// 无平台依赖，bounds/[x,y]/区域名语法跨端一致）。动作成功后由门面统一 markDirty。
 // tap 响应判定走 DESIGN §5.4.3 延迟确认（lazy verify）：动作后只置脏不立即 dump，
 // 下一次读树（locate/read/assert）同时完成「确认上一步」与「定位当前元素」。
 
-import { resolvePoint } from '../android/action.js';
+import { resolvePoint } from '../point.js';
 
 /** 长按默认时长（毫秒），与 Android 门面同值 */
 export const DEFAULT_LONG_PRESS_DURATION_MS = 800;
@@ -137,8 +137,10 @@ export async function inputText({ page, getSize, onActionSent = null }, bounds, 
 /**
  * swipe：drag（mouse.down → 分步 move+每步延时 → up）。from/to 为 bounds/[x,y]/区域名，
  * 区域名按 viewport 换算（resolvePoint 复用）。wheel 不适合任意起止点拖拽，统一 drag。
- * durationMs 语义与 Android input swipe 对齐＝整段手势时长：分 DRAG_STEPS 步移动，
- * 每步后延时 durationMs/DRAG_STEPS，按住总时长≈durationMs（依赖按住时长的 drag 库不分叉）。
+ * durationMs 语义与 Android input swipe 对齐＝整段手势时长（页面侧 mousedown→mouseup）。
+ * 每步 move/waitForTimeout 各一次 CDP 串行往返，RPC 耗时会叠加进按住时长——
+ * 用 deadline 调度扣除已消耗时间：每步延时 = 目标进度时刻 - 当前时刻，
+ * RPC 慢时自动压缩后续延时，整段时长收敛到 ≈durationMs（负载下不再数倍穿透）。
  */
 export async function swipe(page, from, to, { durationMs = DEFAULT_SWIPE_DURATION_MS } = {}, getSize) {
   const startedAt = Date.now();
@@ -147,13 +149,16 @@ export async function swipe(page, from, to, { durationMs = DEFAULT_SWIPE_DURATIO
     const [x1, y1] = resolvePoint(from, size);
     const [x2, y2] = resolvePoint(to, size);
     const totalMs = normalizeDurationMs(durationMs, DEFAULT_SWIPE_DURATION_MS);
-    const stepDelayMs = totalMs / DRAG_STEPS;
     await page.mouse.move(x1, y1);
     await page.mouse.down();
+    const downAt = Date.now();
     for (let step = 1; step <= DRAG_STEPS; step++) {
       const progress = step / DRAG_STEPS;
       await page.mouse.move(Math.round(x1 + (x2 - x1) * progress), Math.round(y1 + (y2 - y1) * progress));
-      if (stepDelayMs > 0) await page.waitForTimeout(stepDelayMs);
+      // deadline 调度：第 step 步应在 downAt + totalMs*progress 时刻完成；
+      // 剩余延时扣除本步 move 的 RPC 耗时，已过 deadline 则不延时（尽力收敛）。
+      const remaining = downAt + totalMs * progress - Date.now();
+      if (remaining > 0) await page.waitForTimeout(remaining);
     }
     await page.mouse.up();
     return { ok: true, latencyMs: Date.now() - startedAt, error: null };
