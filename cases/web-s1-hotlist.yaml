@@ -1,0 +1,37 @@
+# Web S1 简单用例：Hacker News 榜单速览与栏目切换
+# 页面数：首页 → 滚动后 → newest → ask（3-4 页）
+# 功能点：launch(URL) / aiWaitFor(文本锚点+内联时长) / sleep / aiScroll(distancePct)
+#         / aiTap(顶部导航) / aiQuery+name(落库) / aiAssert(数据集存在性)
+# 站点核实：2026-12-01 Playwright 探针实测——掘金 /hot/articles 被客户端反爬 ~2s 跳回首页
+#           （无 HTTP 重定向，curl 200 但浏览器落地首页），热榜链路不可稳定复现；
+#           按设计文档 §8 退路条款换 news.ycombinator.com（首页/newest/ask 均实测可达，
+#           纯 SSR 无客户端渲染竞态，顶部导航 new/ask 为固定 a 链接）。
+# 断言口径：用户可见语义 + 数据集条数，不硬编码榜单标题（内容随时间变化）。
+name: Web-S1-HN榜单速览与栏目切换
+platform: web
+targetPackage: https://news.ycombinator.com/
+steps:
+  # web 平台 launch 参数是 URL（设计文档 §3），不是应用包名
+  - launch: https://news.ycombinator.com/
+  - aiWaitFor: 等「Hacker News」出现 15s
+  - sleep: 1
+
+  # —— 定量滚动：向下滚 0.75 屏观察更多榜单条目 ——
+  - aiScroll: down
+    distancePct: 75
+
+  # —— 顶部导航切换到 newest（a 链接，text 精确命中；newest 页无「newest」字样，
+  #    锚点用顶栏恒在的「Hacker News」+ sleep 给导航留时间，探针已核）——
+  - aiTap: new
+  - aiWaitFor: 等「Hacker News」出现 12s
+  - sleep: 1
+
+  # —— 再切到 ask 栏目 ——
+  - aiTap: ask
+  - aiWaitFor: 等「Ask HN」出现 12s
+  - sleep: 1
+
+  # —— 提取与断言：aiQuery 带 name 落库，aiAssert 只判存在性 ——
+  - aiQuery: 提取当前屏幕榜单中前3个条目的标题，每条一行
+    name: web_hn_ask
+  - aiAssert: 数据集 web_hn_ask 中至少有1条记录且每条标题文本非空；当前屏幕能看到榜单条目列表

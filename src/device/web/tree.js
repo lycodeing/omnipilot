@@ -1,0 +1,338 @@
+// a11y 树 → UiNode[]（契约 §1.1 形状）+ 稳定 hash（web 平台设计 §3.2）。
+// 主通道 page.ariaSnapshotJSON({ mode:'ai', boxes:true })（playwright 1.65.1，spike 已验证）：
+//   - ai 模式带 ref/cursor:pointer/box（一次往返取全部 boundingBox，满足 P95<500ms 预算，
+//     不逐节点 boundingBox N 次往返）；default 模式无 ref/cursor（tmp/web-probe/probe.mjs 实测）。
+//   - box 为 viewport 坐标系 CSS 像素、Math.round 取整（playwright-core renderAriaTreeAsJSON 源码核实）。
+// resourceId/contentDesc/password 补采：一次 page.evaluate 取 DOM 锚点
+// （[id]/[data-testid]/[aria-label]/input 等），按 box 四元组全等对齐到 a11y 节点
+// （tmp/web-probe/probe4.mjs 实测两侧取整口径一致）。SPA 重渲染后 bounds 全变但
+// resourceId 不变——identity 锚提升策略链与 R2 校验命中率（§4.2，不绕过 bounds 全等约束）。
+// 易变属性不入 hash：焦点态（active）与 ref 序号在映射时剥离；bounds 入 hash 与 Android
+// 同口径，滚动后 hash 变化是预期行为（页面确实变了）。
+// a11y 缺失的节点（canvas/自定义控件）树里没有就是没有，locate 策略链自然落到 VLM 兜底。
+
+import { treeHash } from '../uitree.js';
+
+/** cls 前缀：与 Android 类名（android.*）区分 */
+export const WEB_CLASS_PREFIX = 'web.';
+
+/** 可交互 role 集合（§3.2：clickable 判定之一；另一判据是 cursor:pointer） */
+const CLICKABLE_ROLES = new Set([
+  'button', 'link', 'checkbox', 'radio', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
+  'option', 'switch', 'searchbox', 'textbox', 'combobox', 'slider', 'spinbutton', 'treeitem',
+]);
+
+/** 纯容器 role：无 name/text 且不可点时不进树（减噪；有文本/可点的 generic 保留） */
+const CONTAINER_ROLES = new Set(['generic', 'none', 'presentation']);
+
+/** 值型控件 role：DOM value 即内容语义（playwright 把 input.value 放进 children，源码核实） */
+const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+
+/** 行内文本 role：高亮/强调等不阻断文本流的子节点（拼接父 text 时计入） */
+const INLINE_TEXT_ROLES = new Set([`${WEB_CLASS_PREFIX}emphasis`, `${WEB_CLASS_PREFIX}strong`, `${WEB_CLASS_PREFIX}code`, `${WEB_CLASS_PREFIX}mark`]);
+
+/**
+ * box({x,y,width,height}) → bounds 四元组 [l,t,r,b]（整数，viewport 坐标系）。
+ * 缺 box（a11y 节点无对应元素几何）返回零面积 [0,0,0,0]——Web 树无 WebView 壳概念，
+ * 零面积节点会被共享 inScreen 严格过滤（隐藏语义），与 Android 纯原生树同口径。
+ */
+export function boxToBounds(box) {
+  if (!box || typeof box !== 'object') return [0, 0, 0, 0];
+  const x = Math.round(Number(box.x) || 0);
+  const y = Math.round(Number(box.y) || 0);
+  const w = Math.round(Number(box.width) || 0);
+  const h = Math.round(Number(box.height) || 0);
+  return [x, y, x + w, y + h];
+}
+
+/** bounds 四元组的对齐键（DOM 锚点与 a11y box 全等匹配用） */
+function boundsKey(bounds) {
+  return bounds.join(',');
+}
+
+/**
+ * DOM 锚点列表 → 按 boundsKey 索引的 Map（每键保留全部锚点，对齐时再择优）。
+ * 同 bounds 多锚点常见：块级容器与其唯一行内子元素共享同一 box
+ * （playwright a11y 对无名 generic 会折叠到子内容，box 取的是容器 rect）。
+ */
+export function indexDomAnchors(anchors) {
+  const byBounds = new Map();
+  for (const anchor of anchors ?? []) {
+    const key = boundsKey(boxToBounds(anchor.box));
+    const list = byBounds.get(key);
+    if (list) list.push(anchor);
+    else byBounds.set(key, [anchor]);
+  }
+  return byBounds;
+}
+
+/**
+ * 锚点文本与节点文本一致性判定：全等，或双向前缀匹配。
+ * 锚点 textContent 采集时截断 120 字符（防大容器拖慢序列化），长文本容器
+ * 截断串永不等于完整节点文本——前缀匹配保住长文本场景的 identity 锚择优。
+ * 反向（节点文本是锚点文本前缀）覆盖 a11y name 被规范化截短的情形。
+ */
+function anchorTextMatches(anchorText, nodeText) {
+  const a = String(anchorText ?? '').trim();
+  const n = String(nodeText ?? '').trim();
+  if (!a || !n) return false;
+  return a === n || a.startsWith(n) || n.startsWith(a);
+}
+
+/**
+ * 同 bounds 多锚点择优：识别信息量优先（id > testid > ariaLabel），
+ * a11y 节点文本与锚点元素文本一致者加权（容器折叠场景：div#zone 与 span#count
+ * 同 box，节点文本来自 span → 选 span）。
+ */
+function pickAnchor(candidates, nodeText) {
+  if (!candidates?.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const score = (a) => {
+    let s = (a.id ? 4 : 0) + (a.testid ? 2 : 0) + (a.ariaLabel ? 1 : 0);
+    if (anchorTextMatches(a.textContent, nodeText)) s += 8;
+    return s;
+  };
+  return candidates.reduce((best, a) => (score(a) > score(best) ? a : best), candidates[0]);
+}
+
+/**
+ * 包含式锚点兜底：a11y 无名 generic 折叠到子内容时 box 取的是容器 rect，
+ * 真实内容锚（带 id/testid 的行内子元素）box 更小且文本一致
+ * （tmp/web-probe/debug-spa.mjs 实测：div#spa-zone 全宽 vs span#spa-count 文本宽）。
+ * 在「被节点 box 包含（容差 2px）、面积更小、文本一致」的锚点中选面积最小者。
+ * 仅对文本非空节点启用；有精确命中也参与比较——容器 id 不如内容 id 贴近定位语义。
+ */
+const CONTAIN_TOLERANCE_PX = 2;
+function findContainingAnchor(anchorsByBounds, bounds, nodeText) {
+  if (!nodeText) return null;
+  const [l, t, r, b] = bounds;
+  const nodeArea = Math.max(1, (r - l) * (b - t));
+  let best = null;
+  let bestArea = Infinity;
+  for (const [key, candidates] of anchorsByBounds) {
+    const [al, at, ar, ab] = key.split(',').map(Number);
+    if (al < l - CONTAIN_TOLERANCE_PX || at < t - CONTAIN_TOLERANCE_PX
+      || ar > r + CONTAIN_TOLERANCE_PX || ab > b + CONTAIN_TOLERANCE_PX) continue;
+    const anchorArea = Math.max(1, (ar - al) * (ab - at));
+    if (anchorArea >= nodeArea) continue;
+    for (const anchor of candidates) {
+      if (!anchor.id && !anchor.testid) continue;
+      if (!anchorTextMatches(anchor.textContent, nodeText)) continue;
+      if (anchorArea < bestArea) { best = anchor; bestArea = anchorArea; }
+    }
+  }
+  return best;
+}
+
+/**
+ * 单个 a11y JSON 节点 → UiNode（契约形状）。剥离 active/ref 等易变字段。
+ * text 语义：值型控件（textbox 等）text=DOM value（输入内容即变化信号，
+ * name 是标签文本归 contentDesc）；其余节点 text=a11y name 优先、独生文本子节点兜底。
+ * @param {object} ariaNode - ariaSnapshotJSON 节点 { role, name?, text?, children?, box?, cursor?, disabled?, ... }
+ * @param {Map<string,object>} anchorsByBounds - DOM 锚点索引
+ * @param {number} index - 兄弟序号（class=...#index=N 的 index 语义）
+ * @returns {object|null} UiNode；纯容器且无文本/不可点时返回 null（子节点上提由调用方处理）
+ */
+export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
+  const role = String(ariaNode?.role ?? '');
+  if (!role || role === 'text') return null; // 静态文本片段由 convertList 归并，不单独成节点
+  const bounds = boxToBounds(ariaNode.box);
+  const name = String(ariaNode.name ?? '');
+  const isValueRole = VALUE_ROLES.has(role);
+  // 锚点对齐用的显示文本：值型控件用 name（标签），其余用 name/text
+  const displayText = isValueRole ? name : (name || String(ariaNode.text ?? ''));
+  // 锚点对齐：精确命中与包含式兜底（更小的同文本内容元素）择优。
+  // 容器折叠场景 div#zone 精确命中但真实内容锚是行内 span#count——取面积更小者。
+  const exact = pickAnchor(anchorsByBounds.get(boundsKey(bounds)), displayText);
+  const containing = findContainingAnchor(anchorsByBounds, bounds, displayText);
+  const anchor = containing ?? exact;
+  // text：值型控件取 DOM value（锚点已采集；a11y children 里的 value 字符串同源于此），
+  // 输入前后 value 变化 → hash 变化（screen_diff/waitIdle 的变化判定基础）。
+  // 其余节点 name 优先、独生文本子节点 text 兜底；裸字符串子节点由 convertList 归并。
+  const text = isValueRole
+    ? String(anchor?.value ?? '')
+    : (name || String(ariaNode.text ?? ''));
+  const clickable = CLICKABLE_ROLES.has(role) || ariaNode.cursor === 'pointer';
+  // 纯容器减噪：generic/none/presentation 无文本且不可点 → 不产出节点（children 上提）
+  if (CONTAINER_ROLES.has(role) && !text && !clickable) return null;
+  const ariaLabel = anchor?.ariaLabel ?? '';
+  // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填
+  const descCandidate = isValueRole ? (ariaLabel || name) : ariaLabel;
+  const node = {
+    index,
+    text,
+    cls: `${WEB_CLASS_PREFIX}${role}`,
+    // resourceId：DOM id 优先，data-testid 兜底（§4.2 identity 锚）
+    resourceId: String(anchor?.id || anchor?.testid || ''),
+    contentDesc: descCandidate && descCandidate !== text ? descCandidate : '',
+    clickable,
+    enabled: ariaNode.disabled !== true,
+    password: Boolean(anchor?.password),
+    bounds,
+    center: [Math.floor((bounds[0] + bounds[2]) / 2), Math.floor((bounds[1] + bounds[3]) / 2)],
+    children: [],
+  };
+  // 有 a11y name 的节点不参与行内文本拼接（name 是规范可访问名，拼接会污染语义）；
+  // 非枚举挂载，不入 hash/序列化（与 parent 同约定）。
+  if (name) Object.defineProperty(node, '_hasAriaName', { value: true, enumerable: false, configurable: true });
+  return node;
+}
+
+/**
+ * a11y JSON 数组 → UiNode[]（顶层节点数组，children 保持 a11y 层级）。
+ * 纯容器被剪枝时其子节点上提到父层（保持文本/可点节点不丢）。
+ * parent 以非枚举属性挂载（与 parseXmlDump 同约定，resolveClickable 向上找可点祖先用）。
+ *
+ * 文本子节点两种真实形态（playwright 1.65.1 coreBundle renderAriaTreeAsJSON 源码核实）：
+ *   - 顶层字符串包成 { role:'text', text }；children 内多子节点的文本以**裸字符串**原样保留
+ *     （单文本子节点才折叠进 node.text）。实证 tmp/spike-web/juejin-aria.json 含 57 处裸字符串。
+ *   - 归并规则：父节点 text 为空时取首个非空文本片段；后续片段不丢弃——合成独立文本节点
+ *     （bounds 继承父 box，cls=web.text），保证「内容变 hash 必变」（契约 §1.1 变化判定基础）。
+ * @param {object[]} ariaNodes - ariaSnapshotJSON 产物
+ * @param {object[]} [domAnchors=[]] - page.evaluate 补采的 DOM 锚点
+ * @returns {object[]} UiNode[]
+ */
+export function mapAriaTree(ariaNodes, domAnchors = []) {
+  const anchorsByBounds = indexDomAnchors(domAnchors);
+  const attachParent = (node, parent) => {
+    if (parent) Object.defineProperty(node, 'parent', { value: parent, enumerable: false, configurable: true });
+  };
+  // 文本片段 → 独立文本节点（父 text 已被占用时的溢出片段；bounds 继承父几何）
+  const makeTextNode = (str, parent, index) => ({
+    index,
+    text: str,
+    cls: `${WEB_CLASS_PREFIX}text`,
+    resourceId: '',
+    contentDesc: '',
+    clickable: false,
+    enabled: true,
+    password: false,
+    bounds: parent ? [...parent.bounds] : [0, 0, 0, 0],
+    center: parent ? [...parent.center] : [0, 0],
+    children: [],
+  });
+  const convertList = (list, parent) => {
+    const out = [];
+    // 归并文本片段到父节点：父 text 空则填充，否则合成独立文本节点（不丢内容）
+    const mergeText = (raw) => {
+      const str = String(raw ?? '').trim();
+      if (!str) return;
+      if (parent && !parent.text) {
+        parent.text = str;
+        return;
+      }
+      const node = makeTextNode(str, parent, out.length);
+      attachParent(node, parent);
+      out.push(node);
+    };
+    for (const ariaNode of list ?? []) {
+      // 裸字符串子节点（多子节点元素的真实形态）
+      if (typeof ariaNode === 'string') {
+        mergeText(ariaNode);
+        continue;
+      }
+      // 静态文本片段对象形态（顶层字符串的包装）
+      if (ariaNode?.role === 'text') {
+        mergeText(ariaNode.text);
+        continue;
+      }
+      const mapped = mapAriaNode(ariaNode, anchorsByBounds, out.length);
+      const childNodes = convertList(ariaNode?.children, mapped ?? parent);
+      if (mapped) {
+        mapped.children = childNodes;
+        for (const child of childNodes) attachParent(child, mapped);
+        attachParent(mapped, parent);
+        out.push(mapped);
+      } else {
+        // 剪枝容器：子节点上提，index 重排由 out.length 天然保证
+        for (const child of childNodes) {
+          child.index = out.length;
+          attachParent(child, parent);
+          out.push(child);
+        }
+      }
+    }
+    // 行内文本拼接（M1 验收实锤）：搜索高亮把标题拆成 ['为什么', em(Rust), '是开发者中…']，
+    // 旧映射父 text 只取首段'为什么'，text=完整标题 必 miss → data_extract 产 null。
+    // DOM textContent 语义是全部后代文本拼接（探针实证父 A 元素 textContent=完整标题）。
+    // 真实结构：link(无name) > generic(无name, 同box, 被剪枝上提) > ['为什么', em, '尾段']——
+    // 首段'为什么'已归并父 text，emphasis/尾段成直接子节点；故拼接=父 text + 行内子片段。
+    // 有 name 的节点不动——name 是规范可访问名，拼接反而污染。
+    // 防重复：剪枝上提会让中间层与孙层对同一 parent 各走一次结尾，用非枚举标记保证只拼一次。
+    if (parent && !parent._hasAriaName && !parent._inlineMerged && parent.text && out.length) {
+      const parts = [];
+      for (const child of out) {
+        if (child._hasAriaName) continue;
+        if (child.cls === `${WEB_CLASS_PREFIX}text` || INLINE_TEXT_ROLES.has(child.cls)) {
+          if (child.text) parts.push(child.text);
+        }
+      }
+      // 存在后续行内片段才拼接（单片段父 text 已完整，保持原样）
+      if (parts.length >= 1) {
+        parent.text = [parent.text, ...parts].join(' ');
+        Object.defineProperty(parent, '_inlineMerged', { value: true, enumerable: false, configurable: true });
+      }
+    }
+    return out;
+  };
+  return convertList(ariaNodes, null);
+}
+
+/**
+ * 页面内 DOM 锚点采集函数（page.evaluate 注入执行，须自包含）。
+ * 只取带识别属性的元素与表单控件（数量级 ~几十，非全量 DOM），一次往返。
+ * box 取整口径与 playwright renderAriaTreeAsJSON 一致（Math.round(getBoundingClientRect)）。
+ */
+export function collectDomAnchorsInPage() {
+  const out = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll('[id],[data-testid],[aria-label],input,textarea,select')) {
+    if (seen.has(el)) continue;
+    seen.add(el);
+    const r = el.getBoundingClientRect();
+    const isTextInput = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+    out.push({
+      id: el.id || '',
+      testid: el.getAttribute('data-testid') || '',
+      ariaLabel: el.getAttribute('aria-label') || '',
+      password: el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password',
+      value: isTextInput ? String(el.value ?? '') : null,
+      // 元素自身文本（截断防大容器拖慢序列化）：同 bounds 多锚点择优用
+      textContent: String(el.textContent ?? '').trim().slice(0, 120),
+      box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+    });
+  }
+  return out;
+}
+
+/**
+ * 带硬时限的 Promise 竞速：Page.evaluate 签名无 timeout 选项（types.d.ts:6010 查证，
+ * 客户端通道调用传 kNoTimeout），busy 页面 JS 长任务可让 evaluate 悬挂远超预算。
+ * 超时即抛错（底层 evaluate 无法取消，但调用方按 dump 失败处理，不再阻塞等待契约）。
+ */
+function withDeadline(promise, timeoutMs, label) {
+  let timer = null;
+  const deadline = new Promise((unusedResolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} 超时（>${timeoutMs}ms）：页面 busy 或渲染器无响应`)), timeoutMs);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 从真实页面提取 UiNode[] + hash（dumpTree 的 fresh 路径）。
+ * 两步各一次往返：ariaSnapshotJSON(ai+boxes) → evaluate(DOM 锚点)。
+ * 总预算 timeoutMs 覆盖两步：第一步用剩余预算做 API 级 timeout，
+ * 第二步 evaluate 无 timeout 参数，用 withDeadline 竞速兜底（剩余预算耗尽即抛错）。
+ * @param {object} page - Playwright Page
+ * @param {object} [options]
+ * @param {number} [options.timeoutMs=8000] - 本次提取总预算（毫秒）
+ * @returns {Promise<{nodes: object[], hash: string}>}
+ */
+export async function extractTree(page, { timeoutMs = 8_000 } = {}) {
+  const startedAt = Date.now();
+  const ariaNodes = await page.ariaSnapshotJSON({ mode: 'ai', boxes: true, timeout: timeoutMs });
+  const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
+  const domAnchors = await withDeadline(page.evaluate(collectDomAnchorsInPage), remainingMs, 'DOM 锚点采集');
+  const nodes = mapAriaTree(Array.isArray(ariaNodes) ? ariaNodes : [], domAnchors);
+  return { nodes, hash: treeHash(nodes) };
+}

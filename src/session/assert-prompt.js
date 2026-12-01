@@ -13,8 +13,12 @@ export function extractDatasetNames(text) {
   return names;
 }
 
-// 采集数据集事实：行数 + 前 3 条样本（JSON 截断 200 字符/条）
-export async function collectDatasetFacts(stepText, datasetWrites, store) {
+// 采集数据集事实：行数 + 前 3 条样本（JSON 截断 200 字符/条）。
+// runId 传入时样本只取本 run 写入的行（_run 元信息）——数据集跨 run 累积，
+// 旧 run 残留行（含历史脏行）不得作为本次断言证据（Web-S2 验收实锤：
+// 本次提取全被内容去重 written=0，store.read 回读旧 null 行导致误判）。
+// 本 run 无写入行时如实报 0 条，不回退旧行。
+export async function collectDatasetFacts(stepText, datasetWrites, store, runId = null) {
   const names = extractDatasetNames(stepText);
   if (!names.length) return null;
   const parts = [];
@@ -22,6 +26,7 @@ export async function collectDatasetFacts(stepText, datasetWrites, store) {
     const count = datasetWrites instanceof Map ? datasetWrites.get(name) : null;
     let rows = [];
     try { rows = store ? await store.read(name) : []; } catch { rows = []; }
+    if (runId) rows = rows.filter((r) => r?._run === runId);
     const n = count != null ? count : rows.length;
     const sample = rows.slice(0, 3).map((r) => JSON.stringify(r).slice(0, 200)).join(', ');
     parts.push(`${name}=${n}条${sample ? `，样本：[${sample}]` : ''}`);

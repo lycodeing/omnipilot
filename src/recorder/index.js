@@ -41,6 +41,9 @@ async function snapshotDevice(device) {
   const out = { serial: null, model: null, size: null };
   if (typeof device.serial === 'string') out.serial = device.serial;
   if (typeof device.model === 'string') out.model = device.model;
+  // platform：门面自报（web 门面落 'web'；android 门面无此字段时缺省 'android'，
+  // 报告 dump 端 deviceType 消费，向后兼容旧 run.json）。
+  out.platform = typeof device.platform === 'string' ? device.platform : 'android';
   try {
     if (typeof device.screenSize === 'function') {
       const s = await device.screenSize();

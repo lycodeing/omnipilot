@@ -109,7 +109,9 @@ test('runCaseLoop：aiAssert 数据类断言注入数据集事实', async (t) =>
   const caseObj = { name: 'assert', steps: [{ type: 'aiAssert', text: '数据集 hotlist 中至少有3条记录' }] };
   const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['{"passed": true, "reason": "7条"}'] });
   ctx.datasetWrites = new Map([['hotlist', 7]]);
-  ctx.store = { read: async () => [{ title: 'A' }, { title: 'B' }, { title: 'C' }] };
+  // _run 对齐 recorder.runId：断言事实按本 run 过滤（跨 run 残留不作证据），
+  // fake 行须带本 run 元信息才能进样本。
+  ctx.store = { read: async () => [{ title: 'A', _run: recorder.runId }, { title: 'B', _run: recorder.runId }, { title: 'C', _run: recorder.runId }] };
   const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
   assert.equal(status, 'pass');
   assert.ok(session.prompts[0].includes('数据集事实'), '断言提示词应注入数据集事实');

@@ -308,6 +308,45 @@ describe('data tools', () => {
     assert.equal(getContent(r).count, 2);
   });
 
+  // —— M1 验收实锤回归：data_store clear+rows 静默丢 rows（第 3 轮致败主因）——
+  test('data_store clear+rows＝替换语义：先清空再写入，不得只清不写', async () => {
+    const store = makeFakeStore();
+    store.append('web_search_rust', [{ title: '旧脏行', author: null }]);
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    const rows = [{ title: 'Rust 入门', author: '甲' }, { title: 'Rust 进阶', author: '乙' }, { title: 'Rust 实战', author: '丙' }];
+    const r = await tool.execute('id1', { name: 'web_search_rust', action: 'clear', rows }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.ok, true);
+    assert.equal(body.written, 3, '携 rows 必须真实写入');
+    const stored = store.read('web_search_rust');
+    assert.equal(stored.length, 3, '旧行被清、新行落库（替换）');
+    assert.deepEqual(stored.map((x) => x.title), ['Rust 入门', 'Rust 进阶', 'Rust 实战']);
+    assert.equal(ctx.datasetWrites.get('web_search_rust'), 3, '留痕计数=回读现状');
+  });
+
+  test('data_store 纯 clear（无 rows）保持原语义：清空且留痕 0', async () => {
+    const store = makeFakeStore();
+    store.append('t', [{ a: 1 }]);
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    const r = await tool.execute('id1', { name: 't', action: 'clear' }, undefined, undefined, {});
+    assert.equal(getContent(r).ok, true);
+    assert.equal(store.read('t').length, 0);
+    assert.equal(ctx.datasetWrites.get('t'), 0);
+  });
+
+  test('data_store clear+空 rows 数组＝纯 clear（不误写）', async () => {
+    const store = makeFakeStore();
+    store.append('t', [{ a: 1 }]);
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    const r = await tool.execute('id1', { name: 't', action: 'clear', rows: [] }, undefined, undefined, {});
+    assert.equal(getContent(r).ok, true);
+    assert.equal(store.read('t').length, 0);
+    assert.equal(ctx.datasetWrites.get('t'), 0);
+  });
+
   test('secret_get 记账 ctx.secretCalls（§19.7）', async () => {
     const ctx = makeCtx();
     const tool = buildTools(ctx).find((t) => t.name === 'secret_get');

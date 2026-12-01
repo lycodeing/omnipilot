@@ -1,0 +1,366 @@
+// Web 树映射单测（无浏览器）：a11y JSON fixture → UiNode 映射 / hash 稳定性 / DOM 锚点对齐。
+// fixture 形状取自 tmp/web-probe/probe.mjs 实测产物（playwright 1.65.1 ariaSnapshotJSON ai+boxes）。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mapAriaTree, mapAriaNode, boxToBounds, indexDomAnchors, WEB_CLASS_PREFIX } from '../src/device/web/tree.js';
+import { treeHash, flattenNodes } from '../src/device/uitree.js';
+
+// —— fixture：仿掘金首页结构（banner/navigation/list/link + 输入框 + 自定义可点区 + 屏外按钮）——
+const ARIA_FIXTURE = [
+  {
+    role: 'generic', ref: 'e1', active: true,
+    box: { x: 0, y: 0, width: 1280, height: 2400 },
+    children: [
+      { role: 'heading', name: '稀土掘金', level: 1, ref: 'e2', box: { x: 8, y: 21, width: 200, height: 45 } },
+      {
+        role: 'navigation', ref: 'e3', box: { x: 0, y: 66, width: 1280, height: 40 },
+        children: [
+          { role: 'link', name: '首页', url: '/', ref: 'e4', cursor: 'pointer', box: { x: 8, y: 70, width: 48, height: 22 } },
+          { role: 'link', name: '沸点', url: '/pins', ref: 'e5', cursor: 'pointer', box: { x: 60, y: 70, width: 48, height: 22 } },
+        ],
+      },
+      { role: 'textbox', name: '搜索框', placeholder: '探索更多', ref: 'e6', box: { x: 300, y: 70, width: 200, height: 24 } },
+      { role: 'button', name: '登录', ref: 'e7', box: { x: 1100, y: 70, width: 60, height: 28 } },
+      { role: 'generic', ref: 'e8', cursor: 'pointer', text: '自定义可点区域', box: { x: 8, y: 120, width: 300, height: 22 } },
+      { role: 'paragraph', ref: 'e9', text: '普通段落文字', box: { x: 8, y: 150, width: 1264, height: 22 } },
+      { role: 'button', name: '屏外按钮', ref: 'e10', box: { x: 8, y: 2300, width: 80, height: 28 } },
+    ],
+  },
+];
+
+// DOM 锚点 fixture（page.evaluate 补采形态，box 与 a11y 四元组全等对齐）
+const DOM_ANCHORS = [
+  { id: 'logo', testid: '', ariaLabel: '', password: false, value: null, box: { x: 8, y: 21, width: 200, height: 45 } },
+  { id: 'search-input', testid: 'kw-input', ariaLabel: '搜索框', password: false, value: '', box: { x: 300, y: 70, width: 200, height: 24 } },
+  { id: 'login-btn', testid: '', ariaLabel: '', password: false, value: null, box: { x: 1100, y: 70, width: 60, height: 28 } },
+  { id: 'custom-area', testid: '', ariaLabel: '', password: false, value: null, box: { x: 8, y: 120, width: 300, height: 22 } },
+  { id: 'far-btn', testid: '', ariaLabel: '', password: false, value: null, box: { x: 8, y: 2300, width: 80, height: 28 } },
+];
+
+test('boxToBounds：{x,y,width,height} → [l,t,r,b] 整数四元组；缺 box 零面积', () => {
+  assert.deepEqual(boxToBounds({ x: 8, y: 21, width: 200, height: 45 }), [8, 21, 208, 66]);
+  assert.deepEqual(boxToBounds({ x: 1.4, y: 2.6, width: 3.5, height: 4.4 }), [1, 3, 5, 7]); // Math.round 口径
+  assert.deepEqual(boxToBounds(null), [0, 0, 0, 0]);
+  assert.deepEqual(boxToBounds(undefined), [0, 0, 0, 0]);
+});
+
+test('mapAriaTree：UiNode 契约形状齐全（index/text/cls/resourceId/contentDesc/clickable/enabled/password/bounds/center/children）', () => {
+  const nodes = mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS);
+  const flat = flattenNodes(nodes);
+  assert.ok(flat.length > 0);
+  for (const node of flat) {
+    for (const field of ['index', 'text', 'cls', 'resourceId', 'contentDesc', 'clickable', 'enabled', 'password', 'bounds', 'center', 'children']) {
+      assert.ok(field in node, `缺字段 ${field}`);
+    }
+    assert.equal(node.bounds.length, 4);
+    assert.equal(node.center.length, 2);
+    assert.ok(node.cls.startsWith(WEB_CLASS_PREFIX), `cls 须带 web. 前缀: ${node.cls}`);
+  }
+});
+
+test('mapAriaTree：role→cls、name→text、DOM id→resourceId、aria-label≠name→contentDesc', () => {
+  const flat = flattenNodes(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS));
+  const heading = flat.find((n) => n.text === '稀土掘金');
+  assert.equal(heading.cls, 'web.heading');
+  assert.equal(heading.resourceId, 'logo');
+  const search = flat.find((n) => n.cls === 'web.textbox');
+  assert.equal(search.resourceId, 'search-input'); // DOM id 优先于 data-testid
+  // 值型控件：text=DOM value（空），name（标签文本）归 contentDesc——输入内容变化才能进 hash
+  assert.equal(search.text, '');
+  assert.equal(search.contentDesc, '搜索框');
+  const login = flat.find((n) => n.text === '登录');
+  assert.equal(login.resourceId, 'login-btn');
+  assert.equal(login.cls, 'web.button');
+});
+
+test('mapAriaTree：clickable 判定（role 集合 ∪ cursor:pointer）', () => {
+  const flat = flattenNodes(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS));
+  assert.equal(flat.find((n) => n.text === '首页').clickable, true); // link
+  assert.equal(flat.find((n) => n.text === '登录').clickable, true); // button
+  assert.equal(flat.find((n) => n.cls === 'web.textbox').clickable, true); // textbox
+  assert.equal(flat.find((n) => n.text === '自定义可点区域').clickable, true); // generic + cursor:pointer
+  assert.equal(flat.find((n) => n.text === '普通段落文字').clickable, false); // paragraph
+  assert.equal(flat.find((n) => n.text === '稀土掘金').clickable, false); // heading
+});
+
+test('mapAriaTree：纯容器剪枝（无名 generic 不产出节点，子节点上提不丢）', () => {
+  const nodes = mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS);
+  const flat = flattenNodes(nodes);
+  // 根 generic（无 name/text、不可点）被剪枝，顶层直接是 heading/navigation 等
+  assert.ok(!flat.some((n) => n.cls === 'web.generic' && !n.text && !n.clickable));
+  assert.ok(flat.some((n) => n.text === '稀土掘金'), '剪枝后代节点不丢');
+  assert.ok(flat.some((n) => n.text === '自定义可点区域'), '有文本的 generic 保留');
+});
+
+test('mapAriaTree：焦点态（active）与 ref 序号不入映射产物（hash 稳定性前提）', () => {
+  const withFocus = structuredClone(ARIA_FIXTURE);
+  const withoutFocus = structuredClone(ARIA_FIXTURE);
+  // 模拟聚焦切换：根 active 移除、textbox 加 active；ref 全部重编号
+  delete withFocus[0].active;
+  const findTextbox = (ns) => { for (const n of ns ?? []) { if (n.role === 'textbox') return n; const r = findTextbox(n.children); if (r) return r; } return null; };
+  findTextbox(withFocus).active = true;
+  let seq = 100;
+  const renumber = (ns) => { for (const n of ns ?? []) { if (n.ref) n.ref = `e${seq++}`; renumber(n.children); } };
+  renumber(withoutFocus);
+  const h1 = treeHash(mapAriaTree(withFocus, DOM_ANCHORS));
+  const h2 = treeHash(mapAriaTree(withoutFocus, DOM_ANCHORS));
+  assert.equal(h1, h2, '焦点态/ref 变化不得影响树 hash');
+});
+
+test('hash 稳定性：同 fixture 重复映射 hash 全等；内容变化 hash 必变', () => {
+  const h1 = treeHash(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS));
+  const h2 = treeHash(mapAriaTree(structuredClone(ARIA_FIXTURE), structuredClone(DOM_ANCHORS)));
+  assert.equal(h1, h2);
+  assert.match(h1, /^[0-9a-f]{16}$/); // 共享 uitree.treeHash 口径（sha1 前 16 位）
+  const changed = structuredClone(ARIA_FIXTURE);
+  changed[0].children.push({ role: 'button', name: '新按钮', ref: 'e99', box: { x: 8, y: 400, width: 60, height: 28 } });
+  assert.notEqual(treeHash(mapAriaTree(changed, DOM_ANCHORS)), h1);
+});
+
+test('hash：bounds 入 hash（滚动后页面确实变了，与 Android 同口径）', () => {
+  const scrolled = structuredClone(ARIA_FIXTURE);
+  const shift = (ns) => { for (const n of ns ?? []) { if (n.box) n.box.y -= 500; shift(n.children); } };
+  shift(scrolled);
+  const anchorsShifted = DOM_ANCHORS.map((a) => ({ ...a, box: { ...a.box, y: a.box.y - 500 } }));
+  assert.notEqual(
+    treeHash(mapAriaTree(scrolled, anchorsShifted)),
+    treeHash(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS)),
+  );
+});
+
+test('SPA 重渲染 identity 锚：bounds 全变但 resourceId 不变（§4.2 借鉴①）', () => {
+  const rerendered = structuredClone(ARIA_FIXTURE);
+  const shift = (ns) => { for (const n of ns ?? []) { if (n.box) { n.box.x += 3; n.box.y += 7; } shift(n.children); } };
+  shift(rerendered);
+  const anchorsShifted = DOM_ANCHORS.map((a) => ({ ...a, box: { ...a.box, x: a.box.x + 3, y: a.box.y + 7 } }));
+  const before = flattenNodes(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS)).find((n) => n.text === '登录');
+  const after = flattenNodes(mapAriaTree(rerendered, anchorsShifted)).find((n) => n.text === '登录');
+  assert.notDeepEqual(before.bounds, after.bounds);
+  assert.equal(before.resourceId, after.resourceId); // identity 锚稳定
+  assert.equal(after.resourceId, 'login-btn');
+});
+
+test('data-testid 兜底：无 DOM id 时 resourceId 取 testid', () => {
+  const anchors = [{ id: '', testid: 'only-testid', ariaLabel: '', password: false, value: null, box: { x: 1100, y: 70, width: 60, height: 28 } }];
+  const flat = flattenNodes(mapAriaTree(ARIA_FIXTURE, anchors));
+  assert.equal(flat.find((n) => n.text === '登录').resourceId, 'only-testid');
+});
+
+test('password 标记：DOM 锚点 password=true 对齐到输入框节点', () => {
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const anchors = [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: '秘密', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const node = mapAriaTree(aria, anchors)[0];
+  assert.equal(node.password, true);
+  assert.equal(node.resourceId, 'pwd');
+});
+
+test('disabled→enabled=false；缺省 enabled=true', () => {
+  const aria = [
+    { role: 'button', name: '可用', ref: 'e1', box: { x: 0, y: 0, width: 50, height: 20 } },
+    { role: 'button', name: '禁用', disabled: true, ref: 'e2', box: { x: 0, y: 30, width: 50, height: 20 } },
+  ];
+  const nodes = mapAriaTree(aria, []);
+  assert.equal(nodes.find((n) => n.text === '可用').enabled, true);
+  assert.equal(nodes.find((n) => n.text === '禁用').enabled, false);
+});
+
+test('静态文本片段（role:text）归并到父节点文本，不单独成节点', () => {
+  const aria = [{ role: 'generic', ref: 'e1', cursor: 'pointer', box: { x: 0, y: 0, width: 100, height: 20 }, children: [{ role: 'text', text: '片段文字' }] }];
+  const nodes = mapAriaTree(aria, []);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].text, '片段文字');
+  assert.equal(nodes[0].children.length, 0);
+});
+
+test('parent 非枚举挂载：resolveClickable 可向上找可点祖先', () => {
+  const aria = [{
+    role: 'link', name: '外层链接', ref: 'e1', cursor: 'pointer', box: { x: 0, y: 0, width: 200, height: 40 },
+    children: [{ role: 'paragraph', ref: 'e2', text: '内层文字', box: { x: 4, y: 4, width: 100, height: 20 } }],
+  }];
+  const nodes = mapAriaTree(aria, []);
+  const inner = nodes[0].children[0];
+  assert.equal(inner.parent, nodes[0]);
+  assert.ok(!Object.keys(inner).includes('parent'), 'parent 不得 enumerable（序列化/hash 不受影响）');
+  assert.equal(JSON.parse(JSON.stringify(nodes))[0].children[0].parent, undefined);
+});
+
+test('indexDomAnchors：同 bounds 多锚点按文本一致性择优（容器折叠场景）', () => {
+  // div#zone 与 span#count 共享 box（playwright 无名 generic 折叠到子内容）
+  const anchors = [
+    { id: 'spa-zone', testid: '', ariaLabel: '', textContent: '计数 1', box: { x: 8, y: 31, width: 1264, height: 22 } },
+    { id: 'spa-count', testid: 'spa-count', ariaLabel: '', textContent: '计数 1', box: { x: 8, y: 31, width: 1264, height: 22 } },
+  ];
+  const aria = [{ role: 'generic', ref: 'e1', text: '计数 1', box: { x: 8, y: 31, width: 1264, height: 22 } }];
+  const node = mapAriaTree(aria, anchors)[0];
+  // 两者文本一致时按信息量：spa-count 带 testid 胜出
+  assert.equal(node.resourceId, 'spa-count');
+  // 文本不一致时：与节点文本一致的锚点优先（即使另一锚点有 id）
+  const anchors2 = [
+    { id: 'outer', testid: '', ariaLabel: '', textContent: '外层全文', box: { x: 0, y: 0, width: 100, height: 20 } },
+    { id: '', testid: 'inner', ariaLabel: '', textContent: '内层文字', box: { x: 0, y: 0, width: 100, height: 20 } },
+  ];
+  const aria2 = [{ role: 'generic', ref: 'e1', text: '内层文字', box: { x: 0, y: 0, width: 100, height: 20 } }];
+  assert.equal(mapAriaTree(aria2, anchors2)[0].resourceId, 'inner');
+});
+
+test('mapAriaNode：缺 box 节点零面积（共享 inScreen 会严格过滤，隐藏语义）', () => {
+  const node = mapAriaNode({ role: 'button', name: '无几何' }, new Map(), 0);
+  assert.deepEqual(node.bounds, [0, 0, 0, 0]);
+  assert.deepEqual(node.center, [0, 0]);
+});
+
+test('canvas 无 a11y 节点：树里没有就是没有（VLM 兜底路径前提，§3.2）', () => {
+  // probe 实测：canvas 元素不出现在 ariaSnapshotJSON 产物中
+  const aria = [{ role: 'heading', name: '标题', ref: 'e1', box: { x: 0, y: 0, width: 100, height: 30 } }];
+  const flat = flattenNodes(mapAriaTree(aria, []));
+  assert.ok(!flat.some((n) => /canvas/i.test(n.cls)));
+});
+
+test('长文本锚点：textContent 截断 120 字符后仍按前缀匹配择优（identity 锚不打折）', () => {
+  const longText = '热榜标题'.repeat(60); // 240 字符，远超采集截断 120
+  const truncated = longText.slice(0, 120);
+  // 容器折叠场景：div#row（全宽、截断文本）与 span#title（内容宽、截断文本）同文本
+  const aria = [{ role: 'generic', ref: 'e1', text: longText, box: { x: 0, y: 0, width: 1200, height: 24 } }];
+  const anchors = [
+    { id: 'row', testid: '', ariaLabel: '', textContent: truncated, box: { x: 0, y: 0, width: 1200, height: 24 } },
+    { id: 'title', testid: 'hot-title', ariaLabel: '', textContent: truncated, box: { x: 0, y: 0, width: 900, height: 24 } },
+  ];
+  const node = mapAriaTree(aria, anchors)[0];
+  // 包含式兜底：面积更小的内容锚胜出（截断串是节点文本前缀 → 匹配成立）
+  assert.equal(node.resourceId, 'title');
+  // 同 bounds 多锚点：文本前缀匹配加权仍生效（截断锚 vs 无关短文本锚）
+  const anchors2 = [
+    { id: 'other', testid: '', ariaLabel: '', textContent: '无关文本', box: { x: 0, y: 0, width: 1200, height: 24 } },
+    { id: '', testid: 'long-anchor', ariaLabel: '', textContent: truncated, box: { x: 0, y: 0, width: 1200, height: 24 } },
+  ];
+  const node2 = mapAriaTree(aria, anchors2)[0];
+  assert.equal(node2.resourceId, 'long-anchor', '前缀匹配加权须胜过纯信息量（id 4 分 < 匹配 8 分）');
+});
+
+// —— 评审修复回归：裸字符串子节点（playwright 真实产物形态，juejin-aria.json 实证 57 处）——
+
+test('裸字符串子节点：父 name/text 均空时归并为父文本（navigation『排行榜』形态）', () => {
+  // 真实形态：children 内多子节点的文本以裸字符串保留（coreBundle renderAriaTreeAsJSON）
+  const aria = [{ role: 'navigation', ref: 'e1', box: { x: 0, y: 0, width: 200, height: 30 }, children: ['排行榜'] }];
+  const nodes = mapAriaTree(aria, []);
+  const flat = flattenNodes(nodes);
+  assert.ok(flat.some((n) => n.text === '排行榜'), '裸字符串文本不得丢失');
+});
+
+test('裸字符串子节点：listitem 热度数字（『20k』形态）不丢，内容变 hash 必变', () => {
+  const aria = [{
+    role: 'list', ref: 'e1', box: { x: 0, y: 0, width: 300, height: 100 },
+    children: [
+      { role: 'listitem', ref: 'e2', box: { x: 0, y: 0, width: 300, height: 30 }, children: ['20k'] },
+      { role: 'listitem', ref: 'e3', box: { x: 0, y: 30, width: 300, height: 30 }, children: ['103'] },
+    ],
+  }];
+  const nodes = mapAriaTree(aria, []);
+  const flat = flattenNodes(nodes);
+  assert.ok(flat.some((n) => n.text === '20k'));
+  assert.ok(flat.some((n) => n.text === '103'));
+  // 变化方向（契约 §1.1 树 hash 语义基础）：20k→21k 必须 hash 变化
+  const mutated = structuredClone(aria);
+  mutated[0].children[0].children[0] = '21k';
+  assert.notEqual(treeHash(mapAriaTree(mutated, [])), treeHash(nodes), '内容变 hash 必变');
+});
+
+test('裸字符串多片段：行内拼接为父完整文本（DOM textContent 语义），溢出片段仍独立可查', () => {
+  const aria = [{
+    role: 'listitem', ref: 'e1', box: { x: 0, y: 0, width: 300, height: 30 },
+    children: ['20k', ' / ', '103'],
+  }];
+  const nodes = mapAriaTree(aria, []);
+  const flat = flattenNodes(nodes);
+  // 行内文本拼接（M1 修复）：父 text = 全部片段按序拼接（与 DOM textContent 一致）
+  assert.equal(nodes[0].text, '20k / 103');
+  assert.ok(flat.some((n) => n.text === '103'), '溢出片段不丢（独立节点仍可查）');
+  assert.ok(flat.some((n) => n.cls === 'web.text'), '溢出片段为独立文本节点');
+  // 溢出片段变化同样进 hash
+  const mutated = structuredClone(aria);
+  mutated[0].children[2] = '104';
+  assert.notEqual(treeHash(mapAriaTree(mutated, [])), treeHash(nodes));
+});
+
+test('行内高亮拆节点：link>generic>多片段 拼接为完整标题（M1 验收实锤）', () => {
+  // 真实掘金搜索页结构（tmp 探针实证）：搜索词 <em> 高亮把标题拆成多片段，
+  // 旧映射父 text 只取首段 → text=完整标题 必 miss → data_extract 产 null。
+  const aria = [{
+    role: 'link', ref: 'e1', url: '/post/1', cursor: 'pointer',
+    box: { x: 184, y: 216, width: 652, height: 20 },
+    children: [{
+      role: 'generic', ref: 'e2', box: { x: 184, y: 216, width: 652, height: 20 },
+      children: ['为什么', { role: 'emphasis', ref: 'e3', text: 'Rust', box: { x: 238, y: 216, width: 36, height: 20 } }, '是开发者中最受欢迎的语言？'],
+    }],
+  }];
+  const nodes = mapAriaTree(aria, []);
+  assert.equal(nodes[0].text, '为什么 Rust 是开发者中最受欢迎的语言？');
+  // 有 a11y name 的节点不拼接（name 是规范可访问名）
+  const named = [{ role: 'link', name: '规范名', ref: 'e1', box: { x: 0, y: 0, width: 100, height: 20 }, children: ['片段甲', { role: 'emphasis', text: '乙', box: { x: 0, y: 0, width: 10, height: 20 } }] }];
+  assert.equal(mapAriaTree(named, [])[0].text, '规范名');
+});
+
+test('裸字符串与对象形态混合：link 带 name + 裸字符串尾缀不丢', () => {
+  const aria = [{
+    role: 'link', name: '首页', url: '/', ref: 'e1', cursor: 'pointer',
+    box: { x: 0, y: 0, width: 100, height: 22 }, children: ['首页', ' (热)'],
+  }];
+  const flat = flattenNodes(mapAriaTree(aria, []));
+  assert.ok(flat.some((n) => n.text === '首页'));
+  assert.ok(flat.some((n) => n.text === '(热)'), 'trim 后的尾缀片段不丢');
+});
+
+test('真实掘金快照回归：mapAriaTree 后「排行榜」「20k」可见，20k→21k hash 变化', async () => {
+  // spike 落盘的真实产物转正式 fixture（test/fixtures/web-aria-juejin.json，
+  // default 模式无 box/ref，但裸字符串形态与 ai 模式一致——coreBundle 同一 visit 函数产出）
+  const { readFileSync } = await import('node:fs');
+  const aria = JSON.parse(readFileSync(new URL('./fixtures/web-aria-juejin.json', import.meta.url), 'utf8'));
+  const nodes = mapAriaTree(aria, []);
+  const flat = flattenNodes(nodes);
+  assert.ok(flat.some((n) => n.text.includes('排行榜')), '真实快照「排行榜」不得丢失');
+  assert.ok(flat.some((n) => n.text.includes('20k')), '真实快照热度「20k」不得丢失');
+  const mutated = JSON.parse(JSON.stringify(aria));
+  let replaced = 0;
+  const mutate = (list) => {
+    for (const n of list ?? []) {
+      if (typeof n === 'string' || !Array.isArray(n.children)) continue;
+      for (let i = 0; i < n.children.length; i++) {
+        if (n.children[i] === '20k') { n.children[i] = '21k'; replaced++; }
+      }
+      mutate(n.children);
+    }
+  };
+  mutate(mutated);
+  assert.ok(replaced >= 1, '快照中应存在 20k 裸字符串');
+  assert.notEqual(treeHash(mapAriaTree(mutated, [])), treeHash(nodes), '真实快照内容变 hash 必变');
+});
+
+// —— 评审修复回归：值型控件 text=DOM value（输入前后 hash 必变）——
+
+test('textbox：text=DOM value 而非 name；输入前后 hash 变化（aria-label 输入框场景）', () => {
+  const aria = [{ role: 'textbox', name: '搜索输入框', ref: 'e1', box: { x: 8, y: 10, width: 153, height: 21 }, placeholder: '关键词' }];
+  const anchorEmpty = [{ id: 'kw', testid: 'kw-input', ariaLabel: '搜索输入框', password: false, value: '', textContent: '', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  const anchorFilled = [{ ...anchorEmpty[0], value: '已输入的关键词' }];
+  const before = mapAriaTree(aria, anchorEmpty);
+  const after = mapAriaTree(aria, anchorFilled);
+  assert.equal(before[0].text, '');
+  assert.equal(before[0].contentDesc, '搜索输入框'); // 标签归 contentDesc（desc= 可定位）
+  assert.equal(after[0].text, '已输入的关键词');
+  assert.notEqual(treeHash(after), treeHash(before), '输入后 hash 必变（screen_diff/waitIdle 基础）');
+});
+
+test('textbox：playwright children:[value] 形态与 DOM 锚点 value 同源，不重复计入', () => {
+  // coreBundle 源码：HTMLInputElement → result.children=[element.value] → singleTextChild → node.text=value
+  const aria = [{ role: 'textbox', name: '搜索输入框', text: '已输入', ref: 'e1', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  const anchors = [{ id: 'kw', testid: '', ariaLabel: '搜索输入框', password: false, value: '已输入', textContent: '', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  const node = mapAriaTree(aria, anchors)[0];
+  assert.equal(node.text, '已输入'); // 取锚点 value，不被 name 覆盖
+  assert.equal(node.children.length, 0);
+});
+
+test('textbox：无 DOM 锚点时 text 为空（value 不可知），name 仍归 contentDesc', () => {
+  const aria = [{ role: 'textbox', name: '孤框', ref: 'e1', box: { x: 0, y: 0, width: 100, height: 20 } }];
+  const node = mapAriaTree(aria, [])[0];
+  assert.equal(node.text, '');
+  assert.equal(node.contentDesc, '孤框');
+});

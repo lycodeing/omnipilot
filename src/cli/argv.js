@@ -9,7 +9,11 @@ export const BOOL_FLAGS = [
   'allow-coords',
   // clean-data：初始化时清空应用数据（pm clear），适用于需要全新状态的测试。
   'clean-data',
+  // headed：web 平台有头浏览器（调试用；缺省 headless）。
+  'headed',
 ];
+
+// 取值型 flag：--cdp <url> web 平台接管既有 Chrome（二期实现，接口留缝）。
 
 // 可选值 flag：后面紧跟非 -- 参数则取其值，否则为 true（供 doctor 的"检查默认设备/模型"用法）
 // probe-family：裸 `ask doctor --probe-family` 触发坐标家族探测（无需值）。

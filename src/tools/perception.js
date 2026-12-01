@@ -66,7 +66,9 @@ export function buildPerceptionTools(ctx) {
   const screen = defineTool({
     name: 'screen',
     label: 'screen',
-    description: '截图并把画面交给模型看，同时返回前台包/Activity 与分辨率。动作后先看画面再决定下一步。',
+    description: ctx.platform?.name === 'web'
+      ? '截图并把画面交给模型看，同时返回当前页面 URL/标题与视口尺寸。动作后先看画面再决定下一步。'
+      : '截图并把画面交给模型看，同时返回前台包/Activity 与分辨率。动作后先看画面再决定下一步。',
     parameters: Type.Object({
       label: Type.Optional(Type.String({ description: '截图标注名（如 loading/loaded），仅用于取证' })),
     }),
@@ -134,7 +136,7 @@ export function buildPerceptionTools(ctx) {
     label: 'locate',
     description: '语义/文本定位元素，返回 bounds 与命中策略。不执行点击。',
     parameters: Type.Object({
-      target: Type.String({ description: '目标描述，如 "电子相册"、resourceId=... ' }),
+      target: Type.String({ description: ctx.platform?.name === 'web' ? '目标描述，如 "登录按钮"、可见文本、resourceId=...（DOM id/data-testid）' : '目标描述，如 "电子相册"、resourceId=... ' }),
     }),
     execute: async (_id, params) => {
       const target = params.target;

@@ -9,6 +9,7 @@ import { confirmWrite, denied } from './action.js';
 
 export function buildEnvTools(ctx) {
   const { device, recorder, opts } = ctx;
+  const isWeb = ctx.platform?.name === 'web';
 
   const netProfile = defineTool({
     name: 'net_profile',
@@ -23,7 +24,13 @@ export function buildEnvTools(ctx) {
       }
       const gate = await confirmWrite(ctx, 'net_profile', params.profile);
       if (!gate.allowed) return denied('net_profile');
-      // 切网前记录改动（§2.6）：run 收尾/中断时据此还原到改动前的档位
+      // 门面未实现 netSetProfile（typeof 探测）：预期 ok:false，不抛异常、不记账
+      if (typeof device.netSetProfile !== 'function') {
+        const body = { ok: false, error: '本平台不支持 net 命令（设备差异，属预期而非故障）', requested: params.profile };
+        return { content: [{ type: 'text', text: JSON.stringify(body) }], details: { ok: false, profile: params.profile } };
+      }
+      // 切网前记录改动（§2.6）：run 收尾/中断时据此还原到改动前的档位。
+      // recordNetMutation 读「当前档位」作 from，必须先于切换调用。
       try {
         const { recordNetMutation } = await import('../state-mutations.js');
         await recordNetMutation(ctx, device, params.profile);
@@ -32,10 +39,18 @@ export function buildEnvTools(ctx) {
         try { ctx.recorder?.addRollback?.({ stepIndex: ctx.currentStepIndex ?? null, reason: `切网记账失败：${e.message}`, recovered: false }); } catch { /* ignore */ }
       }
       const r = await device.netSetProfile(params.profile);
-      // 记账（§14.1 networkTimeline，at = 相对 run 起点的 ms）
-      try {
-        recorder?.addNetworkEvent?.({ at: Date.now() - (ctx.runStartMs || Date.now()), profile: params.profile });
-      } catch { /* recorder 缺失不阻断 */ }
+      if (!r.ok && ctx.stateMutations?.length) {
+        // 切换失败（含 web 门面恒 ok:false 的预期降级）：页面网络状态未变，
+        // 撤销刚记的 mutation——否则 run 收尾 restoreNetwork 对无档位平台
+        // 报「网络还原失败需人工恢复」误导（spec §3 降级口径）。
+        ctx.stateMutations.pop();
+      }
+      if (r.ok) {
+        // 记账（§14.1 networkTimeline，at = 相对 run 起点的 ms）
+        try {
+          recorder?.addNetworkEvent?.({ at: Date.now() - (ctx.runStartMs || Date.now()), profile: params.profile });
+        } catch { /* recorder 缺失不阻断 */ }
+      }
       return { content: [{ type: 'text', text: JSON.stringify({ ...r, requested: params.profile }) }], details: { ok: r.ok, profile: params.profile } };
     },
   });
@@ -46,7 +61,18 @@ export function buildEnvTools(ctx) {
     description: '查询当前网络档位（记账 + 设备核验）。',
     parameters: Type.Object({}),
     execute: async () => {
+      // 门面未实现 netStatus（typeof 探测）：返回预期 ok:false 而非抛异常
+      if (typeof device.netStatus !== 'function') {
+        const body = { ok: false, error: '本平台不支持 net 命令（设备差异，属预期而非故障）' };
+        return { content: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+      }
       const r = await device.netStatus();
+      // web 门面守契约形状返回 {profile:'unknown'}（spec §3 降级，与 Android 无 net 脚本
+      // 设备同口径）：unknown 不是有效档位，按「不支持」回报，不伪装 ok:true。
+      if (!NET_PROFILES.includes(r.profile)) {
+        const body = { ok: false, profile: r.profile ?? null, error: '本平台不支持 net 命令（设备差异，属预期而非故障）' };
+        return { content: [{ type: 'text', text: JSON.stringify(body) }], details: body };
+      }
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...r }) }], details: { ok: true, profile: r.profile } };
     },
   });
@@ -54,7 +80,9 @@ export function buildEnvTools(ctx) {
   const waitIdle = defineTool({
     name: 'wait_idle',
     label: 'wait_idle',
-    description: '等待画面稳定：连续两次 UI 树 dump 相同即稳定（quiet=2，间隔 200ms；单次 dump 约 2.2s，故通常 4.5-5s）。点击/跳转后、断言前使用。',
+    description: isWeb
+      ? '等待画面稳定：连续两次 a11y 树 dump 相同即稳定（quiet=2，间隔 50ms；web 单次 dump ~100ms 级，通常亚秒完成）。点击/跳转后、断言前使用。'
+      : '等待画面稳定：连续两次 UI 树 dump 相同即稳定（quiet=2，间隔 200ms；单次 dump 约 2.2s，故通常 4.5-5s）。点击/跳转后、断言前使用。',
     parameters: Type.Object({
       timeoutMs: Type.Optional(Type.Number({ description: '最长等待，默认 10000' })),
       quiet: Type.Optional(Type.Number({ description: '静默次数，默认 2' })),
@@ -71,7 +99,9 @@ export function buildEnvTools(ctx) {
   const waitElement = defineTool({
     name: 'wait_element',
     label: 'wait_element',
-    description: '等待元素出现（selector 同 read：text=/text*=/resourceId=/class=#index=）。支持 selectors 数组（任一命中即返回，降低单 selector 猜错概率）。转场后**优先**用它等页面标志元素（出现即返回 2-6s）；只有无标志元素可等时才退回 wait_idle（动画期常等满超时 10-20s）。',
+    description: isWeb
+      ? '等待元素出现（selector 同 read：text=/text*=/resourceId=/class=#index=）。支持 selectors 数组（任一命中即返回）。转场后**优先**用它等页面标志元素（web a11y 轮询 ~50ms 间隔，出现即返回，通常亚秒级）；只有无标志元素可等时才退回 wait_idle。'
+      : '等待元素出现（selector 同 read：text=/text*=/resourceId=/class=#index=）。支持 selectors 数组（任一命中即返回，降低单 selector 猜错概率）。转场后**优先**用它等页面标志元素（出现即返回 2-6s）；只有无标志元素可等时才退回 wait_idle（动画期常等满超时 10-20s）。',
     parameters: Type.Object({
       selector: Type.Optional(Type.String({ description: '单个元素 selector' })),
       selectors: Type.Optional(Type.Array(Type.String(), { description: '多个候选 selector，任一出现即返回' })),
@@ -97,9 +127,11 @@ export function buildEnvTools(ctx) {
   const assertNoCrash = defineTool({
     name: 'assert_no_crash',
     label: 'assert_no_crash',
-    description: '断言目标应用未崩溃：前台包 + 进程存活。弱网/异常场景后必调。',
+    description: isWeb
+      ? '断言页面未崩溃：浏览器存活 + 当前站点匹配。异常场景后必调。'
+      : '断言目标应用未崩溃：前台包 + 进程存活。弱网/异常场景后必调。',
     parameters: Type.Object({
-      expectedPackage: Type.Optional(Type.String({ description: '期望的前台包名，缺省则只查当前前台进程存活' })),
+      expectedPackage: Type.Optional(Type.String({ description: isWeb ? '期望的站点 origin（如 https://juejin.cn），缺省则只查页面存活' : '期望的前台包名，缺省则只查当前前台进程存活' })),
     }),
     execute: async (_id, params) => {
       // 只认工具参数：opts.expectedPackage 从未被任何地方写入（全仓库零写入点），
@@ -116,7 +148,7 @@ export function buildEnvTools(ctx) {
   const uiDump = defineTool({
     name: 'ui_dump',
     label: 'ui_dump',
-    description: '把当前 UI 树落盘取证（XML），返回文件路径。',
+    description: isWeb ? '把当前 a11y 树落盘取证（JSON），返回文件路径。' : '把当前 UI 树落盘取证（XML），返回文件路径。',
     parameters: Type.Object({
       path: Type.Optional(Type.String({ description: '落盘路径，缺省写到 run 目录' })),
     }),

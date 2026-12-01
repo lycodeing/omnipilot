@@ -4,6 +4,21 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## 未发布
+
+### 新功能
+
+- **Web 平台**（Chromium 先行）：Playwright 浏览器门面 + a11y 树映射（`src/device/web/`），
+  `--platform web` 全链路（run/do/ask、lint、doctor、HTML 报告）；公开示例用例 ×3
+  （HN 榜单/掘金导航/掘金搜索）；web 豁免 adb 设备清单；设计见
+  `docs/superpowers/specs/2026-11-30-web-platform-design.md`
+- selector DSL 共享层统一认 `resourceId=` 驼峰（与 `id=`/`resource-id=` 同义，跨端一致）
+
+### 已知限制（Web）
+
+- tapEachRow Web 版、弱网档位、Firefox/WebKit、connectOverCDP 实现（接口已留缝）、
+  `--parallel` 多 context 并发：首期不做，响亮报错或预期降级
+
 ## v0.1.0 — 2026-11-30
 
 首个标记版本：自然语言驱动的跨端 UI 测试 agent 完整落地（Android）。
@@ -47,6 +62,6 @@
 
 ### 已知限制
 
-- Web / iOS / 桌面平台：架构缝已就绪（createDevice 工厂），实现未落地
+- iOS / 桌面平台：架构缝已就绪（createDevice 工厂），实现未落地（Web 已落地，见「未发布」）
 - 多机并发已实现但未在真实多机环境实测
 - 弱网档位依赖设备侧 `/system/bin/net` 脚本（redroid 自带）；uia2 快通道依赖预装 server APK

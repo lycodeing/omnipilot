@@ -22,9 +22,14 @@ export function parseRequestedPermissions(dumpsysText) {
 export const GRANTABLE = new Set(resolvePlatform('android').grantablePermissions);
 
 // 对目标包预授权；返回 { granted: string[], failed: [{perm, error}] }
-export async function pregrantPackage(device, pkg) {
+// platform 可传平台名或平台包对象（缺省 android，向后兼容）：grantablePermissions 为空的
+// 平台（如 web，浏览器无 pm grant 概念）整体跳过，不触碰设备（spec §5.2）。
+export async function pregrantPackage(device, pkg, platform = 'android') {
+  const p = typeof platform === 'object' && platform !== null ? platform : resolvePlatform(platform);
+  if (!p.grantablePermissions?.length) return { granted: [], failed: [] };
+  const grantable = new Set(p.grantablePermissions);
   const text = await device.dumpsysPackage(pkg).catch(() => '');
-  const wanted = parseRequestedPermissions(text).filter((p) => GRANTABLE.has(p));
+  const wanted = parseRequestedPermissions(text).filter((perm) => grantable.has(perm));
   const granted = [];
   const failed = [];
   for (const perm of wanted) {

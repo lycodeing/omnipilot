@@ -37,12 +37,14 @@ Thumbs.db
 # 本地环境变量（含密钥，不提交）
 .env
 
-# cases/ 只保留掘金公开示例；其它 App 的业务用例一律不入库（本地放工作区或备份目录）
+# cases/ 只保留公开示例（掘金 Android + HN/掘金 Web）；其它 App 的业务用例一律不入库（本地放工作区或备份目录）
 cases/*
 !cases/README.md
 !cases/c[0-9]-*.yaml
 !cases/m[0-9]-*.yaml
 !cases/s[0-9]-*.yaml
+!cases/web-s[0-9]-*.yaml
+!cases/web-m[0-9]-*.yaml
 !cases/nl-cases.md
 !cases/nl-p-cases.md
 

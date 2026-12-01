@@ -183,7 +183,7 @@ function fail(message, exitCode = EXIT_ENV_ERROR) {
 }
 
 // buildVlmLocate 已迁移至 src/vlm/locate-factory.js（顶部 import），三个调用点直接复用。
-const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android）
+const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android、Web）
 
 用法: omnipilot <command> [args] [flags]（短别名: op；子命令 ask 与命令名同名时以子命令优先）
 
@@ -198,7 +198,10 @@ const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android�
 
 全局参数:
   --device <serial>    adb 设备序列号（默认首个在线设备）
-  --platform <name>    目标平台（当前支持: android；覆盖 YAML 顶层 platform: 键）
+  --platform <name>    目标平台（已注册: android, web；web 用本机 Chrome/chromium，无需 adb 设备；
+                      doctor --device --platform web 可自检浏览器环境；覆盖 YAML 顶层 platform: 键）
+  --headed             web 平台有头浏览器（调试用；缺省 headless）
+  --cdp <url>          web 平台接管既有 Chrome 的 CDP 地址（二期实现，当前响亮报错）
   --model-url/--model-key/--model-name/--model-family   覆盖 ASK_MODEL_* 环境变量
   --prompt <t> --prompt-file <f> --prompt-mode append|replace|none
   --vlm-locate         视觉定位兜底（run 默认启用；ask 需显式开启）
@@ -243,6 +246,9 @@ async function firstOnlineSerial() {
 
 /**
  * 解析目标设备清单，优先级：--devices > --device > ASK_DEVICE 环境变量 > 首个在线设备。
+ * web 平台豁免 adb（spec §3.1）：浏览器由适配器自起，无 serial 概念——
+ * 未显式指定设备时给虚拟 serial 'web'（锁/分组/recorder 记账复用既有链路），
+ * 不查 adb devices（本机无安卓设备不得阻断 --platform web）。
  * @param {object} flags CLI flags
  * @returns {Promise<string[]>} 设备序列号数组（可能为空）
  */
@@ -250,6 +256,7 @@ async function resolveSerials(flags) {
   if (flags.devices) return String(flags.devices).split(',').map((serial) => serial.trim()).filter(Boolean);
   if (flags.device) return [flags.device];
   if (process.env.ASK_DEVICE) return [process.env.ASK_DEVICE];
+  if (String(flags.platform || '').toLowerCase() === 'web') return ['web'];
   const onlineSerial = await firstOnlineSerial();
   return onlineSerial ? [onlineSerial] : [];
 }
@@ -404,6 +411,11 @@ async function cmdRun({ positional, flags }) {
   if (!targets.length) fail('run 需要至少一个用例文件或任务文本');
   const parallelCount = Number(flags.parallel || 1);
 
+  // web 平台首期单实例（设计 §3.1/§7）：多 context 并发未实现，响亮报错不静默起多浏览器。
+  if (String(flags.platform || '').toLowerCase() === 'web' && parallelCount > 1) {
+    fail(`web 平台暂不支持 --parallel ${parallelCount}（首期单浏览器实例；多 context 并发二期交付）`);
+  }
+
   // 设备清单与 --parallel 校验（§13.2.1）
   const serials = await resolveSerials(flags);
   if (!serials.length) fail('未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定');
@@ -470,8 +482,13 @@ function buildRunOptions(flags, caseObj = null) {
 async function assembleDevice(caseObj, serial, flags = {}) {
   const { createDevice } = await import('../src/device/index.js');
   const caseSlug = String(caseObj.name ?? 'unknown').replace(/[^a-zA-Z0-9一-鿿_-]/g, '_').slice(0, CASE_SLUG_MAX_LENGTH);
+  const platform = flags.platform || caseObj.platform || 'android';
+  // web 浏览器选项透传（设计 §4.4 cdp 留缝需要 CLI 入口）：--headed 调试、--cdp <url> 二期接管。
+  const webOpts = String(platform).toLowerCase() === 'web'
+    ? { headless: flags.headed !== true, ...(flags.cdp ? { mode: 'cdp', cdpUrl: String(flags.cdp) } : {}) }
+    : {};
   try {
-    return await createDevice({ platform: flags.platform || caseObj.platform || 'android', serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug) });
+    return await createDevice({ platform, serial, probeFile: WORKSPACE.probeFile, missDumpDir: path.join(WORKSPACE.runDir, 'locate-miss', caseSlug), ...webOpts });
   } catch (error) {
     console.error(`设备连接失败（${serial}）：${error.message}`);
     return null;
@@ -544,8 +561,10 @@ function resolveTargetPackage(caseObj) {
  * @param {object} caseObj 用例对象
  * @param {object} device 已连接的设备
  * @param {object} flags CLI flags（读 pregrant）
+ * @param {object|string|null} [platform] 平台包或平台名（runOne 传 ctx.platform；缺省 android）。
+ *   注意：本函数作用域内没有 ctx（ctx 是 runOne 局部变量），平台必须由调用点显式传入。
  */
-async function applyPregrant(caseObj, device, flags) {
+async function applyPregrant(caseObj, device, flags, platform = null) {
   if (flags.pregrant !== true) return;
   try {
     const packageName = resolveTargetPackage(caseObj);
@@ -557,7 +576,7 @@ async function applyPregrant(caseObj, device, flags) {
       try { await device.terminate(packageName); }
       catch (error) { console.warn(`[pregrant] 终止 ${packageName} 失败（${error.message}），跳过预授权`); terminated = false; }
       if (terminated) {
-        const pregrantResult = await pregrantPackage(device, packageName);
+        const pregrantResult = await pregrantPackage(device, packageName, platform ?? 'android');
         if (pregrantResult.granted.length) console.warn(`[preflight] 预授权 ${pregrantResult.granted.length} 项（已先停止 App）：${pregrantResult.granted.join(', ')}`);
         else if (pregrantResult.failed.length) console.warn(`[preflight] 预授权 ${pregrantResult.failed.length} 项失败（不阻断）`);
       }
@@ -571,9 +590,13 @@ async function applyPregrant(caseObj, device, flags) {
  * 不查设备、appVersion=null（planKey 缺省 'unknown'）。采集失败一律降级为 null。
  * @param {object} caseObj 用例对象
  * @param {object} device 已连接的设备
+ * @param {object|string|null} [platform] 平台包或平台名（缺省 android）：非 android 平台无
+ *   packageVersion/dumpsys 语义（web 目标是 URL），直接返回 null 不触碰设备。
  * @returns {Promise<string|null>} 目标 App 版本号
  */
-async function collectAppVersion(caseObj, device) {
+async function collectAppVersion(caseObj, device, platform = null) {
+  const platformName = typeof platform === 'object' && platform !== null ? platform.name : (platform ?? 'android');
+  if (platformName !== 'android') return null;
   const targetPackage = resolveTargetPackage(caseObj);
   return targetPackage
     ? await device.packageVersion(targetPackage).catch(() => null)
@@ -808,10 +831,11 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
     if (bridge) ctx.mcp = bridge;
     runHandle.bridge = ownedBridge; // 共享桥时为 null：由 cmdRun 收尾关闭，runOne 不得关
 
-    await applyPregrant(caseObj, device, flags);
+    await applyPregrant(caseObj, device, flags, ctx.platform);
 
     // APP 初始化：确保目标应用在首页干净状态（force-stop → 可选 pm clear → launch → 等待 → 清弹窗）
-    const initPackageName = resolveTargetPackage(caseObj);
+    // 仅 android：web 目标是 URL，无 force-stop/pm clear 语义（spec §3 terminate=导空白页）。
+    const initPackageName = ctx.platform?.name === 'android' ? resolveTargetPackage(caseObj) : null;
     if (initPackageName) {
       const { initializeApp } = await import('../src/device/android/app-init.js');
       const appInitConfig = caseObj.appInit || {};
@@ -833,7 +857,7 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
       }
     }
 
-    ctx.appVersion = await collectAppVersion(caseObj, device);
+    ctx.appVersion = await collectAppVersion(caseObj, device, ctx.platform);
 
     const { persist, sessionManager } = await assembleSessionPersistence(caseObj, flags);
     const { model, modelRuntime } = await assembleModelClient(ctx, modelConfig);
@@ -886,7 +910,7 @@ async function assembleAskModel(ctx, flags) {
 }
 
 /**
- * 装配 ask 的只读会话：replace 模式提示词（跳过 L1 引擎层、保留 L2 安卓层，并把只读约束
+ * 装配 ask 的只读会话：replace 模式提示词（跳过 L1 引擎层、保留 L2 平台层（按 ctx.platform 选 android/web），并把只读约束
  * 作为 L3 用户层注入；之前用 none 会把这段约束整个丢掉——评审发现 L3 在 none 模式下被跳过）
  * + 白名单过滤后的工具 + fresh 会话管理器 + 治理执行后端（评审 C-A1，与 runOne 同款）。
  * @param {object} params 装配所需上下文（ctx/device/serial/model/modelRuntime）
@@ -1127,6 +1151,16 @@ async function findKnownBackBounds(device) {
 }
 
 /**
+ * web 平台已知锚点（doctor --probe-family 用）：HN 顶栏「Hacker News」链接恒在且位置稳定。
+ * @param {object} device 已连接的 web 设备
+ * @returns {Promise<object|null>} 元素 bounds
+ */
+async function findKnownWebAnchorBounds(device) {
+  const hit = await device.locate('Hacker News', { vlm: null }).catch(() => null);
+  return hit?.ok ? hit.bounds : null;
+}
+
+/**
  * doctor --probe-family：用一次 VLM 调用探测模型坐标 family，结果落 probe 缓存供坐标策略复用。
  * 需要屏幕上有"返回箭头"类已知位置元素，且已配置 ASK_MODEL_*。
  * @param {object} flags CLI flags
@@ -1146,13 +1180,20 @@ async function checkProbeFamily(flags) {
     const serials = await resolveSerials(flags);
     const serial = serials[0];
     device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}), probeFile: WORKSPACE.probeFile });
+    const isWeb = String(flags.platform || '').toLowerCase() === 'web';
+    if (isWeb) {
+      // web 无 Android 导航栏「返回」箭头：先导航到稳定公开页，用页面恒在元素做已知锚点。
+      await device.launch('https://news.ycombinator.com/').catch(() => null);
+    }
     const screenSize = await device.screenSize();
     const screenshot = await device.screencap();
-    const bounds = await findKnownBackBounds(device);
+    const bounds = isWeb ? await findKnownWebAnchorBounds(device) : await findKnownBackBounds(device);
     if (!bounds) {
-      return { item: 'probe-family', ok: false, error: '未找到已知位置元素（返回箭头），请把屏幕停在含"返回"按钮的页面后重试' };
+      return { item: 'probe-family', ok: false, error: isWeb
+        ? '未找到已知位置元素（Hacker News 顶栏链接），请确认网络可达后重试；或设置 ASK_MODEL_FAMILY 跳过探测'
+        : '未找到已知位置元素（返回箭头），请把屏幕停在含"返回"按钮的页面后重试' };
     }
-    const knownElement = { target: '返回箭头', bounds };
+    const knownElement = { target: isWeb ? 'Hacker News 顶栏首链接' : '返回箭头', bounds };
     // 复用 runOne/cmdAsk 的视觉定位工厂：chat 客户端 + 截图压缩 + 策略提示词
     // transcript 落工作区 run/doctor-probe-<时间戳>/，探测请求响应留档供排查
     let probeTranscriptWriter = null;
@@ -1194,11 +1235,39 @@ function reportCacheStats(flags) {
 }
 
 /**
+ * doctor 设备检查项（web）：浏览器可启动 + 空白页截图成功（spec §5.2）。
+ * 缺 playwright 依赖或 Chromium 二进制时给出安装命令提示，不静默。
+ * @returns {Promise<object>} 检查结果条目 { item: 'device', ok, platform: 'web', size?, error? }
+ */
+async function checkWebDevice() {
+  try {
+    const { launchWebBrowser, WEB_VIEWPORT } = await import('../src/device/web/browser-facts.js');
+    const { decodePng } = await import('../src/device/png.js');
+    const { browser, page } = await launchWebBrowser();
+    try {
+      await page.goto('about:blank');
+      const shot = await page.screenshot({ type: 'png' });
+      const png = decodePng(shot); // 解码校验：确认产物是合法 PNG 而非空缓冲
+      return { item: 'device', ok: true, platform: 'web', size: { w: png.width, h: png.height }, viewport: WEB_VIEWPORT };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  } catch (error) {
+    const hint = /Cannot find package|ERR_MODULE_NOT_FOUND/.test(String(error?.message))
+      ? '（缺依赖：先 npm i playwright）'
+      : '（缺浏览器二进制：npx playwright install chromium，或安装本机 Chrome 走 channel 免下载）';
+    return { item: 'device', ok: false, platform: 'web', error: `${error.message}${hint}` };
+  }
+}
+
+/**
  * doctor 设备检查项：连接设备并读屏幕尺寸；--device 为布尔（未给值）时自动选设备。
- * @param {object} flags CLI flags（读 device）
+ * --platform web 走浏览器自检分支（checkWebDevice）。
+ * @param {object} flags CLI flags（读 device/platform）
  * @returns {Promise<object>} 检查结果条目 { item: 'device', ok, serial?, size?, error? }
  */
 async function checkDevice(flags) {
+  if (String(flags.platform || 'android').toLowerCase() === 'web') return checkWebDevice();
   const { createDevice } = await import('../src/device/index.js');
   try {
     const serial = flags.device === true ? undefined : flags.device;
