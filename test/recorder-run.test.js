@@ -16,6 +16,17 @@ function tmpRuns(t) {
   return dir;
 }
 
+// 确定性等待增量快照落盘：去抖 timer 500ms + _buildDoc/写盘耗时在全量并发负载下
+// 可远超 700ms 盲等（回归门实跑 ENOENT 复现）。轮询文件出现代替盲等，上限 5s。
+async function waitForPartialSnapshot(rec, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(rec.jsonPath)) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`增量快照 ${timeoutMs}ms 内未落盘: ${rec.jsonPath}`);
+}
+
 function fakeDevice() {
   return {
     serial: '172.16.198.174:5555',
@@ -67,7 +78,7 @@ test('finish 产出 §14.1 完整形状，逐字段断言', async (t) => {
   assert.match(doc.startedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
   assert.equal(typeof doc.durationMs, 'number');
   assert.ok(doc.durationMs >= 30);
-  assert.deepEqual(doc.device, { serial: '172.16.198.174:5555', model: 'redroid', size: '720x1280' });
+  assert.deepEqual(doc.device, { serial: '172.16.198.174:5555', model: 'redroid', size: '720x1280', platform: 'android' });
   assert.deepEqual(doc.model, { family: 'glm', name: 'glm-4.6v', baseUrlHash: 'a1b2c3d4' });
   assert.deepEqual(doc.contextLayers, [{ name: 'KIT', chars: 1204 }, { name: 'USER', chars: 388 }]);
 
@@ -205,7 +216,7 @@ test('崩溃安全：未 finish 时增量快照仍留下可解析的 run.json（
   rec.startStep('tap', 'x').end();
   rec.startStep('tap', 'y').end();
   rec.addAssertion({ text: '断言A', passed: true });
-  await new Promise((r) => setTimeout(r, 700)); // 等去抖落盘
+  await waitForPartialSnapshot(rec); // 确定性等落盘（负载下盲等 700ms 不够，回归门实跑复现）
   assert.equal(fs.existsSync(rec.jsonPath), true, '崩溃前应已落增量快照');
   const doc = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
   assert.equal(doc._partial, true, '增量快照带 _partial 标记');
@@ -218,7 +229,7 @@ test('崩溃安全：finish 覆写增量快照，去掉 _partial 标记', async 
   const runsDir = tmpRuns(t);
   const rec = new RunRecorder({ runsDir, caseName: 'c.yaml' });
   rec.startStep('tap', 'x').end();
-  await new Promise((r) => setTimeout(r, 700));
+  await waitForPartialSnapshot(rec); // 确定性等落盘（同上）
   assert.equal(JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'))._partial, true);
   await rec.finish('pass', { exitCode: 0 });
   const final = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
@@ -246,7 +257,7 @@ test('无 device/model 时字段为 null，size 支持描述对象形态', async
   const rec = new RunRecorder({ runsDir, caseName: null, device: { serial: 'emulator-5554', size: '720x1280' } });
   const doc = await rec.finish('pass');
   assert.equal(doc.model, null);
-  assert.deepEqual(doc.device, { serial: 'emulator-5554', model: null, size: '720x1280' });
+  assert.deepEqual(doc.device, { serial: 'emulator-5554', model: null, size: '720x1280', platform: 'android' });
   const rec2 = new RunRecorder({ runsDir });
   assert.equal((await rec2.finish('pass')).device, null);
 });

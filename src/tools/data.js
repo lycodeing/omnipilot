@@ -446,6 +446,16 @@ export function buildDataTools(ctx) {
         return textResult({ ok: false, error: `未知模式 ${params.mode}` });
       }
 
+      // null 脏行守卫（Web-S2 验收实锤：container 选错层级时 ui 模式整页当一行，
+      // 字段 selector 全 miss 产 {title:null} 落库，污染后续 aiAssert 判定）。
+      // 全字段皆 null/undefined 的行是提取失败不是数据——剔除并回报，让模型换
+      // selector 重提；部分字段有值的行保留（可能是合法的可选字段缺失）。
+      const droppedNullRows = rows.filter((r) => r && typeof r === 'object'
+        && Object.entries(r).filter(([k]) => !k.startsWith('_')).every(([, v]) => v == null));
+      if (droppedNullRows.length) {
+        rows = rows.filter((r) => !droppedNullRows.includes(r));
+      }
+
       let written = null;
       if (params.name && store) {
         written = await store.append(params.name, rows, { run: recorder?.runId ?? null, step: ctx.currentStepIndex ?? null });
@@ -463,6 +473,8 @@ export function buildDataTools(ctx) {
         dataset: params.name || null,
         written: written ? written.written : null,
         sample: rows.slice(0, CONTEXT_SAMPLE_ROWS),
+        // 全 null 行被剔除时显式回报：模型据此换 selector/容器重提，不误信提取成功
+        ...(droppedNullRows.length ? { droppedNullRows: droppedNullRows.length, warning: `${droppedNullRows.length} 行全字段为空（selector 未命中），已剔除不落库；请检查 container/fields selector 后重提` } : {}),
         lastRowVars: lastRow
           ? Object.fromEntries(Object.entries(lastRow).map(([fieldName, fieldValue]) => [`${params.name}.${fieldName}`, fieldValue]))
           : {},
@@ -502,10 +514,10 @@ export function buildDataTools(ctx) {
   const dataStore = defineTool({
     name: 'data_store',
     label: 'data_store',
-    description: '把行数据写入数据集（append 追加 / clear 清空 / upsert 按主键去重）。',
+    description: '把行数据写入数据集（append 追加 / clear 清空 / upsert 按主键去重）。clear 携带 rows 时＝替换语义：先清空再写入这些行。',
     parameters: Type.Object({
       name: Type.String(),
-      action: Type.Optional(Type.String({ description: 'append（默认）| upsert | clear' })),
+      action: Type.Optional(Type.String({ description: 'append（默认）| upsert | clear（携 rows 时先清后写＝替换）' })),
       rows: Type.Optional(Type.Array(Type.Object({}, { additionalProperties: true }), { description: '要写入的行' })),
       key: Type.Optional(Type.String({ description: 'upsert 主键字段' })),
     }),
@@ -519,6 +531,15 @@ export function buildDataTools(ctx) {
       try {
         if (action === 'clear') {
           await store.clear(params.name);
+          const replacementRows = params.rows || [];
+          // clear+rows＝替换语义（M1 验收实锤：模型用 clear 携 rows 想替换数据集，
+          // 旧实现只清不写还回 ok:true，数据集被删空、模型误信已落库 → aiAssert 判 0 条）。
+          // 携 rows 时清后必须写入；纯 clear（无 rows）保持原语义。
+          if (replacementRows.length) {
+            const writeResult = await store.append(params.name, replacementRows, { run: recorder?.runId ?? null, step: ctx.currentStepIndex ?? null });
+            await recordDatasetWriteCount(ctx, params.name, replacementRows.length);
+            return textResult({ ok: true, action, name: params.name, ...sampleForContext(replacementRows, writeResult.written) });
+          }
           // clear 也要更新留痕：否则整体描述继续宣称旧计数（"以此为准"口径下的陈旧权威证据）
           ctx.datasetWrites = ctx.datasetWrites ?? new Map();
           ctx.datasetWrites.set(params.name, 0);

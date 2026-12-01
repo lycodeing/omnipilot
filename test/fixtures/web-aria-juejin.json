@@ -1,0 +1,2044 @@
+[
+  {
+    "role": "banner",
+    "children": [
+      {
+        "role": "img",
+        "name": "稀土掘金"
+      },
+      {
+        "role": "navigation",
+        "children": [
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "list",
+                    "children": [
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "首页",
+                            "url": "/"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "沸点",
+                            "url": "/pins"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "课程",
+                            "url": "/course"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "APP",
+                            "url": "/download"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "AI用量",
+                            "url": "/aiusage/dashboard"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "作品广场",
+                            "url": "/vibe-work"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "专家标注",
+                            "url": "https://corexpert.juejin.cn/"
+                          }
+                        ]
+                      },
+                      {
+                        "role": "listitem",
+                        "children": [
+                          {
+                            "role": "link",
+                            "name": "X-Lab 年度大会",
+                            "url": "/activity/xlab2026?utm_source=nav",
+                            "children": [
+                              {
+                                "role": "img",
+                                "name": "X-Lab 年度大会"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "role": "list",
+                "children": [
+                  {
+                    "role": "listitem",
+                    "children": [
+                      {
+                        "role": "list",
+                        "children": [
+                          {
+                            "role": "listitem",
+                            "children": [
+                              {
+                                "role": "search",
+                                "children": [
+                                  {
+                                    "role": "searchbox",
+                                    "name": "探索稀土掘金"
+                                  },
+                                  {
+                                    "role": "img"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "role": "listitem",
+                            "children": [
+                              {
+                                "role": "button",
+                                "name": "创作者中心"
+                              },
+                              {
+                                "role": "img"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "role": "listitem",
+                    "children": [
+                      {
+                        "role": "button",
+                        "name": "登录 注册"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "role": "main",
+    "children": [
+      {
+        "role": "navigation",
+        "children": [
+          {
+            "role": "img"
+          },
+          "排行榜",
+          {
+            "role": "link",
+            "name": "综合",
+            "url": "/recommended",
+            "children": [
+              {
+                "role": "img"
+              },
+              "综合"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/backend",
+            "children": [
+              {
+                "role": "img"
+              },
+              "后端"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/frontend",
+            "children": [
+              {
+                "role": "img"
+              },
+              "前端"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "Android",
+            "url": "/android",
+            "children": [
+              {
+                "role": "img"
+              },
+              "Android"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "iOS",
+            "url": "/ios",
+            "children": [
+              {
+                "role": "img"
+              },
+              "iOS"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/ai",
+            "children": [
+              {
+                "role": "img"
+              },
+              "人工智能"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "开发工具",
+            "url": "/freebie",
+            "children": [
+              {
+                "role": "img"
+              },
+              "开发工具"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "代码人生",
+            "url": "/career",
+            "children": [
+              {
+                "role": "img"
+              },
+              "代码人生"
+            ]
+          },
+          {
+            "role": "link",
+            "name": "阅读",
+            "url": "/article",
+            "children": [
+              {
+                "role": "img"
+              },
+              "阅读"
+            ]
+          }
+        ]
+      },
+      {
+        "role": "navigation",
+        "children": [
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "推荐",
+                    "url": "/"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "最新",
+                    "url": "/?sort=newest"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "关注",
+                    "url": "/following"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "你们公司有 35 岁以上的前端吗？",
+            "url": "/post/7706534471420461098"
+          },
+          {
+            "role": "link",
+            "name": "上周五团建，部门聚餐的时候聊到年龄，我突然来了兴致，打开飞书的组织架构，把我们整个前端部门的人头捋了一遍。我们部门加上我一共 38 个人。我一个一个数，35 岁以上的，包括我自己，只有 2 个。",
+            "url": "/post/7706534471420461098"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "ErpanOmer",
+                    "url": "/user/3878732754331096"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "20k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "103"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "JavaScript",
+            "url": "/tag/JavaScript"
+          },
+          {
+            "role": "link",
+            "name": "程序员",
+            "url": "/tag/%E7%A8%8B%E5%BA%8F%E5%91%98"
+          },
+          {
+            "role": "img",
+            "name": "你们公司有 35 岁以上的前端吗？"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "华为园区，为啥碰到的高颜值妹子总是外包牌，华为工牌的基本都是资深大姐...",
+            "url": "/post/7712008429045317666"
+          },
+          {
+            "role": "link",
+            "name": "前几天在技术社区闲逛，刷到一条帖子，挺有意思，帖主说自己发现了一个现象： 我看底下跟了不少回复，评论区的讨论也异常的热闹，有人附和确实，有人补充“我们厂也是”，还有人甚至开始讨论哪个颜色的工牌各自代表",
+            "url": "/post/7712008429045317666"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "CodeSheep",
+                    "url": "/user/4371313961738616"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "9.8k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "22"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "程序员",
+            "url": "/tag/%E7%A8%8B%E5%BA%8F%E5%91%98"
+          },
+          {
+            "role": "img",
+            "name": "华为园区，为啥碰到的高颜值妹子总是外包牌，华为工牌的基本都是资深大姐..."
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "Three.js 医院三维大屏实战：Codex + Blender MCP + React 从建模到交互全流程",
+            "url": "/post/7700887980140429322"
+          },
+          {
+            "role": "link",
+            "name": "800 行代码、18 万面模型，我用 Codex 做完一个能进楼层的医院三维大屏。聊聊 AI 写前端的边界：哪些活全交出去，哪些一条都不能交。",
+            "url": "/post/7700887980140429322"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "夏天要喝冰可乐",
+                    "url": "/user/4265760845468296"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "14k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "50"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "AIGC",
+            "url": "/tag/AIGC"
+          },
+          {
+            "role": "img",
+            "name": "Three.js 医院三维大屏实战：Codex + Blender MCP + React 从建模到交互全流程"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "为什么越来越多人放弃 Claude Code 转而用 Pi？",
+            "url": "/post/7687499915136942134"
+          },
+          {
+            "role": "link",
+            "name": "之前写过两篇关于 OMP的文章，一篇聊使用，一篇聊接 DeepSeek。OMP 其实是 Pi 的一个 fork，在使用 OMP 的时候，我也一直在用 Pi。 Pi 的 harness 相比于 Clau",
+            "url": "/post/7687499915136942134"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "JavaGuide",
+                    "url": "/user/166781497383294"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "11k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "89"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "img",
+            "name": "为什么越来越多人放弃 Claude Code 转而用 Pi？"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "WorkBuddy 最值得落地的 10 个技能，效率直接翻倍",
+            "url": "/post/7686407614478893108"
+          },
+          {
+            "role": "link",
+            "name": "这是一份面向Java后端开发者的高效技能清单，涵盖项目初始化（springboot-scaffold）、代码评审（code-review）、AI工具集成（mcp-builder）、测试驱动开发。",
+            "url": "/post/7686407614478893108"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "殷紫川",
+                    "url": "/user/3175846329988397"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "12k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "66"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "Agent",
+            "url": "/tag/Agent"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "img",
+            "name": "WorkBuddy 最值得落地的 10 个技能，效率直接翻倍"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "AI会让程序员失业吗？200年前的手工织工已经给出了答案",
+            "url": "/post/7685276242113019938"
+          },
+          {
+            "role": "link",
+            "name": "1800年前后，一个英国手工织工坐在家里。 他的脚踩着织机，手一下一下推动梭子。 这台机器不漂亮，也不先进。 但它是他的饭碗。 他的价值，就藏在这双手里。 然而，有一天，工厂里出现了一种织布机器，它不",
+            "url": "/post/7685276242113019938"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "shengjk1",
+                    "url": "/user/2647279732524957"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "17k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "263"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "2026年AI编程工具大全，33个主流工具一次看懂",
+            "url": "/post/7683784267847794715"
+          },
+          {
+            "role": "link",
+            "name": "事情是这样的，前两天看到一张图，是某个社区官网的「支持的工具」清单，我数了数，整整31个AI编程工具。 两年前这份清单撑死5个，现在直接31个，而且我居然每一个都认识。。。",
+            "url": "/post/7683784267847794715"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "狂师",
+                    "url": "/user/3368559359298984"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "3.9k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "43"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/tag/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "link",
+            "name": "全栈",
+            "url": "/tag/%E5%85%A8%E6%A0%88"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "AI全栈开发最佳实践💐",
+            "url": "/post/7680741276414296104"
+          },
+          {
+            "role": "link",
+            "name": "大家好，我是前端小张同学，今天给大家分享一下写AI代码的思路，最近也是天天在用AI写代码，感觉自己手写代码的能力已经下降了很多，不过按照这个节奏AI写代码必定替代人工在各种场景下，话不多说，以我这个最",
+            "url": "/post/7680741276414296104"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "前端小张同学",
+                    "url": "/user/1922381414934589"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "9.6k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "131"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "架构",
+            "url": "/tag/%E6%9E%B6%E6%9E%84"
+          },
+          {
+            "role": "img",
+            "name": "AI全栈开发最佳实践💐"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "2026 年值得关注的 8 款 AI 智能体工具",
+            "url": "/post/7677418026090233882"
+          },
+          {
+            "role": "link",
+            "name": "程序员们都知道，软件开发不只是写代码，还需要理解需求、搭建环境、调试问题、管理多个服务之间的依赖关系，这些环节所耗费的时间有时甚至超过编码本身。",
+            "url": "/post/7677418026090233882"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "ServBay",
+                    "url": "/user/3828929445244761"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "2.5k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "20"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "link",
+            "name": "AIGC",
+            "url": "/tag/AIGC"
+          },
+          "登录 / 注册 可定制个人专属的推荐内容列表"
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "别再裸用 Claude Code 了！32 个亲测Skills + 8 个 MCP，开发效率直接拉满！",
+            "url": "/post/7620060655607857178"
+          },
+          {
+            "role": "link",
+            "name": "别再裸用 Claude Code 了！32 个亲测技能 + 8 个 MCP 服务器，开发效率直接拉满！ 先晒一下我装完的效果（见下图），所有技能均实测可用。",
+            "url": "/post/7620060655607857178"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "蝎子莱莱爱打怪",
+                    "url": "/user/1239904847403927"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "98k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "889"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "Claude",
+            "url": "/tag/Claude"
+          },
+          {
+            "role": "link",
+            "name": "Java",
+            "url": "/tag/Java"
+          },
+          {
+            "role": "img",
+            "name": "别再裸用 Claude Code 了！32 个亲测Skills + 8 个 MCP，开发效率直接拉满！"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "永别了，程序员！(转）",
+            "url": "/post/7705987138957328427"
+          },
+          {
+            "role": "link",
+            "name": "我们这一代程序员是幸福的。 1995年以来，互联网的普及迅速打破了生产、流通、消费、服务等所有环节的效率壁垒，全球有史以来最大规模的信息化转型，让每一头会写代码的“猪”都在风口里飞了起来。 2001年",
+            "url": "/post/7705987138957328427"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "XCaptain",
+                    "url": "/user/3052665287739005"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "15k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "112"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "程序员",
+            "url": "/tag/%E7%A8%8B%E5%BA%8F%E5%91%98"
+          },
+          "基于你的阅读偏好，推荐以下作者 换一换",
+          {
+            "role": "list"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "官方点名，DeepSeek Harness 的 4 个神级插件。",
+            "url": "/post/7707231949409026058"
+          },
+          {
+            "role": "link",
+            "name": "基于 DeepSeek Harness 0.2.2-rc.1 桌面版，完整实测官方点名的四个社区插件， 以及自研开源终端插件 paiwarp-dsh，涵盖安装步骤、真实场景用法与避坑细节。",
+            "url": "/post/7707231949409026058"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "沉默王二",
+                    "url": "/user/958429870690413"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "10k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "31"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "Agent",
+            "url": "/tag/Agent"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "link",
+            "name": "OpenAI",
+            "url": "/tag/OpenAI"
+          },
+          {
+            "role": "img",
+            "name": "官方点名，DeepSeek Harness 的 4 个神级插件。"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "手机到底有没有偷听我们？我抓包了 72 小时，抓到了真凶",
+            "url": "/post/7698382188488048649"
+          },
+          {
+            "role": "link",
+            "name": "麦克风硬件音频采集唤醒为 0 次；真正实现未卜先知的，是 公网 NAT 时空超图（ST-GNN）、现代隐私集合求交（PSI） 与 端侧微模型特征向量化（On-Device Em",
+            "url": "/post/7698382188488048649"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "第404号工位",
+                    "url": "/user/4368785560046346"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "22k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "315"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/tag/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"
+          },
+          {
+            "role": "link",
+            "name": "架构",
+            "url": "/tag/%E6%9E%B6%E6%9E%84"
+          },
+          {
+            "role": "link",
+            "name": "Linux",
+            "url": "/tag/Linux"
+          },
+          {
+            "role": "img",
+            "name": "手机到底有没有偷听我们？我抓包了 72 小时，抓到了真凶"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "Cursor 转 Codex 大半个月，聊聊我的真实感受",
+            "url": "/post/7637856870833635343"
+          },
+          {
+            "role": "link",
+            "name": "Cursor 让我第一次强烈感受到 AI 编程的震撼，Codex 则让我第一次真正感觉到，AI 不只是编程助手，而是一个真正的超级Agent，Codex 明显更接近下一阶段的形态。",
+            "url": "/post/7637856870833635343"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "深小乐",
+                    "url": "/user/1204720475313342"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "157k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "571"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/tag/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "年终总结，这可能是程序员最后一个冬天了",
+            "url": "/post/7712359514976731177"
+          },
+          {
+            "role": "link",
+            "name": "天冷了，可以穿衣服保暖。 行业寒冬来了，就真没什么办法了。 刚面试回来 在写这篇文章之前，我刚好参加完一场面试，面试官是一家企业的老板，在找产品负责人。 我和他聊了一个多小时，整个办公室就只有他一个人",
+            "url": "/post/7712359514976731177"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "小酒星小杜",
+                    "url": "/user/1512542215093479"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "4.2k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "56"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "面试",
+            "url": "/tag/%E9%9D%A2%E8%AF%95"
+          },
+          {
+            "role": "link",
+            "name": "程序员",
+            "url": "/tag/%E7%A8%8B%E5%BA%8F%E5%91%98"
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/tag/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"
+          },
+          {
+            "role": "img",
+            "name": "年终总结，这可能是程序员最后一个冬天了"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "Qwen4 被嘲笑了！国模被啥锁死了？",
+            "url": "/post/7706826190912880680"
+          },
+          {
+            "role": "link",
+            "name": "Qwen4 也是铺垫了很久，传得相当神！ 但是，拖了很久才发。发布之后，居然没免费品尝环节，这一点就输给 HY4 了！ 阿里啊阿里，你还没企鹅大气啊。 就在我犹豫要不要充值的那一刻，我就刷到了几条消息",
+            "url": "/post/7706826190912880680"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "甲维斯",
+                    "url": "/user/63109670111066"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "12k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "72"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "人工智能",
+            "url": "/tag/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "别再连线了：Coze、n8n、Dify 退潮，AI 正式终结工作流时代",
+            "url": "/post/7706394247621443599"
+          },
+          {
+            "role": "link",
+            "name": "Coze、Dify、n8n 的遇冷，标志着靠人工拖拽连线硬编码逻辑的“AI 工作流时代”正式终结。本文拆解工作流在严肃生产中的三大硬伤，",
+            "url": "/post/7706394247621443599"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "一缕82年的清风",
+                    "url": "/user/4054654616121230"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "6.4k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "40"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "Coze",
+            "url": "/tag/Coze"
+          },
+          {
+            "role": "link",
+            "name": "Claude",
+            "url": "/tag/Claude"
+          },
+          {
+            "role": "img",
+            "name": "别再连线了：Coze、n8n、Dify 退潮，AI 正式终结工作流时代"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "用了这 Skill，前端兄弟都觉得好",
+            "url": "/post/7708682938188578854"
+          },
+          {
+            "role": "link",
+            "name": "AI 写完页面，还得自己截图、对照设计稿找偏差？我把 Figma 读稿、素材下载、页面实现和截图差分串成了一套工作流。给出设计节点和验收地址，AI 就能反复对比、定位问题并修正。本文分享这套用了近半年",
+            "url": "/post/7708682938188578854"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "不一样的少年_",
+                    "url": "/user/3035079961218551"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "5.7k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "57"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "后端",
+            "url": "/tag/%E5%90%8E%E7%AB%AF"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "img",
+            "name": "用了这 Skill，前端兄弟都觉得好"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "被1.4 MB的射击游戏震撼后，我认真拆了一遍Fable的实现",
+            "url": "/post/7707205288390803466"
+          },
+          {
+            "role": "link",
+            "name": "从《几猫》追到《Saltline》，补全来源与借鉴说明，拆解18个值得学习的技术细节，再对照《雾港》0.2和1.0的实机画面与实现取舍。",
+            "url": "/post/7707205288390803466"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "浪浪山_大橙子",
+                    "url": "/user/606586149550429"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "3.8k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "38"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "three.js",
+            "url": "/tag/three.js"
+          },
+          {
+            "role": "link",
+            "name": "游戏开发",
+            "url": "/tag/%E6%B8%B8%E6%88%8F%E5%BC%80%E5%8F%91"
+          },
+          {
+            "role": "link",
+            "name": "AI编程",
+            "url": "/tag/AI%E7%BC%96%E7%A8%8B"
+          },
+          {
+            "role": "img",
+            "name": "被1.4 MB的射击游戏震撼后，我认真拆了一遍Fable的实现"
+          }
+        ]
+      },
+      {
+        "role": "listitem",
+        "children": [
+          {
+            "role": "link",
+            "name": "AI帮我生成了一个炫酷的3D大屏，上线3天就卡崩了",
+            "url": "/post/7708639137272102966"
+          },
+          {
+            "role": "link",
+            "name": "最近掘金上全是用 AI 写 3D 大屏、用 Three.js 做数字孪生园区的爽文。看着别人截出来的图，那叫一个丝滑，那叫一个科幻。 我看完热血沸腾。正好接了个内部物流仓储的数据大屏项目，我心想：现在",
+            "url": "/post/7708639137272102966"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "涛涛ing",
+                    "url": "/user/3831141854615655"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "4.0k"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "img"
+                  },
+                  "25"
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "button",
+                    "name": "点踩"
+                  }
+                ]
+              },
+              {
+                "role": "listitem"
+              }
+            ]
+          },
+          {
+            "role": "link",
+            "name": "前端",
+            "url": "/tag/%E5%89%8D%E7%AB%AF"
+          }
+        ]
+      },
+      {
+        "role": "complementary",
+        "children": [
+          {
+            "role": "region",
+            "name": "进行中的活动",
+            "children": [
+              {
+                "role": "heading",
+                "name": "进行中的活动",
+                "level": 2
+              },
+              {
+                "role": "button",
+                "name": "上一个活动",
+                "text": "‹"
+              },
+              "1 / 2",
+              {
+                "role": "button",
+                "name": "下一个活动",
+                "text": "›"
+              },
+              {
+                "role": "link",
+                "name": "主会场观众报名｜稀土掘金 X-Lab 年度大会招募开启 截止日期 2026/12/26 17:00",
+                "url": "/activity/xlab2026",
+                "children": [
+                  {
+                    "role": "strong",
+                    "text": "主会场观众报名｜稀土掘金 X-Lab 年度大会招募开启"
+                  },
+                  "截止日期 2026/12/26 17:00"
+                ]
+              }
+            ]
+          },
+          {
+            "role": "button",
+            "name": "AI Coding 让每一次编码更高效"
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "用户协议",
+                    "url": "/terms"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "营业执照",
+                    "url": "/license"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "隐私政策",
+                    "url": "/privacy"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "关于我们",
+                    "url": "/about"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "使用指南",
+                    "url": "/book/5c90640c5188252d7941f5bb"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "友情链接",
+                    "url": "/links"
+                  }
+                ]
+              },
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "更多文章",
+                    "url": "/more_posts"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  "举报邮箱：",
+                  {
+                    "role": "link",
+                    "name": "bd@xitu.io",
+                    "url": "mailto:bd@xitu.io"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  "座机电话：",
+                  {
+                    "role": "link",
+                    "name": "010-83434395",
+                    "url": "tel:010-83434395"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "京ICP备18012699号-3",
+                    "url": "https://beian.miit.gov.cn"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "京ICP证：京B2-20191272",
+                    "url": "https://lf3-static.bytednsdoc.com/obj/eden-cn/ulojuhieh7plmhfps/jujin/20240606-112720.png"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "children": [
+                  {
+                    "role": "link",
+                    "name": "police 京公网安备11010802026719号",
+                    "url": "https://www.beian.gov.cn/portal/registerSystemInfo?recordcode=11010802026719",
+                    "children": [
+                      {
+                        "role": "img",
+                        "name": "police"
+                      },
+                      "京公网安备11010802026719号"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "role": "list",
+            "children": [
+              {
+                "role": "listitem",
+                "text": "©2026 稀土掘金"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "role": "button",
+    "name": "建议反馈",
+    "children": [
+      {
+        "role": "img"
+      }
+    ]
+  },
+  {
+    "role": "button",
+    "name": "更多",
+    "children": [
+      {
+        "role": "img"
+      }
+    ]
+  }
+]

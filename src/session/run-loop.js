@@ -110,6 +110,7 @@ function makePlanKeyOf({ caseObj, device, ctx }) {
     stepText,
     serial: device.serial ?? 'unknown',
     appVersion: ctx.appVersion ?? 'unknown',
+    platform: ctx.platform?.name ?? 'android',
   });
 }
 
@@ -278,7 +279,12 @@ async function executeNetStep({ step, ctx, device, recorder }) {
     try { recorder?.addRollback?.({ stepIndex: ctx.currentStepIndex ?? null, reason: `切网记账失败：${error.message}`, recovered: false }); } catch { /* ignore */ }
   }
   const netResult = await device.netSetProfile(step.profile);
-  recorder.addNetworkEvent({ at: Date.now() - ctx.runStartMs, profile: step.profile });
+  if (!netResult.ok && ctx.stateMutations?.length) {
+    // 切换失败（含 web 恒 ok:false 预期降级）：网络状态未变，撤销记账，
+    // 避免收尾 restoreNetwork 对无档位平台报「网络还原失败」误导（与 tools/env.js 同口径）。
+    ctx.stateMutations.pop();
+  }
+  if (netResult.ok) recorder.addNetworkEvent({ at: Date.now() - ctx.runStartMs, profile: step.profile });
   handle.end({ result: netResult.ok ? 'ok' : 'failed', error: netResult.ok ? null : (netResult.error || 'net 命令失败') });
 }
 
@@ -519,7 +525,7 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
  * - 有 selector → waitForElementWithVisualConfirm（切片5s + 视觉确认）
  * - 无 selector → 先短等树稳定(3s)，再截图+VLM 轮询判定目标是否可见（替代盲等 waitIdle 90s）
  */
-async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway }) {
+async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform = null }) {
   const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
   const timeoutMs = Number(step.timeout) || DEFAULT_WAIT_TIMEOUT_MS;
   const quietLevel = step.quiet != null ? Number(step.quiet) : DEFAULT_WAIT_QUIET;
@@ -531,6 +537,14 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${confirmRounds} 轮）`);
+  } else if (platform?.name === 'web') {
+    // web 无 selector：确定性树稳定判定，不做 VLM 截图轮询（设计 §4.1——
+    // 轮询烧 token 是 Midscene 反面教材；web a11y dump ~100ms 级，树信号足够）。
+    let stable = false;
+    try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs })); } catch { /* 超时按未稳定 */ }
+    handle.end({ result: stable ? 'ok' : 'failed' });
+    attachStepShot(handle.index);
+    if (!stable && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」页面未在预算内稳定（web 树判定）`);
   } else {
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
     const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
@@ -611,14 +625,20 @@ async function buildAssertInputs({ stepText, device, ctx }) {
   }
   try {
     const foreground = await device.foreground();
-    if (foreground?.package) foregroundNote = `\n（系统事实：当前前台包名为 ${foreground.package}，Activity 为 ${foreground.activity ?? '未知'}）`;
+    if (foreground?.package) {
+      // 平台化术语：web 的 package=origin、activity=pathname（设备层语义映射），
+      // 套「包名/Activity」会误导断言模型；android 保持原口径。
+      foregroundNote = ctx.platform?.name === 'web'
+        ? `\n（系统事实：当前页面站点为 ${foreground.package}，路径为 ${foreground.activity ?? '未知'}${foreground.title ? `，标题为「${foreground.title}」` : ''}）`
+        : `\n（系统事实：当前前台包名为 ${foreground.package}，Activity 为 ${foreground.activity ?? '未知'}）`;
+    }
   } catch { /* 前台事实缺失不阻断 */ }
   let datasetFacts = null;
   let buildAssertPrompt = null;
   try {
     const assertPromptModule = await import('./assert-prompt.js');
     buildAssertPrompt = assertPromptModule.buildAssertPrompt;
-    datasetFacts = await assertPromptModule.collectDatasetFacts(stepText, ctx.datasetWrites, ctx.store);
+    datasetFacts = await assertPromptModule.collectDatasetFacts(stepText, ctx.datasetWrites, ctx.store, ctx.recorder?.runId ?? null);
   } catch { /* 事实采集失败不阻断断言（含模块加载失败，下方回退旧屏幕口径模板） */ }
   const promptText = buildAssertPrompt
     ? buildAssertPrompt({ stepText, fgNote: foregroundNote, datasetFacts })
@@ -926,7 +946,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       const stepText = interpolate(step.text, ctx.vars);
 
       if (step.type === 'aiWaitFor') {
-        await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway });
+        await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform: ctx.platform });
         continue;
       }
 

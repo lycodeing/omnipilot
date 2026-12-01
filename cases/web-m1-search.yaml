@@ -1,0 +1,47 @@
+# Web M1 中等用例：掘金搜索全流程（输入 → 回车 → 结果筛选 → 提取）
+# 页面数：首页 → 搜索结果(综合) → 文章筛选 → 滚动后（5-7 页，含兜底自愈轮）
+# 功能点：launch(URL) / aiWaitFor(文本锚点) / aiInput(class selector + value)
+#         / aiKeyboardPress(keyName: enter) / ai(兜底确认) / aiTap(类型tab)
+#         / aiScroll(distancePct) / aiQuery+name(落库) / aiAssert(数据集存在性)
+# 站点核实：curl https://juejin.cn/ 、/search?query=Rust&type=0 均 HTTP 200（2026-12-01）
+# 定位依据：首页唯一 input[type=search]（已核 HTML，无 placeholder/aria-label/id），
+#           a11y role=searchbox → cls=web.searchbox（设计文档 §3.2 cls='web.'+role），
+#           故 aiInput 用 class=web.searchbox 确定性命中（input 步骤 MISS 不走 VLM 降级，
+#           见 run-loop.js isTapFamily 判定，必须用策略链可命中的 selector）。
+#           搜索页类型 tab「综合」「文章」为 SSR a 链接（已核 HTML）。
+# 断言口径：用户可见语义 + 数据集条数，不硬编码结果标题（内容随时间变化）。
+name: Web-M1-搜索全流程与结果筛选
+platform: web
+targetPackage: https://juejin.cn/
+steps:
+  - launch: https://juejin.cn/
+  - aiWaitFor: 等「推荐」出现 15s
+
+  # —— 引擎输入：class selector 定位搜索框（type=search → role searchbox）——
+  - aiInput: class=web.searchbox
+    value: Rust
+  - aiKeyboardPress: 回车键
+    keyName: enter
+
+  # —— 兜底确认：enter 未触发搜索时 agent 自愈（仿 Android m3 写法）——
+  - ai: 只做一件事：确认搜索已触发并进入结果页。若仍停在首页或输入框为空，先补输入 Rust 再点击搜索图标触发搜索；若已在结果页就直接报告到达。不要做其他操作
+    until: text*=综合
+    maxRounds: 3
+    batch: false
+  - aiWaitFor: 等「综合」出现 15s
+
+  # —— 类型 tab 切换到文章 ——
+  - aiTap: 文章
+  - aiWaitFor: 等「文章」出现 12s
+  - sleep: 2
+
+  # —— 提取落库 ——
+  - aiQuery: 提取当前屏幕搜索结果中前3条文章的标题与作者，每条一行（格式：标题 | 作者）
+    name: web_search_rust
+
+  # —— 定量滚动观察更多结果 ——
+  - aiScroll: down
+    distancePct: 50
+
+  # —— 断言：数据集存在性 + 当前屏可见语义 ——
+  - aiAssert: 数据集 web_search_rust 中至少有1条记录且每条标题文本非空；当前屏幕能看到搜索结果条目列表
