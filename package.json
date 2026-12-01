@@ -43,6 +43,7 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.65.1",
     "typebox": "^1.4.7"
   },
   "devDependencies": {

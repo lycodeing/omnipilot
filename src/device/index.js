@@ -12,6 +12,7 @@
 
 const FACTORIES = {
   android: () => import('./android/index.js'),
+  web: () => import('./web/index.js'),
 };
 
 /**
