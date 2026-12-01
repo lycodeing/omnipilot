@@ -158,7 +158,7 @@ test('assemblePrompt：web 平台选 L2-web，facts 填充 viewport 与 net 降�
   assert.ok(r.contextLayers.some((l) => l.name === 'L2-web'), 'L2 层名为 L2-web');
   assert.ok(r.systemPrompt.includes('当前平台：Web'), 'web L2 内容在');
   assert.ok(r.systemPrompt.includes('1280×800'), 'viewport 经 SCREEN_SIZE 占位符填充');
-  assert.ok(r.systemPrompt.includes('本设备不支持 `net` 命令'), 'net 不支持降级段');
+  assert.ok(r.systemPrompt.includes('本平台不支持 `net` 命令'), 'net 不支持降级段（web 文案：平台性不支持）');
   assert.ok(r.systemPrompt.includes('https://juejin.cn'), '目标 URL 经 TARGET_PACKAGE 填充');
   assert.ok(!r.systemPrompt.includes('{{'), '占位符全部替换');
 });
@@ -376,7 +376,7 @@ test('assemblePrompt：web 完整 facts 不报安卓键缺失警告，browserVer
   assert.ok(!r.warnings.some((w) => w.includes('设备事实未采集完整')), '完整采集不得误报缺失');
   assert.ok(r.systemPrompt.includes('142.0.7444.175'), 'browserVersion 经 BROWSER_VERSION 占位符显式填充');
   assert.ok(r.systemPrompt.includes('HeadlessChrome/142.0.0.0'), 'userAgent 经 USER_AGENT 占位符显式填充');
-  assert.ok(r.systemPrompt.includes('本设备不支持 `net` 命令'), 'web netSupported=null → 不支持段（非未探测段）');
+  assert.ok(r.systemPrompt.includes('本平台不支持 `net` 命令'), 'web netSupported=null → 不支持段（非未探测段）');
   assert.ok(!r.systemPrompt.includes('先用 `net_status` 确认'), '不得指引模型调必然失败的 net_status');
 });
 
