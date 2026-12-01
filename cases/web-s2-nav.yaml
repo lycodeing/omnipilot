@@ -1,0 +1,39 @@
+# Web S2 简单用例：掘金首页导航巡检（沸点 → 课程 → 热销排序）
+# 页面数：首页 → 沸点 → 课程 → 热销排序后 → 滚动后（4-5 页）
+# 功能点：launch(URL) / aiWaitFor(文本锚点) / aiTap(顶部导航+排序tab) / sleep
+#         / aiScroll(distancePct) / aiQuery+name(落库) / aiAssert(数据集存在性)
+# 站点核实：curl https://juejin.cn/ 、/pins 、/course 均 HTTP 200（2026-12-01）
+# 定位依据：顶部「沸点」「课程」为 SSR a 链接（href=/pins、/course，已核 HTML）；
+#           课程页排序「全部」「最新」「热销」「价格」为 SSR a 链接（已核 HTML）；
+#           小册列表客户端渲染，waitFor 导航锚点后 sleep 给 JS 渲染时间。
+# 断言口径：用户可见语义 + 数据集条数，不硬编码小册标题（内容随时间变化）。
+name: Web-S2-首页导航巡检
+platform: web
+targetPackage: https://juejin.cn/
+steps:
+  - launch: https://juejin.cn/
+  - aiWaitFor: 等「推荐」出现 15s
+
+  # —— 顶部导航切到沸点（/pins 默认展示最新沸点，feed-tab 含「推荐」）——
+  - aiTap: 沸点
+  - aiWaitFor: 等「推荐」出现 12s
+  - sleep: 2
+
+  # —— 顶部导航切到课程（掘金小册页）——
+  - aiTap: 课程
+  - aiWaitFor: 等「全部」出现 12s
+  - sleep: 2
+
+  # —— 排序 tab 切换到热销 ——
+  - aiTap: 热销
+  - aiWaitFor: 等「热销」出现 12s
+  - sleep: 2
+
+  # —— 定量滚动观察更多小册 ——
+  - aiScroll: down
+    distancePct: 50
+
+  # —— 提取与断言 ——
+  - aiQuery: 提取当前屏幕小册列表中前3个小册的标题，每条一行
+    name: web_course_books
+  - aiAssert: 数据集 web_course_books 中至少有1条记录且每条标题文本非空；当前屏幕能看到小册条目列表
