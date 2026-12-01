@@ -86,11 +86,17 @@ VLM 坐标策略按模型家族适配（qwen-vl / gpt / gemini / glm / doubao / 
 | 平台 | 感知通道 | 操作通道 | 状态 |
 |---|---|---|:---:|
 | **Android** | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am`/`monkey` | ✅ |
-| **Web** | 页面截图 + DOM/a11y 树（CDP / Playwright） | `dispatchMouseEvent`、`insertText` | 🚧 |
+| **Web** | 页面截图 + a11y/DOM 树（Playwright，Chromium 先行） | `mouse.click/wheel`、`keyboard.insertText` | 🚧 |
 | **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 📋 |
 | **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 📋 |
 
-<sub>✅ 已落地（全部验证基于此） · 🚧 架构缝已就绪 · 📋 规划中</sub>
+<sub>✅ 已落地（全部验证基于此） · 🚧 进行中 · 📋 规划中</sub>
+
+> **Web 🚧 进度**：适配器 + 平台包 + `--platform web` 全链路已落地（run/do/ask、lint、doctor、报告均可用），
+> 但公开站点端到端验收未全绿（2026-12-01 实测 3 份 web 用例：1 pass / 2 fail，fail 含站点反爬网关 400、
+> 等待超时与数据集脏行断言），按设计验收标准（断言通过率 100%）暂不转 ✅。
+> 未完成项：tapEachRow Web 版、弱网档位、Firefox/WebKit、connectOverCDP 实现、`--parallel` 多 context 并发
+> （详见下方「能力前置条件」Web 段与设计文档 §7 不做清单）。
 
 可移植性由三条设计约束保证：步骤命令与 selector 语法不携带平台语义；坐标由设备层换算；
 run.json 报告形状平台无关，跨端结果可直接对比。
@@ -155,6 +161,12 @@ omnipilot run cases/s1-hotlist.yaml --yes
 - **弱网档位（net_profile）**：依赖设备侧 `/system/bin/net` 脚本（redroid 镜像自带）。普通模拟器/真机无此脚本时返回 `ok=false`（属预期），报告网络时间线为空。
 - **uia2 快通道**：依赖设备预装 Appium uiautomator2 server APK。未预装时自动降级 legacy dump 通道（慢但可用）。
 - **多机并发（--parallel）**：实现已落地但未在真实多机环境实测，设备农场接入前请先小规模验证。
+- **Web 平台（--platform web）**：
+  - **Chromium 先行**：优先本机 Chrome channel（免下载二进制），缺失时回退 Playwright chromium（需 `npx playwright install chromium`）；Firefox/WebKit 留扩展位不实现。viewport 固定 1280×800。`doctor --device --platform web` 可自检浏览器环境。
+  - **弱网降级**：`netSetProfile` 返回 `ok:false`（web 平台暂不支持弱网档位，属预期降级，与无 net 脚本的 Android 设备同口径）；`netStatus` 返回 `{profile:'unknown'}`。
+  - **tapEachRow 不支持**：逐行作答引擎依赖 Android 列表控件语义，Web 版响亮报错（不静默）。
+  - **connectOverCDP 留缝**：`mode:'cdp'` 接口已留、首期抛「暂未实现」；二期接管带 `--remote-debugging-port` 的本机 Chrome 复用登录态。
+  - **其它不做**：`--parallel` 多 context 并发（首期单浏览器实例）、deepLocate 二次定位、截图后缩放、Chrome 扩展/Bridge Server。`key` 仅支持 enter/back/tab/delete（home/recent 无浏览器对应物，返回 `ok:false` 附原因）。
 
 </details>
 
