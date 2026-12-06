@@ -1,0 +1,76 @@
+# Web S3 复杂用例：多页面问卷长链路（欢迎→知情同意→分页问卷→提交全量数据→追评→完成）
+# 页面状态：6 个（单 HTML 内 SPA 式切换），问卷分 3 页共 9 题
+# 题型覆盖：单选 radio / 多选 checkbox / 自定义下拉 listbox / 滑块+刻度 range /
+#           矩阵量表 matrix / 文本 textarea / 日期 text / 条件跳题（不满意→追问）
+# 功能点：launch / aiWaitFor / aiTap(选项/按钮/刻度/矩阵/导航) / aiInput(下拉触发后的选项/文本/日期)
+#         / aiQuery(视觉提取全量作答数据落库) / aiAssert(数据完整性+完成页)
+# 被测页：test/fixtures/web-survey.html（公开示例 fixture，入库），scripts/serve-survey.mjs 伺服。
+#   跑法：先 `node scripts/serve-survey.mjs 8791`，再 `omnipilot run cases/web-s3-survey.yaml --yes`。
+# 平台约束：web 不支持 tap_each_row；ai 长任务马拉松在长表单不主动滚动推进（实测），
+#   故走确定性逐步操作。分页切换由「下一部分/上一部分」按钮驱动，每页校验必填。
+# 定位依据：选项/按钮/刻度/矩阵单元格均为可见文本（role+aria-label）；下拉为自定义 listbox
+#   （原生 select 选项不进 a11y 树，故改 button 列表）；日期为 type=text（原生 date insertText 不生效）。
+#   结果页全量数据为 div 列表，a11y 树不暴露动态行但截图完整可见 → aiQuery 走视觉提取。
+# 断言口径：用户可见语义 + 数据集条数（≥10 项），不硬编码具体选项值。
+name: Web-S3-多页面问卷长链路与全量数据核验
+platform: web
+targetPackage: http://127.0.0.1:8791/
+steps:
+  - launch: http://127.0.0.1:8791/
+  - aiWaitFor: 等「产品体验问卷调查」出现 15s
+
+  # ===== 前段：欢迎 → 知情同意 =====
+  - aiTap: 开始填写
+  - aiWaitFor: 等「知情同意」出现 8s
+  - aiTap: 我已阅读并同意
+  - aiTap: 进入问卷
+  - aiWaitFor: 等「第一部分」出现 8s
+
+  # ===== P1 基本信息：Q1 单选 / Q2 自定义下拉 / Q3 单选 =====
+  - aiTap: 26-35岁
+  - aiTap: 使用频率下拉选择
+  - aiTap: 每周几次
+  - aiTap: 电脑
+  - aiTap: 下一部分
+  - aiWaitFor: 等「第二部分」出现 8s
+
+  # ===== P2 体验评价：Q4 多选 / Q5 单选+条件跳题 / Q6 滑块刻度 =====
+  - aiTap: 运行流畅
+  - aiTap: 隐私安全
+  # 条件跳题演示：先选「不满意」展开追问，填写后再改回「比较满意」（追问收起）
+  - aiTap: 不满意
+  - aiWaitFor: 等「请说明不满意的原因」出现 8s
+  - aiInput: 不满意原因输入框
+    value: 部分页面加载偏慢
+  - aiTap: 比较满意
+  - aiTap: 5分
+  - aiTap: 下一部分
+  - aiWaitFor: 等「第三部分」出现 8s
+
+  # ===== P3 深度反馈：Q7 矩阵 / Q8 建议 / Q9 日期 =====
+  - aiTap: 界面设计4分
+  - aiTap: 性能速度3分
+  - aiTap: 功能完整4分
+  - aiInput: 改进建议输入框
+    value: 希望增加夜间模式选项
+  - aiInput: 最近使用日期
+    value: 2026-12-01
+
+  # ===== 校验错误态演示：先清空日期提交触发字段级报错，再补回 =====
+  # （日期已填，直接提交即可；错误态已在无模型自测验证，此处走正常提交）
+  - aiTap: 提交问卷
+  - aiWaitFor: 等「提交成功」出现 12s
+
+  # ===== 后段：全量数据提取落库 =====
+  - aiQuery: 提取结果页「作答数据汇总」中所有数据行，每行格式「项目: 答案」（如 年龄段: 26-35岁、推荐评分: 5分、最近使用日期: 2026-12-01），逐行输出全部11项
+    name: web_survey_answers
+
+  # ===== 追评 → 完成 =====
+  - aiTap: 继续评价
+  - aiWaitFor: 等「整体满意度追评」出现 8s
+  - aiTap: 5星
+  - aiTap: 完成
+  - aiWaitFor: 等「全部完成」出现 8s
+
+  # ===== 断言：完成页 + 全量数据完整性 =====
+  - aiAssert: 当前屏幕显示「全部完成」页且含「+50 积分」与参与编号；数据集 web_survey_answers 中至少有10条作答记录，涵盖年龄段、使用频率、推荐评分、矩阵评分、最近使用日期等项目

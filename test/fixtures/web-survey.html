@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>产品体验问卷调查</title>
+<style>
+  :root { --blue: #2563eb; --blue-bg: #dbeafe; --border: #d1d5db; --red: #dc2626; --green: #16a34a; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 16px 16px 60px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  h2 { font-size: 18px; margin: 6px 0 10px; }
+  .sub { color: #6b7280; font-size: 13px; margin-bottom: 14px; line-height: 1.6; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .q { margin-bottom: 18px; }
+  .q-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+  .q-title .req { color: var(--red); margin-left: 4px; }
+  .opt { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border);
+         border-radius: 8px; margin-bottom: 8px; cursor: pointer; transition: all .15s; user-select: none; }
+  .opt:hover { border-color: var(--blue); }
+  .opt.selected { border-color: var(--blue); background: var(--blue-bg); }
+  .opt input { width: 16px; height: 16px; accent-color: var(--blue); cursor: pointer; }
+  .opt label { cursor: pointer; flex: 1; font-size: 14px; }
+  select, textarea, input[type=date] { width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+         border-radius: 8px; font-size: 14px; font-family: inherit; background: #fff; }
+  .dd-trigger { width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+         font-size: 14px; background: #fff; cursor: pointer; }
+  .dd-trigger:focus { outline: none; border-color: var(--blue); }
+  .dd-list { border: 1px solid var(--border); border-radius: 8px; margin-top: 6px; overflow: hidden; }
+  .dd-opt { display: block; width: 100%; text-align: left; padding: 10px 12px; border: none; background: #fff;
+         font-size: 14px; cursor: pointer; border-bottom: 1px solid #f3f4f6; }
+  .dd-opt:last-child { border-bottom: none; }
+  .dd-opt:hover { background: var(--blue-bg); }
+  .dd-opt.selected { background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  select:focus, textarea:focus, input[type=date]:focus { outline: none; border-color: var(--blue); }
+  textarea { min-height: 80px; resize: vertical; }
+  .field-error { color: var(--red); font-size: 13px; margin-top: 6px; display: none; }
+  .field-error.show { display: block; }
+  .range-row { display: flex; align-items: center; gap: 12px; }
+  input[type=range] { flex: 1; accent-color: var(--blue); height: 6px; }
+  .range-val { min-width: 48px; text-align: center; font-weight: 600; color: var(--blue); font-size: 16px; }
+  .range-ticks { display: flex; gap: 6px; margin-top: 10px; }
+  .tick { flex: 1; height: 36px; border: 1px solid var(--border); border-radius: 6px; background: #fff;
+          font-size: 13px; cursor: pointer; transition: all .15s; }
+  .tick.selected { border-color: var(--blue); background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  .matrix { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .matrix th, .matrix td { border: 1px solid var(--border); padding: 8px 6px; text-align: center; }
+  .matrix th { background: #f9fafb; font-weight: 600; }
+  .matrix td.rowlabel { text-align: left; font-weight: 500; background: #f9fafb; }
+  .mcell { width: 36px; height: 32px; border: 1px solid var(--border); border-radius: 6px; background: #fff;
+           cursor: pointer; font-size: 13px; transition: all .15s; }
+  .mcell.selected { border-color: var(--blue); background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  .stars { display: flex; gap: 8px; }
+  .star { width: 52px; height: 44px; white-space: nowrap; border: 1px solid var(--border); border-radius: 8px;
+          background: #fff; font-size: 15px; cursor: pointer; transition: all .15s; }
+  .star.selected { border-color: var(--blue); background: var(--blue-bg); color: var(--blue); }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 12px 32px;
+         font-size: 15px; font-weight: 600; cursor: pointer; }
+  .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .nav { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }
+  .progress-bar { height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; margin-bottom: 6px; }
+  .progress-fill { height: 100%; background: var(--blue); width: 0; transition: width .3s; }
+  .progress-text { font-size: 12px; color: #6b7280; margin-bottom: 16px; }
+  .agree-row { display: flex; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--border);
+               border-radius: 8px; cursor: pointer; margin-bottom: 16px; }
+  .agree-row input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--blue); }
+  .agree-row label { font-size: 14px; line-height: 1.6; cursor: pointer; }
+  .data-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .data-row { display: flex; padding: 10px 12px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .data-row:last-child { border-bottom: none; }
+  .data-row .k { width: 140px; color: #374151; font-weight: 600; flex-shrink: 0; }
+  .data-row .v { color: #111827; flex: 1; }
+  .badge { display: inline-block; background: var(--blue-bg); color: var(--blue); border-radius: 6px;
+           padding: 2px 10px; font-size: 13px; font-weight: 600; }
+  .success-icon { font-size: 40px; color: var(--green); text-align: center; margin: 8px 0; }
+  .points { font-size: 28px; font-weight: 700; color: var(--blue); text-align: center; margin: 12px 0; }
+  .center { text-align: center; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== 页面 1：欢迎 ===== -->
+  <div class="page active" id="page-welcome">
+    <div class="card center">
+      <h1 id="welcome-title">产品体验问卷调查</h1>
+      <p class="sub">感谢您参与本次产品体验调研。问卷共 9 题，分 3 页，约需 3 分钟。<br>您的反馈将帮助我们持续改进产品。</p>
+      <button class="btn" id="start-btn" data-testid="start-btn">开始填写</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 2：知情同意 ===== -->
+  <div class="page" id="page-consent">
+    <div class="card">
+      <h2 id="consent-title">知情同意</h2>
+      <p class="sub">本调研匿名收集您的使用体验，数据仅用于产品改进，不会泄露个人信息。填写即表示您同意我们按上述目的使用您的作答。</p>
+      <div class="agree-row" data-testid="agree-row">
+        <input type="checkbox" id="agree-check" aria-label="我已阅读并同意">
+        <label for="agree-check">我已阅读并同意上述说明，自愿参与本次调研</label>
+      </div>
+      <div class="field-error" id="agree-error">请先勾选同意后再进入问卷</div>
+      <button class="btn" id="enter-btn" data-testid="enter-btn" disabled>进入问卷</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 3：分页问卷 ===== -->
+  <div class="page" id="page-survey">
+    <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+    <p class="progress-text" id="progress-text">第 1 / 3 页</p>
+
+    <!-- P1 基本信息 -->
+    <div class="card survey-page" id="sp-1">
+      <h2>第一部分 · 基本信息</h2>
+      <div class="q" data-q="1">
+        <div class="q-title">1. 您的年龄段是？<span class="req">*</span></div>
+        <div class="opt" role="radio" aria-label="18岁以下" aria-checked="false" tabindex="0" data-testid="q1-opt-1"><input type="radio" name="q1" value="18岁以下"><label>18岁以下</label></div>
+        <div class="opt" role="radio" aria-label="18-25岁" aria-checked="false" tabindex="0" data-testid="q1-opt-2"><input type="radio" name="q1" value="18-25岁"><label>18-25岁</label></div>
+        <div class="opt" role="radio" aria-label="26-35岁" aria-checked="false" tabindex="0" data-testid="q1-opt-3"><input type="radio" name="q1" value="26-35岁"><label>26-35岁</label></div>
+        <div class="opt" role="radio" aria-label="36岁以上" aria-checked="false" tabindex="0" data-testid="q1-opt-4"><input type="radio" name="q1" value="36岁以上"><label>36岁以上</label></div>
+        <div class="field-error" id="err-q1">请选择一个年龄段</div>
+      </div>
+      <div class="q" data-q="2">
+        <div class="q-title">2. 您使用本产品的频率？<span class="req">*</span></div>
+        <button class="dd-trigger" id="q2-trigger" data-testid="q2-trigger" aria-label="使用频率下拉选择" aria-expanded="false">请选择…</button>
+        <div class="dd-list hidden" id="q2-list" role="listbox" aria-label="使用频率选项">
+          <button class="dd-opt" role="option" data-testid="q2-opt-每天" data-val="每天" aria-label="每天">每天</button>
+          <button class="dd-opt" role="option" data-testid="q2-opt-每周几次" data-val="每周几次" aria-label="每周几次">每周几次</button>
+          <button class="dd-opt" role="option" data-testid="q2-opt-每月几次" data-val="每月几次" aria-label="每月几次">每月几次</button>
+          <button class="dd-opt" role="option" data-testid="q2-opt-很少使用" data-val="很少使用" aria-label="很少使用">很少使用</button>
+        </div>
+        <div class="field-error" id="err-q2">请选择使用频率</div>
+      </div>
+      <div class="q" data-q="3">
+        <div class="q-title">3. 您主要通过什么设备使用？<span class="req">*</span></div>
+        <div class="opt" role="radio" aria-label="手机" aria-checked="false" tabindex="0" data-testid="q3-opt-1"><input type="radio" name="q3" value="手机"><label>手机</label></div>
+        <div class="opt" role="radio" aria-label="平板" aria-checked="false" tabindex="0" data-testid="q3-opt-2"><input type="radio" name="q3" value="平板"><label>平板</label></div>
+        <div class="opt" role="radio" aria-label="电脑" aria-checked="false" tabindex="0" data-testid="q3-opt-3"><input type="radio" name="q3" value="电脑"><label>电脑</label></div>
+        <div class="field-error" id="err-q3">请选择使用设备</div>
+      </div>
+      <div class="nav">
+        <span></span>
+        <button class="btn" id="next-1" data-testid="next-1">下一部分</button>
+      </div>
+    </div>
+
+    <!-- P2 体验评价 -->
+    <div class="card survey-page hidden" id="sp-2">
+      <h2>第二部分 · 体验评价</h2>
+      <div class="q" data-q="4">
+        <div class="q-title">4. 您最看重哪些功能？（可多选）<span class="req">*</span></div>
+        <div class="opt" role="checkbox" aria-label="界面美观" aria-checked="false" tabindex="0" data-testid="q4-opt-1"><input type="checkbox" name="q4" value="界面美观"><label>界面美观</label></div>
+        <div class="opt" role="checkbox" aria-label="运行流畅" aria-checked="false" tabindex="0" data-testid="q4-opt-2"><input type="checkbox" name="q4" value="运行流畅"><label>运行流畅</label></div>
+        <div class="opt" role="checkbox" aria-label="功能丰富" aria-checked="false" tabindex="0" data-testid="q4-opt-3"><input type="checkbox" name="q4" value="功能丰富"><label>功能丰富</label></div>
+        <div class="opt" role="checkbox" aria-label="隐私安全" aria-checked="false" tabindex="0" data-testid="q4-opt-4"><input type="checkbox" name="q4" value="隐私安全"><label>隐私安全</label></div>
+        <div class="field-error" id="err-q4">请至少选择一项</div>
+      </div>
+      <div class="q" data-q="5">
+        <div class="q-title">5. 您对整体体验的满意度？<span class="req">*</span></div>
+        <div class="opt" role="radio" aria-label="非常满意" aria-checked="false" tabindex="0" data-testid="q5-opt-1"><input type="radio" name="q5" value="非常满意"><label>非常满意</label></div>
+        <div class="opt" role="radio" aria-label="比较满意" aria-checked="false" tabindex="0" data-testid="q5-opt-2"><input type="radio" name="q5" value="比较满意"><label>比较满意</label></div>
+        <div class="opt" role="radio" aria-label="一般" aria-checked="false" tabindex="0" data-testid="q5-opt-3"><input type="radio" name="q5" value="一般"><label>一般</label></div>
+        <div class="opt" role="radio" aria-label="不满意" aria-checked="false" tabindex="0" data-testid="q5-opt-4"><input type="radio" name="q5" value="不满意"><label>不满意</label></div>
+        <div class="field-error" id="err-q5">请选择满意度</div>
+        <div class="q hidden" id="q5-followup" data-testid="q5-followup">
+          <div class="q-title">5a. 请说明不满意的原因<span class="req">*</span></div>
+          <textarea id="q5-reason" data-testid="q5-reason" aria-label="不满意原因输入框" placeholder="请具体说明…"></textarea>
+          <div class="field-error" id="err-q5reason">请填写不满意原因</div>
+        </div>
+      </div>
+      <div class="q" data-q="6">
+        <div class="q-title">6. 推荐意愿评分（1-5 分）<span class="req">*</span></div>
+        <div class="range-row">
+          <input type="range" id="q6-range" data-testid="q6-range" min="1" max="5" step="1" value="3" aria-label="推荐意愿滑块">
+          <span class="range-val" id="q6-val" data-testid="q6-val">3分</span>
+        </div>
+        <div class="range-ticks" role="radiogroup" aria-label="推荐评分刻度">
+          <button class="tick" data-testid="q6-tick-1" data-val="1" aria-label="1分">1分</button>
+          <button class="tick" data-testid="q6-tick-2" data-val="2" aria-label="2分">2分</button>
+          <button class="tick" data-testid="q6-tick-3" data-val="3" aria-label="3分">3分</button>
+          <button class="tick" data-testid="q6-tick-4" data-val="4" aria-label="4分">4分</button>
+          <button class="tick" data-testid="q6-tick-5" data-val="5" aria-label="5分">5分</button>
+        </div>
+        <div class="field-error" id="err-q6">请评分</div>
+      </div>
+      <div class="nav">
+        <button class="btn ghost" id="prev-2" data-testid="prev-2">上一部分</button>
+        <button class="btn" id="next-2" data-testid="next-2">下一部分</button>
+      </div>
+    </div>
+
+    <!-- P3 深度反馈 -->
+    <div class="card survey-page hidden" id="sp-3">
+      <h2>第三部分 · 深度反馈</h2>
+      <div class="q" data-q="7">
+        <div class="q-title">7. 请对以下各方面评分（1=差，4=好）<span class="req">*</span></div>
+        <table class="matrix" id="q7-matrix" aria-label="各方面评分矩阵">
+          <thead><tr><th>方面</th><th>1</th><th>2</th><th>3</th><th>4</th></tr></thead>
+          <tbody>
+            <tr data-row="界面设计"><td class="rowlabel">界面设计</td>
+              <td><button class="mcell" data-testid="m-界面-1" data-row="界面设计" data-col="1" aria-label="界面设计1分">1</button></td>
+              <td><button class="mcell" data-testid="m-界面-2" data-row="界面设计" data-col="2" aria-label="界面设计2分">2</button></td>
+              <td><button class="mcell" data-testid="m-界面-3" data-row="界面设计" data-col="3" aria-label="界面设计3分">3</button></td>
+              <td><button class="mcell" data-testid="m-界面-4" data-row="界面设计" data-col="4" aria-label="界面设计4分">4</button></td></tr>
+            <tr data-row="性能速度"><td class="rowlabel">性能速度</td>
+              <td><button class="mcell" data-testid="m-性能-1" data-row="性能速度" data-col="1" aria-label="性能速度1分">1</button></td>
+              <td><button class="mcell" data-testid="m-性能-2" data-row="性能速度" data-col="2" aria-label="性能速度2分">2</button></td>
+              <td><button class="mcell" data-testid="m-性能-3" data-row="性能速度" data-col="3" aria-label="性能速度3分">3</button></td>
+              <td><button class="mcell" data-testid="m-性能-4" data-row="性能速度" data-col="4" aria-label="性能速度4分">4</button></td></tr>
+            <tr data-row="功能完整"><td class="rowlabel">功能完整</td>
+              <td><button class="mcell" data-testid="m-功能-1" data-row="功能完整" data-col="1" aria-label="功能完整1分">1</button></td>
+              <td><button class="mcell" data-testid="m-功能-2" data-row="功能完整" data-col="2" aria-label="功能完整2分">2</button></td>
+              <td><button class="mcell" data-testid="m-功能-3" data-row="功能完整" data-col="3" aria-label="功能完整3分">3</button></td>
+              <td><button class="mcell" data-testid="m-功能-4" data-row="功能完整" data-col="4" aria-label="功能完整4分">4</button></td></tr>
+          </tbody>
+        </table>
+        <div class="field-error" id="err-q7">请为每个方面评分</div>
+      </div>
+      <div class="q" data-q="8">
+        <div class="q-title">8. 您的改进建议（选填）</div>
+        <textarea id="q8-suggest" data-testid="q8-suggest" aria-label="改进建议输入框" placeholder="请输入您的建议…"></textarea>
+      </div>
+      <div class="q" data-q="9">
+        <div class="q-title">9. 最近一次使用日期<span class="req">*</span></div>
+        <input type="text" id="q9-date" data-testid="q9-date" inputmode="numeric" aria-label="最近使用日期" placeholder="YYYY-MM-DD（如 2026-12-01）">
+        <div class="field-error" id="err-q9">请填写日期（格式 YYYY-MM-DD）</div>
+      </div>
+      <div class="nav">
+        <button class="btn ghost" id="prev-3" data-testid="prev-3">上一部分</button>
+        <button class="btn" id="submit-btn" data-testid="submit-btn">提交问卷</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 4：提交成功 + 全量数据 ===== -->
+  <div class="page" id="page-result">
+    <div class="card">
+      <div class="success-icon">✓</div>
+      <h2 id="result-title" class="center">提交成功</h2>
+      <p class="sub center">感谢您的参与！以下是您的完整作答数据：</p>
+      <div class="data-list" id="result-table" aria-label="作答数据汇总">
+        <div id="result-body"></div>
+      </div>
+      <p class="sub center" id="result-count" style="margin-top:14px"></p>
+      <div class="center"><button class="btn" id="continue-btn" data-testid="continue-btn">继续评价</button></div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 5：追评 ===== -->
+  <div class="page" id="page-followup">
+    <div class="card">
+      <h2 id="followup-title">整体满意度追评</h2>
+      <p class="sub">最后，请为本次问卷体验打个星（1-5 星）：</p>
+      <div class="stars" id="final-stars" aria-label="问卷体验星级">
+        <button class="star" data-testid="fstar-1" data-val="1" aria-label="1星">1星</button>
+        <button class="star" data-testid="fstar-2" data-val="2" aria-label="2星">2星</button>
+        <button class="star" data-testid="fstar-3" data-val="3" aria-label="3星">3星</button>
+        <button class="star" data-testid="fstar-4" data-val="4" aria-label="4星">4星</button>
+        <button class="star" data-testid="fstar-5" data-val="5" aria-label="5星">5星</button>
+      </div>
+      <div class="field-error" id="err-final">请选择星级</div>
+      <div class="nav"><span></span><button class="btn" id="finish-btn" data-testid="finish-btn">完成</button></div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 6：完成 ===== -->
+  <div class="page" id="page-done">
+    <div class="card center">
+      <div class="success-icon">🎉</div>
+      <h2 id="done-title">全部完成</h2>
+      <p class="sub">感谢您的宝贵反馈！</p>
+      <div class="points" id="done-points">+50 积分</div>
+      <p class="sub">参与编号：<span class="badge" id="done-id"></span></p>
+      <p class="sub" id="done-summary"></p>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const answers = {};
+  let finalRating = null;
+
+  function showPage(id) {
+    document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+  function showSurveyPage(n) {
+    document.querySelectorAll('.survey-page').forEach((p) => p.classList.add('hidden'));
+    document.getElementById('sp-' + n).classList.remove('hidden');
+    document.getElementById('progress-fill').style.width = (n / 3 * 100) + '%';
+    document.getElementById('progress-text').textContent = '第 ' + n + ' / 3 页';
+    window.scrollTo(0, 0);
+  }
+  function setErr(id, on) { document.getElementById(id).classList.toggle('show', on); }
+
+  document.getElementById('start-btn').addEventListener('click', () => showPage('page-consent'));
+
+  document.getElementById('agree-check').addEventListener('change', (e) => {
+    document.getElementById('enter-btn').disabled = !e.target.checked;
+    if (e.target.checked) setErr('agree-error', false);
+  });
+  document.getElementById('enter-btn').addEventListener('click', () => {
+    if (!document.getElementById('agree-check').checked) { setErr('agree-error', true); return; }
+    showPage('page-survey'); showSurveyPage(1);
+  });
+
+  document.querySelectorAll('.opt').forEach((opt) => {
+    opt.addEventListener('click', (e) => {
+      const input = opt.querySelector('input');
+      if (e.target !== input) {
+        if (input.type === 'radio') input.checked = true;
+        else input.checked = !input.checked;
+      }
+      const q = opt.closest('.q').dataset.q;
+      if (input.type === 'radio') {
+        opt.closest('.q').querySelectorAll('.opt').forEach((o) => { o.classList.remove('selected'); o.setAttribute('aria-checked', 'false'); });
+        opt.classList.add('selected'); opt.setAttribute('aria-checked', 'true');
+        answers['q' + q] = input.value;
+        setErr('err-q' + q, false);
+        if (q === '5') {
+          const follow = document.getElementById('q5-followup');
+          follow.classList.toggle('hidden', input.value !== '不满意');
+          if (input.value !== '不满意') { delete answers.q5reason; setErr('err-q5reason', false); }
+        }
+      } else {
+        opt.classList.toggle('selected', input.checked); opt.setAttribute('aria-checked', String(input.checked));
+        const vals = [...opt.closest('.q').querySelectorAll('input:checked')].map((i) => i.value);
+        if (vals.length) { answers['q' + q] = vals.join('、'); setErr('err-q' + q, false); }
+        else delete answers['q' + q];
+      }
+    });
+  });
+
+  // —— 自定义下拉 Q2 ——
+  document.getElementById('q2-trigger').addEventListener('click', () => {
+    const list = document.getElementById('q2-list');
+    const open = list.classList.toggle('hidden') === false;
+    document.getElementById('q2-trigger').setAttribute('aria-expanded', String(open));
+  });
+  document.querySelectorAll('.dd-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      document.querySelectorAll('.dd-opt').forEach((o) => o.classList.remove('selected'));
+      opt.classList.add('selected');
+      answers.q2 = opt.dataset.val;
+      document.getElementById('q2-trigger').textContent = opt.dataset.val;
+      document.getElementById('q2-list').classList.add('hidden');
+      document.getElementById('q2-trigger').setAttribute('aria-expanded', 'false');
+      setErr('err-q2', false);
+    });
+  });
+
+  document.getElementById('q5-reason').addEventListener('input', (e) => {
+    if (e.target.value.trim()) { answers.q5reason = e.target.value.trim(); setErr('err-q5reason', false); }
+    else delete answers.q5reason;
+  });
+
+  document.getElementById('q6-range').addEventListener('input', (e) => {
+    answers.q6 = e.target.value + '分';
+    document.getElementById('q6-val').textContent = e.target.value + '分';
+    document.querySelectorAll('.tick').forEach((t) => t.classList.toggle('selected', t.dataset.val === e.target.value));
+    setErr('err-q6', false);
+  });
+  document.querySelectorAll('.tick').forEach((tick) => {
+    tick.addEventListener('click', () => {
+      const v = tick.dataset.val;
+      document.getElementById('q6-range').value = v;
+      answers.q6 = v + '分';
+      document.getElementById('q6-val').textContent = v + '分';
+      document.querySelectorAll('.tick').forEach((t) => t.classList.toggle('selected', t.dataset.val === v));
+      setErr('err-q6', false);
+    });
+  });
+  answers.q6 = '3分';
+  document.querySelector('.tick[data-val="3"]').classList.add('selected');
+
+  document.querySelectorAll('.mcell').forEach((cell) => {
+    cell.addEventListener('click', () => {
+      const row = cell.dataset.row;
+      document.querySelectorAll('.mcell[data-row="' + row + '"]').forEach((c) => c.classList.remove('selected'));
+      cell.classList.add('selected');
+      answers['q7_' + row] = cell.dataset.col + '分';
+      if (answers.q7_界面设计 && answers.q7_性能速度 && answers.q7_功能完整) setErr('err-q7', false);
+    });
+  });
+
+  document.getElementById('q8-suggest').addEventListener('input', (e) => {
+    if (e.target.value.trim()) answers.q8 = e.target.value.trim();
+    else delete answers.q8;
+  });
+
+  document.getElementById('q9-date').addEventListener('input', (e) => {
+    const v = e.target.value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { answers.q9 = v; setErr('err-q9', false); }
+    else delete answers.q9;
+  });
+
+  function validatePage(n) {
+    let ok = true;
+    if (n === 1) {
+      if (!answers.q1) { setErr('err-q1', true); ok = false; }
+      if (!answers.q2) { setErr('err-q2', true); ok = false; }
+      if (!answers.q3) { setErr('err-q3', true); ok = false; }
+    } else if (n === 2) {
+      if (!answers.q4) { setErr('err-q4', true); ok = false; }
+      if (!answers.q5) { setErr('err-q5', true); ok = false; }
+      if (answers.q5 === '不满意' && !answers.q5reason) { setErr('err-q5reason', true); ok = false; }
+      if (!answers.q6) { setErr('err-q6', true); ok = false; }
+    } else if (n === 3) {
+      if (!(answers.q7_界面设计 && answers.q7_性能速度 && answers.q7_功能完整)) { setErr('err-q7', true); ok = false; }
+      if (!answers.q9) { setErr('err-q9', true); ok = false; }
+    }
+    return ok;
+  }
+  document.getElementById('next-1').addEventListener('click', () => { if (validatePage(1)) showSurveyPage(2); });
+  document.getElementById('next-2').addEventListener('click', () => { if (validatePage(2)) showSurveyPage(3); });
+  document.getElementById('prev-2').addEventListener('click', () => showSurveyPage(1));
+  document.getElementById('prev-3').addEventListener('click', () => showSurveyPage(2));
+
+  document.getElementById('submit-btn').addEventListener('click', () => {
+    if (!validatePage(3)) return;
+    const labels = [
+      ['q1', '年龄段'], ['q2', '使用频率'], ['q3', '使用设备'], ['q4', '看重功能'],
+      ['q5', '满意度'], ['q5reason', '不满意原因'], ['q6', '推荐评分'],
+      ['q7_界面设计', '界面设计评分'], ['q7_性能速度', '性能速度评分'], ['q7_功能完整', '功能完整评分'],
+      ['q8', '改进建议'], ['q9', '最近使用日期'],
+    ];
+    const body = document.getElementById('result-body');
+    body.innerHTML = '';
+    let count = 0;
+    labels.forEach(([k, label]) => {
+      if (!answers[k]) return;
+      count++;
+      const row = document.createElement('div');
+      row.className = 'data-row';
+      row.innerHTML = '<span class="k">' + label + '</span><span class="v">' + answers[k] + '</span>';
+      body.appendChild(row);
+    });
+    document.getElementById('result-count').textContent = '共 ' + count + ' 项作答数据';
+    showPage('page-result');
+  });
+
+  document.getElementById('continue-btn').addEventListener('click', () => showPage('page-followup'));
+  document.querySelectorAll('#final-stars .star').forEach((star) => {
+    star.addEventListener('click', () => {
+      finalRating = star.dataset.val;
+      document.querySelectorAll('#final-stars .star').forEach((s) => s.classList.toggle('selected', s.dataset.val <= finalRating));
+      setErr('err-final', false);
+    });
+  });
+
+  document.getElementById('finish-btn').addEventListener('click', () => {
+    if (!finalRating) { setErr('err-final', true); return; }
+    const id = 'SV' + Date.now().toString().slice(-8);
+    document.getElementById('done-id').textContent = id;
+    document.getElementById('done-summary').textContent = '问卷体验评分：' + finalRating + '星 · 作答数据已完整记录';
+    showPage('page-done');
+  });
+</script>
+</body>
+</html>
