@@ -113,9 +113,12 @@ export function decodePng(buf) {
   return { width, height, bpp, colorType, pixels };
 }
 
-// RGBA/RGB 像素 → PNG Buffer
+// RGBA/RGB/灰度 像素 → PNG Buffer
 export function encodePng(width, height, pixels, colorType = 6) {
-  const bpp = colorType === 6 ? 4 : 3;
+  // 按实际 colorType 取步长：灰度(0)=1 字节/像素。此前一律按 ≥3 通道算 stride，
+  // 灰度缓冲被 filterNone 越界拷贝（sourceStart out of range）→ 缩放灰度图必炸（D16 关联）。
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : 0;
+  if (!bpp) throw new Error(`encodePng 仅支持 RGBA(6)/RGB(2)/灰度(0)（实际颜色类型 ${colorType}）`);
   const stride = width * bpp;
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
@@ -185,9 +188,15 @@ export function shrinkPng(png, { maxWidth = 540 } = {}) {
 // 省掉无谓 PNG 重编码：JPEG 几乎总是更小，无需每张先编一次 540px PNG
 // 再比较丢弃（~24ms/张）。改为先编 JPEG；仅当 JPEG 明显偏大（> 原 PNG 的 60%）才回头编
 // 降采样 PNG 做精确比较（小图/纯色图上 PNG 可能更优的路径仍保留）。
-export async function compressForContext(png, { maxWidth = 540, quality = 70 } = {}) {
-  const { encodeJpeg } = await import('./jpeg.js');
+// preferPng=true：强制 PNG 输出（R3 脱敏链路用——redactScreenshot 只解 PNG，
+// 判定输入图要按 password 节点遮罩后落盘，JPEG 无法像素级改写；体积换安全）。
+export async function compressForContext(png, { maxWidth = 540, quality = 70, preferPng = false } = {}) {
   const small = shrinkPng(png, { maxWidth });
+  if (preferPng) {
+    const pngBuf = small.scaled ? encodePng(small.width, small.height, small.pixels, small.colorType) : small.buffer;
+    return { buffer: pngBuf, mimeType: 'image/png', width: small.width, height: small.height, format: 'png', originalBytes: png.length };
+  }
+  const { encodeJpeg } = await import('./jpeg.js');
   const jpg = encodeJpeg(small.width, small.height, small.pixels, { quality, bpp: small.bpp });
   const pngCandidate = small.scaled ? null : small.buffer; // 未缩放时原 PNG 即候选，零成本
   const jpgLooksBig = jpg.length > png.length * 0.6;

@@ -32,7 +32,7 @@ function errorMessage(error) {
 
 /**
  * selector 前缀归一（历史兼容层）：共享 parseTarget/matchNodeSelector 已统一认
- * resourceId= 驼峰（locate.js:127，跨端 DSL 分叉已在共享层修复），本函数不再是
+ * resourceId= 驼峰（locate.js parseTarget，跨端 DSL 分叉已在共享层修复），本函数不再是
  * 正确性必需——保留为幂等归一（resourceId=→id=），既有调用点与测试零改。
  */
 export function normalizeSelector(selector) {
@@ -68,14 +68,16 @@ async function readTextFromTree(dumpTree, selector) {
   }
 }
 
+/** goto 成功后观察客户端重定向的窗口（毫秒），语义见 launchUrl */
+const LAUNCH_REDIRECT_OBSERVE_MS = 1_800;
+
 /**
  * launch：appId 即 URL，page.goto。包名白名单校验替换为 URL 协议校验（http/https）。
  * goto 成功后短暂观察客户端重定向（实证：掘金 /hot/articles 未登录时 SSR 200 含锚点，
- * 但 user/get 返回 data:null 后 ~140ms 客户端 JS 跳回首页，tmp/probe-s1-redirect.mjs）——
+ * 但 user/get 返回 data:null 后 ~140ms 客户端 JS 跳回首页）——
  * 若落地 URL 已离开请求目标，ok:true 附 warning 如实告知（launch 语义=导航送达，
  * 站点登录墙/路由守卫属页面行为，不静默吞掉也不擅自判失败）。
  */
-const LAUNCH_REDIRECT_OBSERVE_MS = 1_800;
 async function launchUrl(page, url, navTimeoutMs = NAV_TIMEOUT_MS) {
   try {
     const trimmed = String(url ?? '').trim();
@@ -210,7 +212,10 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
   const locateRaw = createLocator({
     getTree: dumpTree,
     getSize,
-    screencap,
+    // runVlmFallback 把 screencap() 返回值原样当 PNG Buffer 传 vlm（locate.js runVlmFallback），
+    // 此处解包 .buffer（与 Android 门面 createLocator 注入的 screen.screencap 同口径）；
+    // device.screencap 契约形状 {buffer,size} 不变（tools/recorder 消费 .buffer）。
+    screencap: async () => (await screencap()).buffer,
     vlmCache,
     missDumpDir,
     ...(probeFile ? { probeFile } : {}),
@@ -245,8 +250,8 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
       return result;
     },
     async inputText(bounds, text, { clear = true } = {}) {
-      // R1 置脏按「动作已发出」判定（对齐 Android inputTextImpl）：click 发出即置脏，
-      // 回读失败/焦点异常时页面也可能已变，不得因 ok:false 跳过（评审修复）。
+      // 置脏按「动作已发出」判定（对齐 Android inputTextImpl）：click 发出即置脏，
+      // 回读失败/焦点异常时页面也可能已变，不得因 ok:false 跳过。
       const result = await action.inputText({ page, getSize, onActionSent: beforeAction }, bounds, text, { clear });
       return result;
     },
@@ -279,7 +284,7 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     async launch(appId) {
       const result = await launchUrl(page, appId, navTimeoutMs);
       // 仅导航成功才作废基线/置脏（对齐 Android launchAppImpl：命令发出后才动缓存）；
-      // goto 失败页面未变，丢缓存只会多付一次 dump（评审修复）。
+      // goto 失败页面未变，丢缓存只会多付一次 dump。
       if (result.ok) {
         invalidateTreeBaseline();
         beforeAction();
@@ -328,8 +333,8 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
       return state.assertNoCrash(page, expectedPackage);
     },
     // 预期降级（设计 §3 表）：netSetProfile ok:false；netStatus 守契约形状 {profile}，
-    // 'unknown' 与 Android 无 net 脚本设备同口径（net-profile.js:29-31），
-    // device-facts.js:39 对非 NET_PROFILES 值判 netSupported=false 属预期降级。
+    // 'unknown' 与 Android 无 net 脚本设备同口径（android/net-profile.js），
+    // cli/device-facts.js 对非 NET_PROFILES 值判 netSupported=false 属预期降级。
     // 契约 §1.1 签名 netSetProfile(name)：入参保留，web 恒预期降级 ok:false。
     async netSetProfile(_name) {
       return { ok: false, profile: null, error: NET_UNSUPPORTED_ERROR };

@@ -45,7 +45,9 @@ export function saveProbeFamily(family, file = probeCachePath(), modelIdentifier
 }
 
 // 用一次 VLM 调用探测：known = { target, bounds }（如左上角返回箭头的已知 bounds）
-export async function probeFamily({ vlm, png, size, known, file } = {}) {
+// modelIdentifier 可选（`${modelName}::${baseUrlHash}`）：显式传入优先；未传时取 vlm 结果
+// 回传的标识（buildVlmLocate 已注入）——换模型/换端点后缓存不得复用（D14）。
+export async function probeFamily({ vlm, png, size, known, file, modelIdentifier } = {}) {
   if (!vlm || !known?.bounds) return { family: null, raw: null };
   const raw = await vlm({
     png: png ?? null,
@@ -54,7 +56,8 @@ export async function probeFamily({ vlm, png, size, known, file } = {}) {
     instruction: `Locate "${known.target ?? 'the element'}" in the screenshot and return its coordinates.`,
   });
   const rawValue = raw?.raw ?? raw;
+  const identifier = modelIdentifier ?? raw?.modelIdentifier ?? undefined;
   const family = inferFamily(rawValue, size, known.bounds);
-  if (family) saveProbeFamily(family, file);
+  if (family) saveProbeFamily(family, file, identifier);
   return { family, raw: rawValue };
 }

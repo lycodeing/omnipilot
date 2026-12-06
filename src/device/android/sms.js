@@ -1,5 +1,5 @@
 // content://sms/inbox 读取（需 READ_SMS 权限，pregrant 白名单已加）。
-// 命令是固定串，contains 过滤在结果侧做——绝不把用户输入拼进 shell。
+// 命令是固定串，sender/contains 过滤都在结果侧做——绝不把用户输入拼进 shell。
 
 // 解析 `adb shell content query --uri ...` 的输出：
 //   Row: 0 address=10690000, body=..., date=1750000000000
@@ -18,7 +18,7 @@ export function parseSmsContent(out) {
   return msgs;
 }
 
-export async function readSms(adb, { contains = null, limit = 5 } = {}) {
+export async function readSms(adb, { sender = null, contains = null, limit = 5 } = {}) {
   try {
     const { stdout, stderr } = await adb.shell(
       'content query --uri content://sms/inbox --projection address,body,date --sort "date DESC"',
@@ -29,6 +29,9 @@ export async function readSms(adb, { contains = null, limit = 5 } = {}) {
       return { ok: false, messages: [], error: '无 READ_SMS 权限（用 --pregrant 预授权或手动授予）' };
     }
     let msgs = parseSmsContent(stdout);
+    // sender 过滤（评审 D4：schema 声明的参数设备层必须兑现）：按发送方地址精确等值，
+    // 与工具层 filterSmsBySender 同口径；先过滤再截断，避免 limit 把目标短信截掉
+    if (sender) msgs = msgs.filter((m) => m.address === String(sender));
     if (contains) msgs = msgs.filter((m) => m.body.includes(contains));
     return { ok: true, messages: msgs.slice(0, limit), error: null };
   } catch (e) {

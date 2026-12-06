@@ -54,3 +54,54 @@ test('redactScreenshot：灰度(0) 输入也能遮罩（encodePng 不支持灰�
   assert.equal(dec.pixels[(1 * w + 1) * 3], 128, '遮罩区应填灰');
   assert.equal(dec.pixels[0], 255, '非遮罩区不变');
 });
+
+// —— R3 脱敏解码回归：编解码失败不得静默回传原图（安全告知而非静默泄露）——
+
+/** 捕获 console.warn 执行 fn，返回 { result, warns } */
+function captureWarns(fn) {
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...a) => warns.push(a.join(' '));
+  try { return { result: fn(), warns }; } finally { console.warn = origWarn; }
+}
+
+test('redactScreenshot：解码失败时告警且不回传原图（不静默泄露）', () => {
+  // 有 password 节点但输入不是合法 PNG（decodePng 抛错）
+  const notPng = Buffer.from('this is not a png, secret pixels inside');
+  const nodes = [{ password: true, bounds: [0, 0, 4, 4] }];
+  const { result, warns } = captureWarns(() => redactScreenshot(notPng, nodes));
+  assert.ok(warns.some((m) => m.includes('[redact]') && /解码|decode/i.test(m)),
+    `应输出解码失败告警，实际 warns=${JSON.stringify(warns)}`);
+  assert.ok(!result.equals(notPng), '不得把未脱敏的原图静默回传');
+  // 安全口径：返回可解码的全灰占位图（凭据不可见），而非原字节
+  const dec = decodePng(result);
+  assert.ok(dec.width > 0 && dec.height > 0, '占位图应是合法 PNG');
+  for (let i = 0; i < dec.pixels.length; i += dec.bpp) {
+    assert.equal(dec.pixels[i], 128, '占位图应全灰（不含原图像素）');
+  }
+});
+
+// 重编码失败分支（screenshot-redact.js 的 encodePng catch）无法在纯 ESM 单测中触发：
+// encodePng 对任何合法解码结果（8 位、尺寸 ≤5000 万像素、bpp∈{1,3,4}）都不会抛错，
+// t.mock.method 对 ESM 命名导出报 "Cannot redefine property"（Node 22 模块 mock 需
+// --experimental-test-module-mocks 且仍不可改写已加载绑定）。该分支与解码失败共用
+// 同一安全兜底函数 redactionFallback，行为由下方「解码失败」用例等价覆盖。
+
+test('redactScreenshot：超尺寸伪造头（decodePng 抛错）同样告警并返回占位图', () => {
+  const fakeHeader = Buffer.alloc(68);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(fakeHeader, 0);
+  fakeHeader.writeUInt32BE(20000, 16); fakeHeader.writeUInt32BE(20000, 20);
+  fakeHeader[24] = 8; fakeHeader[25] = 6;
+  const nodes = [{ password: true, bounds: [0, 0, 4, 4] }];
+  const { result, warns } = captureWarns(() => redactScreenshot(fakeHeader, nodes));
+  assert.ok(warns.some((m) => m.includes('[redact]')), '应告警');
+  assert.ok(!result.equals(fakeHeader), '不得回传原字节');
+  assert.ok(decodePng(result).width > 0, '返回合法占位 PNG');
+});
+
+test('redactScreenshot：无 password 节点时解码失败也不告警不改动（无需脱敏）', () => {
+  const notPng = Buffer.from('not a png');
+  const { result, warns } = captureWarns(() => redactScreenshot(notPng, []));
+  assert.equal(result, notPng, '无密码节点 → 原样返回（没有泄露面）');
+  assert.equal(warns.length, 0, '无需脱敏时不打扰');
+});

@@ -4,12 +4,17 @@
 // 未校验时可携带 "; rm -rf /sdcard" 之类 shell 元字符，把"启动 App"变成任意命令执行。
 // 触发路径：模型产出的 appId/expectedPackage（提示词注入面）。
 //
-// Android 包名只允许字母数字下划线与点分隔；Activity 名额外允许 $InnerClass。
+// Android 包名只允许字母数字下划线与点分隔；Activity 名额外允许 $InnerClass，
+// 以及相对类名形态（前导点，如 .MainActivity / .ui.MainActivity）——
+// AOSP ComponentName.flattenToShortString 对「类名以包名开头」的组件输出 pkg/.Activity，
+// 是 resolve-activity --brief 与手写 appId 的最常见形态（评审 D3）。
 // 独立成模块（而非放 index.js）：state.js 与 index.js 都要用，index.js 会 import
 // state.js —— 放 index.js 会造成循环依赖。
 
 const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/;
 const ACTIVITY_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*\$?[A-Za-z0-9_]*$/;
+// 相对类名：单个前导点 + 与全限定形态同规则的主体（不允许空主体/连续点）
+const RELATIVE_ACTIVITY_RE = /^\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*\$?[A-Za-z0-9_]*$/;
 
 export function assertSafePackage(pkg) {
   const p = String(pkg ?? '').trim();
@@ -21,8 +26,8 @@ export function assertSafePackage(pkg) {
 
 export function assertSafeActivity(activity) {
   const a = String(activity ?? '').trim();
-  if (!ACTIVITY_RE.test(a)) {
-    throw new Error(`Activity 名非法: "${activity}"（只允许字母/数字/下划线与点分隔）`);
+  if (!ACTIVITY_RE.test(a) && !RELATIVE_ACTIVITY_RE.test(a)) {
+    throw new Error(`Activity 名非法: "${activity}"（只允许字母/数字/下划线与点分隔，或 .MainActivity 相对类名）`);
   }
   return a;
 }

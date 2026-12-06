@@ -53,16 +53,28 @@ function normalize(raw, source) {
   return out;
 }
 
+// profile 名白名单：字母数字下划线连字符（与 store/dataset.js assertName 同思路，更收紧）。
+// profile 名是模型可控参数（tap_each_row / aiTapEach 的 profile），必须挡住 ../ 与路径分隔符，
+// 否则可从 ASK_PROFILE_DIR 之外动态 import 任意 .js → 代码执行（评审 D15）。
+const PROFILE_NAME_RE = /^[A-Za-z0-9_-]+$/;
+
 // 加载 profile：内置优先；名字含路径分隔符或指定 dir 时读自定义模块。
 // 返回 {} 表示"无此 profile"由调用方决定是否报错（当前实现：报错，避免静默忽略拼写错误）。
 export async function loadProfile(name, { dir = process.env.ASK_PROFILE_DIR || null } = {}) {
   const key = String(name ?? '').trim();
   if (!key) throw new Error('profile 名为空');
   if (BUILTIN[key]) return normalize(BUILTIN[key], `builtin:${key}`);
+  if (!PROFILE_NAME_RE.test(key)) throw new Error(`profile 名不合法: "${key}"（只允许字母、数字、下划线、连字符）`);
   if (!dir) throw new Error(`未知 profile: ${key}（内置: ${Object.keys(BUILTIN).join(', ')}；自定义需设 ASK_PROFILE_DIR）`);
   const path = await import('node:path');
   const url = await import('node:url');
   const file = path.join(dir, `${key}.js`);
+  // 双保险：解析后确认仍在 profile 目录内（防符号链接/异常 dir 绕过白名单）。
+  const root = path.resolve(dir);
+  const resolved = path.resolve(file);
+  if (resolved !== path.join(root, `${key}.js`) || !resolved.startsWith(root + path.sep)) {
+    throw new Error(`profile 路径越界: "${key}" 解析到 ${resolved}，不在 ${root} 内`);
+  }
   let mod;
   try {
     mod = await import(url.pathToFileURL(file).href);

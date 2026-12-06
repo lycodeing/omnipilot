@@ -19,9 +19,14 @@ export function regionPoint(name, size) {
   }
 }
 
-// 按距离滚动起止点（§2.4）：distancePct 为屏高百分比。
+// 按距离滚动起止点（§2.4）：distancePct 为**整屏百分比**（100=一整屏高/宽），
+// 与 web wheelOnce 的 deltaY=round(h*pct/100) 同口径（D9 归一：旧实现按安全区
+// 跨度 0.76h 换算，100% 实际只位移 76% 屏高，跨平台语义不一致）。
 // 纵向滚动的起止点必须避开屏幕最上/最下缘——从 y < 0.10h 起手会触发系统下拉通知栏把 App 顶出前台；
 // 且需在屏内。故纵向安全区取 [0.12h, 0.88h]，横向取屏宽的 [0.05w, 0.95w]。
+// 手势以屏幕中心对称展开得到精确位移，再整体平移进安全区（平移不缩短位移）；
+// 位移超过安全区跨度（pct>76）时物理上放不下，钳到屏幕全幅 [0, h]（保位移优先，
+// 与 web wheel 100%=整屏增量同值；input swipe 坐标可落在最后一行/列像素上）。
 // 本函数吃**手指滑动方向**（'up'=手指上滑=看更多下方内容）；device.scroll 对外是内容语义，
 // 内部换算后传入本函数。与 regionPoint 的 from/to 区域一致。
 export function scrollDistancePoints(direction, size, distancePct = 60) {
@@ -32,21 +37,36 @@ export function scrollDistancePoints(direction, size, distancePct = 60) {
   // 纵向安全区（避开通知栏与手势区）
   const vLo = Math.round(h * 0.12);
   const vHi = Math.round(h * 0.88);
-  const vSpan = vHi - vLo;
   // 横向安全区
   const hLo = Math.round(w * 0.05);
   const hHi = Math.round(w * 0.95);
-  const hSpan = hHi - hLo;
   const d = String(direction ?? 'down').toLowerCase();
   // 钳制距离百分比：0/负值会让起止点重合，input swipe 同点 ≈ 一次误触点击
   const pct = Math.max(1, Math.min(100, Number(distancePct) || 0));
-  const vDist = Math.round((vSpan * pct) / 100);
-  const hDist = Math.round((hSpan * pct) / 100);
-  if (d === 'down') return [[cx, vLo], [cx, Math.min(vHi, vLo + vDist)]];
-  if (d === 'up') return [[cx, vHi], [cx, Math.max(vLo, vHi - vDist)]];
-  if (d === 'right') return [[hLo, cy], [hLo + hDist, cy]];
+  // 整屏百分比 → 像素位移（与 web wheel 增量同一公式）
+  const vDist = Math.round((h * pct) / 100);
+  const hDist = Math.round((w * pct) / 100);
+  // 中心对称展开后整体平移进 [lo, hi]；hi-lo 放不下时退到屏幕全幅 [0, max]
+  // （与 web wheel 增量同值：100% 位移=整屏尺寸，坐标可落在最后一行/列像素上）
+  const fit = (dist, center, lo, hi, max) => {
+    const half = dist / 2;
+    let a = center - half, b = center + half;
+    if (b - a <= hi - lo) {
+      if (a < lo) { b += lo - a; a = lo; }
+      if (b > hi) { a -= b - hi; b = hi; }
+    } else {
+      if (a < 0) { b -= a; a = 0; }
+      if (b > max) { a -= b - max; b = max; }
+      a = Math.max(0, a);
+    }
+    return [Math.round(a), Math.round(b)];
+  };
+  if (d === 'down') { const [a, b] = fit(vDist, cy, vLo, vHi, h); return [[cx, a], [cx, b]]; }
+  if (d === 'up') { const [a, b] = fit(vDist, cy, vLo, vHi, h); return [[cx, b], [cx, a]]; }
+  if (d === 'right') { const [a, b] = fit(hDist, cx, hLo, hHi, w); return [[a, cy], [b, cy]]; }
   // left（默认兜底）
-  return [[hHi, cy], [Math.max(hLo, hHi - hDist), cy]];
+  const [a, b] = fit(hDist, cx, hLo, hHi, w);
+  return [[b, cy], [a, cy]];
 }
 
 // §5.4.1：中心 + 4 内缩点（各向内缩 25%），过滤屏幕外；中心优先

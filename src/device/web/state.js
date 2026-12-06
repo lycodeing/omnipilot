@@ -23,7 +23,7 @@ const MIN_DUMP_BUDGET_MS = 1_000;
 
 /**
  * 剩余等待预算 → 单次 dump 预算（与 Android remainingDumpBudgetMs 同口径，
- * android/index.js:112）：waitFor 系列与 waitIdle 把剩余预算下传 dumpTree，
+ * 见 android/index.js）：waitFor 系列与 waitIdle 把剩余预算下传 dumpTree，
  * 防 busy 页面单次 dump 穿透调用方「最多等 N 毫秒」契约（§1.1 timeoutMs 语义）。
  */
 function remainingDumpBudgetMs(timeoutMs, startedAt) {
