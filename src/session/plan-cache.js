@@ -3,7 +3,8 @@
 // 同样的步骤文本 + 同样的页面 → 同样的工具调用。按（用例源 + 步骤文本 sha1）
 // 缓存该步实际使用的工具调用，二次执行直接回放（0 模型往返）；回放失败（LOCATE_MISS
 // 等）由调用方自动回退模型规划并覆盖缓存条目。
-// 设计边界：只缓存"单工具调用且成功"的步——马拉松/多工具步的后续动作依赖中间页面
+// 设计边界：只缓存"全部工具调用成功且均为幂等工具"的 ai/aiAct 步（单调用或
+// 多调用 plan 整段回放）；马拉松/续作步不缓存——其后续动作依赖逐轮中间页面
 // 状态，整段回放不安全（取舍：计划中途失败不写回缓存）。
 // 存 <stateDir>/plan-cache.json，LRU 200 条（按写入时间截断），损坏即重建。
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -17,7 +18,7 @@ import path from 'node:path';
 // （android 计划的 appId 是包名、web 是 URL，回放校验虽会安全拒绝，但键隔离更干净）。
 // 键不含 stepIndex：plan 是**语义动作**（target 文本，回放时重新
 // 定位、不含坐标），同用例内两处相同文本步骤共享计划安全；而含 stepIndex 时，在步骤前
-// 插删一行会让同文本步骤错位 miss（缓存全量失效）。stepIndex 参数保留以兼容调用方，不参与键。
+// 插删一行会让同文本步骤错位 miss（缓存全量失效）。
 // serial/appVersion 缺省 'unknown'（无目标包/未采集时），platform 缺省 'android'，
 // 旧键形态（无 platform 段）自然 miss、不误命中。
 export function planKey({ caseId, stepText, serial = 'unknown', appVersion = 'unknown', platform = 'android' } = {}) {
@@ -54,8 +55,8 @@ export function createPlanCache(stateDir, { maxEntries = 200 } = {}) {
   return {
     get: (key) => map.get(key) ?? null,
     put(key, call) {
-      // call: { tool, params, plan? } —— plan 为该步完整工具调用序列（多调用步整体回放，
-      // 多调用步整体回放）；无 plan 时退化为单调用。
+      // call: { tool, params, plan? } —— plan 为该步完整工具调用序列
+      // （多调用步整体回放）；无 plan 时退化为单调用。
       map.set(key, {
         tool: String(call.tool),
         params: call.params ?? {},

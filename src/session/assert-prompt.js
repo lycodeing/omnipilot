@@ -14,10 +14,11 @@ export function extractDatasetNames(text) {
 }
 
 // 采集数据集事实：行数 + 前 3 条样本（JSON 截断 200 字符/条）。
-// runId 传入时样本只取本 run 写入的行（_run 元信息）——数据集跨 run 累积，
+// runId 传入时计数与样本都只算本 run 写入的行（_run 元信息）——数据集跨 run 累积，
 // 旧 run 残留行（含历史脏行）不得作为本次断言证据（Web-S2 验收实锤：
 // 本次提取全被内容去重 written=0，store.read 回读旧 null 行导致误判）。
-// 本 run 无写入行时如实报 0 条，不回退旧行。
+// datasetWrites 留痕已统一为本 run 口径（评审 R1），但计数仍以过滤后行数为准：
+// 本 run 无写入行时如实报 0 条，绝不沿用旧 run 的累积数。
 export async function collectDatasetFacts(stepText, datasetWrites, store, runId = null) {
   const names = extractDatasetNames(stepText);
   if (!names.length) return null;
@@ -27,7 +28,8 @@ export async function collectDatasetFacts(stepText, datasetWrites, store, runId 
     let rows = [];
     try { rows = store ? await store.read(name) : []; } catch { rows = []; }
     if (runId) rows = rows.filter((r) => r?._run === runId);
-    const n = count != null ? count : rows.length;
+    // runId 在场时 n 与样本同口径（本 run 行数）；无 runId 的旧调用保持留痕计数优先
+    const n = runId ? rows.length : (count != null ? count : rows.length);
     const sample = rows.slice(0, 3).map((r) => JSON.stringify(r).slice(0, 200)).join(', ');
     parts.push(`${name}=${n}条${sample ? `，样本：[${sample}]` : ''}`);
   }

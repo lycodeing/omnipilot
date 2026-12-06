@@ -601,3 +601,178 @@ steps:
   const c = parseCaseText(yaml, { source: 't.yaml' });
   assert.equal(c.appInit.clearData, false);
 });
+
+// —— DSL 解析器拆分前的特征测试：锁定告警行号 / sleep 边界 / 续行语义 ——
+
+test('parseCaseText：appInit 未知子键与非法 launchWaitMs 的告警带子键所在行号', () => {
+  const yaml = [
+    'name: t',            // 1
+    'appInit:',           // 2
+    '  clearData: true',  // 3
+    '',                   // 4 空行跳过不截断块
+    '  # 纯注释行',        // 5 注释行跳过不截断块
+    '  bogusKey: 1',      // 6 未知子键
+    '  launchWaitMs: abc',// 7 非法值
+    'steps:',             // 8
+    '  - ai: x',          // 9
+  ].join('\n');
+  const c = parseCaseText(yaml, { source: 't.yaml' });
+  assert.deepEqual(c.appInit, { clearData: true }, '空行/注释行后的子键仍被收进块');
+  assert.deepEqual(c.warnings, [
+    't.yaml:6 appInit 未知子键 "bogusKey"，忽略',
+    't.yaml:7 appInit.launchWaitMs "abc" 无效（应为 ≥0 的数字），忽略',
+  ], '告警文案、顺序与行号逐字保持');
+  assert.equal(c.steps.length, 1, 'appInit 块结束后 steps 正常解析');
+});
+
+test('parseCaseText：appInit launchWaitMs 上限钳制 120000，负数告警', () => {
+  const c = parseCaseText('appInit:\n  launchWaitMs: 999999\nsteps:\n  - ai: x\n', { source: 't.yaml' });
+  assert.equal(c.appInit.launchWaitMs, 120000, '超上限钳到 120000');
+  const c2 = parseCaseText('appInit:\n  launchWaitMs: -5\nsteps:\n  - ai: x\n', { source: 't.yaml' });
+  assert.equal(c2.appInit.launchWaitMs, undefined);
+  assert.ok(c2.warnings.some((w) => /t\.yaml:2 appInit\.launchWaitMs "-5" 无效/.test(w)));
+});
+
+test('parseCaseText：sleep 100/101 边界——steps 形态 100 放行 101 报错；flow 形态 101 按毫秒换算并 warn', () => {
+  const ok = parseCaseText('steps:\n  - sleep: 100\n', { source: 't.yaml' });
+  assert.equal(ok.steps[0].seconds, 100);
+  assert.equal(ok.warnings.length, 0);
+  assert.throws(() => parseCaseText('steps:\n  - sleep: 101\n', { source: 't.yaml' }),
+    /t\.yaml:2 sleep 值 101 歧义（秒还是毫秒？）：秒请直接写 ≤100，毫秒请用参数行 ms: 101/);
+  const flow = parseCaseText('flow:\n  - sleep: 100\n  - sleep: 101\n', { source: 't.yaml' });
+  assert.equal(flow.steps[0].seconds, 100, 'flow 形态 100 仍按秒');
+  assert.equal(flow.steps[1].seconds, 0.101, 'flow 形态 101 按毫秒换算');
+  assert.deepEqual(flow.warnings, ['t.yaml:3 sleep 值 101 按毫秒解释为 0.101s（外部框架写法）']);
+});
+
+test('parseCaseText：sleep 非法 ms 参数只 warn 不抛错、不赋 NaN seconds', () => {
+  const c = parseCaseText('steps:\n  - sleep: 2\n    ms: abc\n', { source: 't.yaml' });
+  assert.equal(c.steps[0].seconds, 2, 'seconds 保持原值不被 NaN 污染');
+  assert.ok(c.warnings.some((w) => /t\.yaml:3 sleep 的 ms 参数 "abc" 非法（应为数值毫秒），已忽略/.test(w)));
+});
+
+test('parseCaseText：timeout 参数行挂在非 aiWaitFor 步上——保留字段但 warn 忽略（带行号）', () => {
+  const c = parseCaseText('steps:\n  - aiTap: 热榜\n    timeout: 5000\n', { source: 't.yaml' });
+  assert.equal(c.steps[0].timeout, 5000, '字段保留（兼容外部框架资产）');
+  assert.ok(c.warnings.some((w) => w === 't.yaml:3 aiTap 步骤的 timeout 参数被忽略（仅 aiWaitFor 支持）；单步/整 run 时长由 --timeout 控制'));
+});
+
+test('parseCaseText：续行文本用空格拼接；无缩进的行不算续行', () => {
+  const c = parseCaseText('steps:\n  - ai: 打开首页\n    然后点击热榜\n');
+  assert.equal(c.steps[0].text, '打开首页 然后点击热榜', '缩进续行以空格拼接');
+  const c2 = parseCaseText('steps:\n  - ai: 打开首页\n然后点击热榜\n');
+  assert.equal(c2.steps[0].text, '打开首页', '无缩进行不拼接');
+  assert.equal(c2.steps.length, 1);
+});
+
+test('parseCaseText：已知命令名出现在缩进续行报"缩进错误"', () => {
+  assert.throws(() => parseCaseText('steps:\n  - ai: 打开首页\n    aiTap: 热榜\n', { source: 't.yaml' }),
+    /t\.yaml:3 步骤命令 "aiTap:" 缩进错误/);
+});
+
+test('parseCaseText：stopOnFailure 真假字面量（false/no/off/0 → false，其余 → true）', () => {
+  for (const v of ['false', 'no', 'off', '0', 'FALSE']) {
+    const c = parseCaseText(`stopOnFailure: ${v}\nsteps:\n  - ai: x\n`);
+    assert.equal(c.stopOnFailure, false, `${v} → false`);
+  }
+  for (const v of ['true', 'yes', '随便写']) {
+    const c = parseCaseText(`stopOnFailure: ${v}\nsteps:\n  - ai: x\n`);
+    assert.equal(c.stopOnFailure, true, `${v} → true`);
+  }
+});
+
+test('parseCaseText：allowCoords 真字面量（true/yes/on/1 → true，其余 → false）', () => {
+  for (const v of ['true', 'yes', 'on', '1', 'TRUE']) {
+    const c = parseCaseText(`allowCoords: ${v}\nsteps:\n  - tap: { x: 1, y: 2 }\n`);
+    assert.equal(c.allowCoords, true, `${v} → true`);
+  }
+  const c = parseCaseText('allowCoords: 2\nsteps:\n  - ai: x\n');
+  assert.equal(c.allowCoords, false, '非真字面量 → false');
+});
+
+test('parseCaseText：顶层键只在进入 steps 之前识别（steps 内的 name: 行是续行文本）', () => {
+  const c = parseCaseText('name: 外层\nsteps:\n  - ai: 任务\n    name: 内层\n');
+  assert.equal(c.name, '外层');
+  assert.equal(c.steps[0].name, '内层', 'name 是 ai 步的合法参数（PARAM_KEYS），落字段而非改 caseObj.name');
+});
+
+// —— buildToolCall 直接特征测试：表驱动重构前锁定各类型参数映射 ——
+
+test('buildToolCall：aiInput value 缺省为空串且必须保留（不被当空值剔除）', () => {
+  assert.deepEqual(buildToolCall({ type: 'aiInput', text: '搜索框' }),
+    { tool: 'input', params: { target: '搜索框', value: '' } });
+  assert.deepEqual(buildToolCall({ type: 'aiInput', text: '搜索框', value: '', clear: 'false' }),
+    { tool: 'input', params: { target: '搜索框', value: '', clear: false } });
+});
+
+test('buildToolCall：aiLongPress durationMs 数值化；非法值现行为保留 NaN（特征锁定，非期望语义）', () => {
+  assert.deepEqual(buildToolCall({ type: 'aiLongPress', text: '图标', durationMs: '1500' }),
+    { tool: 'long_press', params: { target: '图标', durationMs: 1500 } });
+  assert.deepEqual(buildToolCall({ type: 'aiLongPress', text: '图标' }),
+    { tool: 'long_press', params: { target: '图标' } });
+  // 现行为：num('abc')=NaN，NaN != null 为 true → durationMs: NaN 被保留。
+  // 纯重构不改此语义；是否过滤 NaN 属功能决策，另行评审。
+  const call = buildToolCall({ type: 'aiLongPress', text: '图标', durationMs: 'abc' });
+  assert.ok(Object.hasOwn(call.params, 'durationMs'), 'NaN 现行为不省略');
+  assert.ok(Number.isNaN(call.params.durationMs));
+});
+
+test('buildToolCall：aiKeyboardPress keyName 优先于 text', () => {
+  assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: '回车' }),
+    { tool: 'key', params: { name: '回车' } });
+  assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: '回车', keyName: 'enter' }),
+    { tool: 'key', params: { name: 'enter' } });
+});
+
+test('buildToolCall：aiScroll max 优先于历史别名 maxScrolls；direction 兜底链', () => {
+  assert.deepEqual(buildToolCall({ type: 'aiScroll', max: 3, maxScrolls: 9 }),
+    { tool: 'scroll', params: { direction: 'down', max: 3 } }, 'max 压过 maxScrolls');
+  assert.deepEqual(buildToolCall({ type: 'aiScroll', maxScrolls: 9 }),
+    { tool: 'scroll', params: { direction: 'down', max: 9 } });
+  assert.deepEqual(buildToolCall({ type: 'aiScroll', text: '向上翻' }),
+    { tool: 'scroll', params: { direction: '向上翻' } }, 'direction 缺省时用 text');
+  assert.deepEqual(buildToolCall({ type: 'aiScroll' }),
+    { tool: 'scroll', params: { direction: 'down' } }, '全缺省兜底 down');
+});
+
+test('buildToolCall：aiTapEach verify 只有显式假字面量才 false；maxRounds 钳制与非有限省略', () => {
+  const base = { type: 'aiTapEach', rows: 're:Q' };
+  assert.deepEqual(buildToolCall({ ...base, verify: 'no' }).params.verify, false);
+  assert.deepEqual(buildToolCall({ ...base, verify: 'OFF' }).params.verify, false);
+  assert.deepEqual(buildToolCall({ ...base, verify: 'true' }).params.verify, true);
+  assert.deepEqual(buildToolCall({ ...base, verify: '随便' }).params.verify, true, '任意非假字面量 → true');
+  assert.ok(!Object.hasOwn(buildToolCall(base).params, 'verify'), 'verify 缺省省略');
+  assert.deepEqual(buildToolCall({ ...base, maxRounds: '0' }).params.maxRounds, 1, '下限钳到 1');
+  assert.deepEqual(buildToolCall({ ...base, maxRounds: '2.9' }).params.maxRounds, 2, 'trunc 取整');
+  assert.ok(!Object.hasOwn(buildToolCall({ ...base, maxRounds: 'abc' }).params, 'maxRounds'), '非有限数省略');
+  assert.deepEqual(buildToolCall({ ...base, verifyColor: 255, profile: 'p1' }).params,
+    { rows: 're:Q', verifyColor: '255', profile: 'p1' }, 'verifyColor/profile String 化');
+});
+
+test('buildToolCall：launch clean 布尔化、appId 兜底 text；terminate 三级兜底', () => {
+  assert.deepEqual(buildToolCall({ type: 'launch', text: 'com.x', clean: 'yes' }),
+    { tool: 'launch', params: { appId: 'com.x', clean: true } });
+  assert.deepEqual(buildToolCall({ type: 'launch', appId: 'com.a', text: 'com.b' }),
+    { tool: 'launch', params: { appId: 'com.a' } }, 'appId 优先');
+  assert.deepEqual(buildToolCall({ type: 'terminate', package: 'com.p', text: 'com.t' }),
+    { tool: 'terminate', params: { packageName: 'com.p' } }, 'package 次优先');
+  assert.deepEqual(buildToolCall({ type: 'terminate', text: 'com.t' }),
+    { tool: 'terminate', params: { packageName: 'com.t' } });
+});
+
+test('buildToolCall：params 键序与 JSON.stringify 输出稳定（recorder/计划缓存存 params 原样）', () => {
+  const call = buildToolCall({ type: 'aiTapEach', profile: 'p', verifyColor: '#fff', verify: 'false', maxRounds: '3', stopWhen: 'text=提交', tap: 'text=a', rows: 're:Q' });
+  assert.deepEqual(Object.keys(call.params), ['rows', 'tap', 'stopWhen', 'maxRounds', 'verify', 'verifyColor', 'profile']);
+  const scroll = buildToolCall({ type: 'aiScroll', max: 2, until: 'text=x', distancePct: 50, direction: 'up' });
+  assert.deepEqual(Object.keys(scroll.params), ['direction', 'distancePct', 'until', 'max']);
+});
+
+test('buildToolCall：非引擎步与缺坐标 tap 返回 null', () => {
+  assert.equal(buildToolCall(null), null);
+  assert.equal(buildToolCall({}), null);
+  assert.equal(buildToolCall({ type: 'aiAssert', text: 'x' }), null);
+  assert.equal(buildToolCall({ type: 'aiQuery', text: 'x' }), null);
+  assert.equal(buildToolCall({ type: 'aiWaitFor', text: 'x' }), null);
+  assert.equal(buildToolCall({ type: 'net', profile: 'off' }), null);
+  assert.equal(buildToolCall({ type: 'tap', x: 'abc', y: 2 }), null, '坐标非有限数不走 point_tap');
+});

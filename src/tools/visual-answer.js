@@ -10,32 +10,40 @@
 import { compressForContext } from '../image/png.js';
 import { decodePng, pixelAt, isBlueish, isColorish, parseHexColor } from '../device/png.js';
 
-// 解析 VLM 回复：容忍代码围栏/前后杂文；返回 { kind: 'answer'|'done'|'scroll'|'invalid', row, option, bbox }
-export function parseVisualReply(raw) {
-  let text = String(raw ?? '').trim();
-  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  if (fence) text = fence[1].trim();
-  const brace = text.indexOf('{');
-  if (brace >= 0) text = text.slice(brace, text.lastIndexOf('}') + 1); // 掐头去尾：VLM 常在 JSON 前后带解释性杂文
-  let obj = null;
-  try { obj = JSON.parse(text); } catch {
-    // 兜底：杂文里含示例花括号时，首个 { 到最后一个 } 的切片可能非法——
-    // 从每个 '{' 起尝试「平衡截断」解析，取第一个成功的
-    for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-      let depth = 0; let end = -1; let inStr = false; let esc = false;
-      for (let i = start; i < text.length; i++) {
-        const ch = text[i];
-        if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
-        if (ch === '"') inStr = true;
-        else if (ch === '{') depth++;
-        else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
-      }
-      if (end < 0) break;
-      try { obj = JSON.parse(text.slice(start, end)); break; } catch { /* 试下一个起点 */ }
+// 从 start 处的 '{' 起找配对 '}' 的下一位置（跳过字符串字面量与转义）；找不到返回 -1。
+function findBalancedEnd(text, start) {
+  let depth = 0; let inStr = false; let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
     }
-    if (!obj || typeof obj !== 'object') return { kind: 'invalid', row: '', option: '', bbox: null };
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return i + 1; }
   }
-  if (!obj || typeof obj !== 'object') return { kind: 'invalid', row: '', option: '', bbox: null };
+  return -1;
+}
+
+// 兜底提取：杂文里含示例花括号时，首个 { 到最后一个 } 的切片可能非法——
+// 从每个 '{' 起做平衡截断再 parse，取第一个成功的对象；全部失败返回 null。
+function extractFirstBalancedJson(text) {
+  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+    const end = findBalancedEnd(text, start);
+    if (end < 0) break; // 此起点未闭合，后续起点更不可能闭合
+    try { return JSON.parse(text.slice(start, end)); } catch { /* 试下一个起点 */ }
+  }
+  return null;
+}
+
+const invalidReply = () => ({ kind: 'invalid', row: '', option: '', bbox: null });
+
+// done / scroll / answer 三态归一：done===true 先判；bbox 须为全有限数字数组，否则视为无 bbox → scroll。
+function normalizeReply(obj) {
+  if (!obj || typeof obj !== 'object') return invalidReply();
   if (obj.done === true) return { kind: 'done', row: '', option: '', bbox: null };
   const bbox = Array.isArray(obj.bbox) && obj.bbox.every((v) => typeof v === 'number' && Number.isFinite(v)) ? obj.bbox : null;
   if (obj.scroll === true || !bbox) return { kind: 'scroll', row: String(obj.row ?? ''), option: '', bbox: null };
@@ -45,6 +53,18 @@ export function parseVisualReply(raw) {
     option: String(obj.option ?? ''),
     bbox,
   };
+}
+
+// 解析 VLM 回复：容忍代码围栏/前后杂文；返回 { kind: 'answer'|'done'|'scroll'|'invalid', row, option, bbox }
+export function parseVisualReply(raw) {
+  let text = String(raw ?? '').trim();
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fence) text = fence[1].trim();
+  const brace = text.indexOf('{');
+  if (brace >= 0) text = text.slice(brace, text.lastIndexOf('}') + 1); // 掐头去尾：VLM 常在 JSON 前后带解释性杂文
+  let obj = null;
+  try { obj = JSON.parse(text); } catch { obj = extractFirstBalancedJson(text); }
+  return normalizeReply(obj);
 }
 
 // 选项中心点变为选中色的像素校验（3×3 采样）：busy 态下唯一可靠的 tap 回执
@@ -76,7 +96,7 @@ function buildPrompt(coordHint, doneDesc) {
 }
 
 // 主循环。deps: { device, chat, strategy, maxRounds, verify, verifyColor, settleMs, onQuestion, log }
-// strategy：coord registry 的 resolveStrategy(modelCfg.family) 结果（toPixels/describeForPrompt）。
+// strategy：coord registry 的 resolveStrategyForModel(modelCfg.family, modelCfg.name) 结果（toPixels/describeForPrompt）。
 // 返回与 device.tapEachRow 同构：{ rounds, taps, verified, unverified, done, bottom, error, answers }
 export async function runVisualAnswer(deps) {
   const { device, chat, strategy, maxRounds = 60, verify = true, verifyColor = 'auto', settleMs = 700, doneTexts = null, onQuestion = null, log = () => {} } = deps;
@@ -89,8 +109,24 @@ export async function runVisualAnswer(deps) {
     return result;
   }
   const coordHint = strategy?.describeForPrompt?.() ?? 'bbox 归一化到 0-1000（左上角为原点）';
-  // toPixels 是策略对象的方法（内部读 this 状态），必须 method 调用——解构会丢 this
-  const toPixels = (bboxStr, sz) => (strategy ? strategy.toPixels(bboxStr, sz ?? size) : null);
+  // toPixels 是策略对象的方法（内部读 this 状态），必须 method 调用——解构会丢 this。
+  // 模型看到的是压缩图（maxWidth=720），绝对像素族回的是压缩图坐标——先在压缩图
+  // 值域换算，再按 设备/压缩图 比例还原（与 locate.js runVlmFallback 同款）；归一化族
+  // 与图尺寸无关，两条路径数学等价。imageSize 由调用处随压缩结果传入。
+  const toPixels = (bboxStr, imageSize) => {
+    if (!strategy) return null;
+    const prepared = imageSize && imageSize.w > 0 && imageSize.h > 0 ? imageSize : size;
+    const conv = strategy.toPixels(bboxStr, prepared);
+    if (conv && (conv.bounds || conv.center)) {
+      const rescaleX = size.w / prepared.w;
+      const rescaleY = size.h / prepared.h;
+      if (rescaleX !== 1 || rescaleY !== 1) {
+        if (conv.bounds) conv.bounds = conv.bounds.map((value, index) => Math.round(value * (index % 2 === 0 ? rescaleX : rescaleY)));
+        if (conv.center) conv.center = [Math.round(conv.center[0] * rescaleX), Math.round(conv.center[1] * rescaleY)];
+      }
+    }
+    return conv;
+  };
   // 完成判定参考按钮：profile.doneTexts 可注入（如英文问卷 Submit/Next），
   // 缺省维持内置中文措辞——场景类型知识走 profile 数据，不焊死在 prompt 里
   const doneDesc = doneTexts?.length ? `完成判定参考按钮：${doneTexts.join('、')}` : '提交/下一页按钮（如"立即提交"）';
@@ -103,15 +139,12 @@ export async function runVisualAnswer(deps) {
     result.rounds = round;
     let shot;
     try { shot = await device.screencap(); } catch (e) { result.error = `截屏失败: ${e?.message ?? e}`; return result; }
-    // （screencap 已守卫）
     let c;
     try { c = await compressForContext(shot.buffer, { maxWidth: 720, quality: 75 }); } catch (e) { result.error = `截图压缩失败: ${e?.message ?? e}`; return result; }
-    // （compress 已守卫）
     let raw = '';
     try {
       raw = await chat(prompt, { images: [{ type: 'image', data: c.buffer.toString('base64'), mimeType: c.mimeType }] });
     } catch (e) { result.error = `VLM 调用失败: ${e?.message ?? e}`; return result; }
-    // （chat 已守卫）
     const reply = parseVisualReply(raw);
     if (reply.kind === 'invalid') { result.error = `VLM 回复无法解析: ${String(raw).slice(0, 80)}`; return result; }
     if (reply.kind === 'done') { result.done = true; log(`VLM 判定全部已答（提交按钮可见）`); return result; }
@@ -126,11 +159,10 @@ export async function runVisualAnswer(deps) {
         const raw2 = await chat(prompt, { images: [{ type: 'image', data: c2.buffer.toString('base64'), mimeType: c2.mimeType }] });
         const r2 = parseVisualReply(raw2);
         if (r2.kind === 'answer') {
-          const conv = strategy.toPixels(Array.isArray(r2.bbox) ? r2.bbox.join(' ') : '', size);
+          const conv = toPixels(Array.isArray(r2.bbox) ? r2.bbox.join(' ') : '', { w: c2.width, h: c2.height });
           if (!conv?.center) {
-            // 与主路径同一失败语义：VLM 给了 answer 但 bbox 换算失败 → 硬失败。
-            // 原实现静默落到 result.bottom = true（"滚到底了"），上层据此算出
-            // ok:true / done:false / bottom:true ——模型看到"成功到底"而实际是换算 bug。
+            // 与主路径同一失败语义：VLM 给了 answer 但 bbox 换算失败 → 硬失败，
+            // 不能静默当作"滚到底了"（bottom:true 会让上层误判成功）。
             result.error = 'bbox 无法换算为屏幕坐标（scroll 兜底路径）';
             return result;
           }
@@ -161,7 +193,7 @@ export async function runVisualAnswer(deps) {
     // —— answer：像素换算 + tap + 蓝检（条件原地补 tap）——
     // VLM bbox 有 ±几十 px 抖动：首击后蓝检（scroll-into-view 竞态复检一次），
     // 未蓝则上偏二击再检；仍未蓝记 unverified（下一轮 VLM 复核，same-row 计数兜底挂死）
-    const conv = toPixels(Array.isArray(reply.bbox) ? reply.bbox.join(' ') : '', size);
+    const conv = toPixels(Array.isArray(reply.bbox) ? reply.bbox.join(' ') : '', { w: c.width, h: c.height });
     if (!conv?.center) { result.error = `bbox 无法换算: ${JSON.stringify(reply.bbox)}`; return result; }
     const chipH = Array.isArray(conv.bounds) ? Math.max(20, conv.bounds[3] - conv.bounds[1]) : 60;
     let tapsHere = 0;
