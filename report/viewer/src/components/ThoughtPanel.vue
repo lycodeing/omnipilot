@@ -44,7 +44,9 @@ function openScreenshot() {
 }
 
 // ---- 断言判定 ----
-const assertVerdict = computed(() => parseAssertVerdict(thought.value))
+// V1：assertions[].passed 是权威判定（引擎已落账），把 {task, assertions} 传给
+// parseAssertVerdict 走权威匹配；无权威断言时内部回退 thought 关键词（口径与引擎一致）。
+const assertVerdict = computed(() => parseAssertVerdict(thought.value, { task: props.task, assertions: props.assertions }))
 const matchedAssertion = computed(() => {
   if (!assertVerdict.value || !assertVerdict.value.reason) return null
   return props.assertions.find((a) => a && a.reason && thought.value.includes(a.reason)) || null
