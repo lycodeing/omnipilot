@@ -664,6 +664,8 @@ test('特征：ai 步续作循环——短回复含「完成」即停，催促�
   assert.equal(session.calls.length, 2, '初始 prompt + 1 轮催促；第 2 轮回复「完成」即停');
   assert.ok(session.calls[1].text.includes('一轮并行 tap'), 'batch:true 用并行话术');
   assert.ok(session.calls[1].text.includes('继续执行：逐题作答直到全部完成'), '催促重发任务文本');
+  assert.ok(session.calls[1].text.includes('先点开触发、待选项展开后再选'), 'batch 话术含状态控件时序护栏（防下拉触发与选项并行点空）');
+  assert.ok(session.calls[1].text.includes('不要重复空点翻页'), 'batch 话术含翻页前校验护栏（防必填漏答反复空点翻页）');
   assert.equal(puts.length, 0, '发生过续作催促的步不写计划缓存');
 });
 
@@ -674,6 +676,8 @@ test('特征：ai 步续作循环——batch 缺省（显式 maxRounds）用逐�
   await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
   assert.equal(session.calls.length, 2, 'BLOCKED 同义结束');
   assert.ok(session.calls[1].text.includes('逐个处理：每轮只处理**一个**待办项'), '显式声明 batch 缺省 = 逐个处理');
+  assert.ok(session.calls[1].text.includes('先点开触发、待选项展开后再选'), '逐个话术含状态控件时序护栏');
+  assert.ok(session.calls[1].text.includes('不要重复空点翻页'), '逐个话术含翻页前校验护栏');
 });
 
 test('特征：${var} 逐步插值——运行期写入的变量对后续步骤生效', async (t) => {
