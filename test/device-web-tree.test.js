@@ -364,3 +364,99 @@ test('textbox：无 DOM 锚点时 text 为空（value 不可知），name 仍归
   assert.equal(node.text, '');
   assert.equal(node.contentDesc, '孤框');
 });
+
+// —— 评审修复回归（W2）：password 框明文不得进树（uitree/ui_dump/readText 泄露面）——
+// 口径对齐 android/input.js:93：等长 • 掩码；掩码长度入 hash，输入前后变化判定不丢。
+
+test('password 节点：text 为等长 • 掩码，不落 DOM 明文（W2）', () => {
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const anchors = [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: 'S3cret!Pwd#2026', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const node = mapAriaTree(aria, anchors)[0];
+  assert.equal(node.password, true);
+  assert.equal(node.text, '•'.repeat('S3cret!Pwd#2026'.length), 'password 节点 text 须是等长掩码');
+  assert.ok(!JSON.stringify(node).includes('S3cret'), '序列化产物（ui_dump/uitree 同源）不得含明文');
+});
+
+test('password 节点：a11y children 携带明文 value 时同样掩码（playwright 把 input.value 放进 children）', () => {
+  // coreBundle：HTMLInputElement → children=[element.value]；无 DOM 锚点对齐时明文会经
+  // 裸字符串归并/行内拼接进父 text——password 节点的文本子片段必须一并掩码。
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 }, children: ['明文密码XYZ'] }];
+  const anchors = [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: '明文密码XYZ', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const nodes = mapAriaTree(aria, anchors);
+  assert.ok(!JSON.stringify(nodes).includes('明文密码XYZ'), '整棵树序列化不得含明文');
+  assert.equal(nodes[0].text, '•'.repeat('明文密码XYZ'.length));
+});
+
+test('password 节点：锚点未对齐（box 漂移）时按 role+name 启发式识别，children 明文片段仍掩码', () => {
+  // SPA 重渲染瞬间 a11y box 与 DOM 锚点 box 可能错位 → password 标记丢失；
+  // playwright coreBundle：input[type=password] 无专用 role 映射 → 兜底 textbox，
+  // 且 children=[element.value]（明文）。无名 textbox 的文本子片段即输入值——
+  // 无法区分密码框与普通框时保守掩码（宁可多掩码，不可漏明文）。
+  const aria = [{ role: 'textbox', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 }, children: ['孤儿明文ABC'] }];
+  const nodes = mapAriaTree(aria, []);
+  assert.ok(!JSON.stringify(nodes).includes('孤儿明文ABC'), '无锚点时明文片段须丢弃或掩码，不得原样进树');
+});
+
+test('password 掩码长度入 hash：输入前后（长度变化）hash 必变，等长换值 hash 不变（不泄长度外信息）', () => {
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const mk = (value) => [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value, box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const empty = treeHash(mapAriaTree(aria, mk('')));
+  const short = treeHash(mapAriaTree(aria, mk('abc')));
+  const long = treeHash(mapAriaTree(aria, mk('abcdef')));
+  const sameLenOther = treeHash(mapAriaTree(aria, mk('xyz')));
+  assert.notEqual(short, empty, '空→有输入 hash 必变（waitIdle/screen_diff 基础）');
+  assert.notEqual(long, short, '长度变化 hash 必变');
+  assert.equal(sameLenOther, short, '等长掩码串相同 → hash 相同（明文不入 hash）');
+});
+
+test('非 password 值型控件不受影响：text 仍是 DOM 明文 value（只脱敏密码框）', () => {
+  const aria = [{ role: 'textbox', name: '搜索', ref: 'e1', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  const anchors = [{ id: 'kw', testid: '', ariaLabel: '搜索', password: false, value: '普通关键词', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  assert.equal(mapAriaTree(aria, anchors)[0].text, '普通关键词');
+});
+
+// collectDomAnchorsInPage 是 page.evaluate 注入函数（自包含），用最小假 DOM 直接执行验证采集侧。
+function withFakeDom(elements, fn) {
+  const previous = globalThis.document;
+  globalThis.document = { querySelectorAll: () => elements };
+  try { return fn(); } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
+
+function fakeInput({ id = '', type = 'text', value = '', rect = { x: 10, y: 10, width: 150, height: 20 } } = {}) {
+  return {
+    tagName: 'INPUT', id, type, value,
+    getAttribute: () => null,
+    getBoundingClientRect: () => rect,
+    textContent: '',
+  };
+}
+
+test('collectDomAnchorsInPage：password 输入框采集侧即掩码，明文不出页面（W2 源头脱敏）', async () => {
+  const { collectDomAnchorsInPage } = await import('../src/device/web/tree.js');
+  const anchors = withFakeDom([
+    fakeInput({ id: 'pwd', type: 'password', value: 'S3cret!Pwd#2026' }),
+    fakeInput({ id: 'user', type: 'text', value: 'alice' }),
+  ], () => collectDomAnchorsInPage());
+  const pwd = anchors.find((a) => a.id === 'pwd');
+  const user = anchors.find((a) => a.id === 'user');
+  assert.equal(pwd.password, true);
+  assert.equal(pwd.value, '•'.repeat('S3cret!Pwd#2026'.length), '采集侧 value 须是等长掩码（evaluate 返回值即跨进程边界）');
+  assert.ok(!JSON.stringify(anchors).includes('S3cret'), '锚点表整体不得含明文');
+  assert.equal(user.password, false);
+  assert.equal(user.value, 'alice', '非密码框不受影响');
+});
+
+test('collectDomAnchorsInPage：type 大小写不敏感（PASSWORD/Password 同样掩码）', async () => {
+  const { collectDomAnchorsInPage } = await import('../src/device/web/tree.js');
+  const anchors = withFakeDom([
+    fakeInput({ id: 'p1', type: 'PASSWORD', value: '秘密甲' }),
+    fakeInput({ id: 'p2', type: 'Password', value: '秘密乙' }),
+  ], () => collectDomAnchorsInPage());
+  for (const a of anchors) {
+    assert.equal(a.password, true);
+    assert.equal(a.value, '•'.repeat(3));
+  }
+});

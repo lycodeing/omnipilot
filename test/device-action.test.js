@@ -67,20 +67,101 @@ test('scrollDistancePoints：距离换算 + 方向 + 避开通知栏安全区（
   const [uf, ut] = scrollDistancePoints('up', size, 50);
   assert.ok(ut[1] < uf[1], 'up：终点 y 小于起点 y');
   assert.ok(uf[1] <= Math.round(size.h * 0.88), `up 起点 y=${uf[1]} 应 ≤ 0.88h（避开底部手势区）`);
-  // 各比例都在安全区内
-  for (const pct of [25, 50, 75, 100]) {
+  // 各比例都在安全区内（D9 归一后 pct≤76 位移不超过安全区跨度；pct>76 见下方专项用例）
+  for (const pct of [25, 50, 75]) {
     const [f, t] = scrollDistancePoints('down', size, pct);
     assert.ok(f[1] >= Math.round(size.h * 0.12) && t[1] <= Math.round(size.h * 0.88),
       `${pct}%：起止点应在 [0.12h, 0.88h] 内（f=${f[1]} t=${t[1]}）`);
   }
 });
 
-test('scrollDistancePoints：down 100% 位移不超出安全区', async () => {
+test('scrollDistancePoints：down 100% 位移=整屏高且起止点在屏幕内（D9 归一）', async () => {
   const { scrollDistancePoints } = await import('../src/device/android/action.js');
   const size = { w: 1080, h: 2400 };
   const [f, t] = scrollDistancePoints('down', size, 100);
-  assert.ok(t[1] - f[1] <= Math.round(size.h * 0.88) - Math.round(size.h * 0.12), '位移不超过安全区跨度');
-  assert.ok(t[1] <= Math.round(size.h * 0.90), `终点 ${t[1]} 不越界`);
+  // 旧语义按安全区跨度换算（100%→0.76h），与工具描述「整屏=100」及 web 不一致；
+  // 归一后 100% 位移=整屏高，安全区放不下时钳到屏幕全幅（保位移优先）。
+  assert.equal(t[1] - f[1], size.h, '100% 位移应等于整屏高');
+  assert.ok(f[1] >= 0 && t[1] <= size.h, `起止点在屏幕内（f=${f[1]} t=${t[1]}）`);
+});
+
+// —— D9 回归：distancePct 语义统一为「整屏百分比」，与 web wheelOnce 同口径 ——
+// 旧实现按安全区跨度（0.76h）换算，distancePct=100 实际只位移 76% 屏高，
+// 与工具描述「整屏=100」及 web 的 100% 视口不一致。归一后位移 = round(h*pct/100)，
+// 手势以中心对称展开并整体平移进安全区 [0.12h, 0.88h]（钳制不缩短位移）。
+
+test('scrollDistancePoints：distancePct=100 位移=整屏高（与 web 100% 视口一致）', async () => {
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
+  const size = { w: 1080, h: 2400 };
+  for (const dir of ['up', 'down']) {
+    const [f, t] = scrollDistancePoints(dir, size, 100);
+    assert.equal(Math.abs(t[1] - f[1]), size.h, `${dir} 100% 应位移整屏高 ${size.h}px`);
+  }
+  for (const dir of ['left', 'right']) {
+    const [f, t] = scrollDistancePoints(dir, size, 100);
+    assert.equal(Math.abs(t[0] - f[0]), size.w, `${dir} 100% 应位移整屏宽 ${size.w}px`);
+  }
+});
+
+test('scrollDistancePoints：各比例位移=round(尺寸*pct/100)，与 web wheel 增量同值', async () => {
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
+  const size = { w: 1080, h: 2400 };
+  // web wheelOnce：deltaY = round(h*pct/100)、deltaX = round(w*pct/100)
+  for (const pct of [25, 30, 50, 60, 75]) {
+    const [df, dt] = scrollDistancePoints('down', size, pct);
+    assert.equal(dt[1] - df[1], Math.round((size.h * pct) / 100), `down ${pct}% 位移应与 web deltaY 一致`);
+    const [uf, ut] = scrollDistancePoints('up', size, pct);
+    assert.equal(uf[1] - ut[1], Math.round((size.h * pct) / 100), `up ${pct}% 位移应与 web deltaY 一致`);
+    const [rf, rt] = scrollDistancePoints('right', size, pct);
+    assert.equal(rt[0] - rf[0], Math.round((size.w * pct) / 100), `right ${pct}% 位移应与 web deltaX 一致`);
+    const [lf, lt] = scrollDistancePoints('left', size, pct);
+    assert.equal(lf[0] - lt[0], Math.round((size.w * pct) / 100), `left ${pct}% 位移应与 web deltaX 一致`);
+  }
+});
+
+test('scrollDistancePoints：归一后手势仍避开通知栏/手势区且在屏幕内', async () => {
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
+  const size = { w: 1080, h: 2400 };
+  const vLo = Math.round(size.h * 0.12), vHi = Math.round(size.h * 0.88);
+  const hLo = Math.round(size.w * 0.05), hHi = Math.round(size.w * 0.95);
+  // pct ≤ 76 时位移不超过安全区跨度，起止点必须都落在 [0.12h, 0.88h] 内
+  for (const pct of [1, 25, 50, 60, 75, 76]) {
+    for (const dir of ['up', 'down']) {
+      const [f, t] = scrollDistancePoints(dir, size, pct);
+      assert.ok(f[1] >= vLo && f[1] <= vHi && t[1] >= vLo && t[1] <= vHi,
+        `${dir} ${pct}%：起止点应在安全区内（f=${f[1]} t=${t[1]}）`);
+    }
+  }
+  // pct > 76 时安全区物理上放不下整段位移：整体平移后允许越出安全区，但必须仍在屏幕全幅内
+  for (const pct of [90, 100]) {
+    for (const dir of ['up', 'down']) {
+      const [f, t] = scrollDistancePoints(dir, size, pct);
+      assert.ok(f[1] >= 0 && f[1] <= size.h && t[1] >= 0 && t[1] <= size.h,
+        `${dir} ${pct}%：起止点必须在屏幕内（f=${f[1]} t=${t[1]}）`);
+    }
+    for (const dir of ['left', 'right']) {
+      const [f, t] = scrollDistancePoints(dir, size, pct);
+      assert.ok(f[0] >= 0 && f[0] <= size.w && t[0] >= 0 && t[0] <= size.w,
+        `${dir} ${pct}%：起止点必须在屏幕内（f=${f[0]} t=${t[0]}）`);
+    }
+  }
+  // 横向小比例同样在安全区内
+  for (const pct of [25, 50, 90]) {
+    for (const dir of ['left', 'right']) {
+      const [f, t] = scrollDistancePoints(dir, size, pct);
+      assert.ok(f[0] >= hLo && f[0] <= hHi && t[0] >= hLo && t[0] <= hHi,
+        `${dir} ${pct}%：横向起止点应在安全区内（f=${f[0]} t=${t[0]}）`);
+    }
+  }
+});
+
+test('scrollDistancePoints：非法 distancePct 钳到 [1,100]（0/负值不产生同点误触）', async () => {
+  const { scrollDistancePoints } = await import('../src/device/android/action.js');
+  const size = { w: 1080, h: 2400 };
+  const [f0, t0] = scrollDistancePoints('down', size, 0);
+  assert.ok(t0[1] > f0[1], '0 钳到 1%，起止点不得重合（同点 swipe ≈ 误触点击）');
+  const [f200, t200] = scrollDistancePoints('down', size, 200);
+  assert.equal(t200[1] - f200[1], size.h, '200 钳到 100%');
 });
 
 

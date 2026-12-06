@@ -6,9 +6,57 @@
 // 原有 4 个策略类保留向后兼容，内部委托给 CoordinateCodec。
 
 // ─── 通用输入清洗 ──────────────────────────────────────────────────────────
+/** 坐标 JSON 回复的公认主键（各家族 spec.resultKey 的并集）：按键提取，杜绝键名数字污染 */
+const COORDINATE_JSON_KEYS = ['bbox_2d', 'box_2d', 'bbox', 'point'];
+
+/**
+ * 从字符串中剥 markdown 围栏并截取首个 JSON 对象/数组片段（与 locate-protocol 同款容错）。
+ * 只认完整合法的 JSON——纯文本数字列表（"[270, 600]" 之外的 "270 600"）返回 null，
+ * 由调用方回退正则数字提取。
+ * @param {string} text - 模型原始文本
+ * @returns {*|null} 解析出的 JSON 值；无有效 JSON 返回 null
+ */
+function extractCoordinateJson(text) {
+  const withoutFences = text.replace(/```(?:json|xml)?/gi, '').trim();
+  try {
+    return JSON.parse(withoutFences);
+  } catch { /* 整体不是纯 JSON，继续尝试截取片段 */ }
+  const objectStart = withoutFences.indexOf('{');
+  const objectEnd = withoutFences.lastIndexOf('}');
+  if (objectStart !== -1 && objectEnd > objectStart) {
+    try {
+      return JSON.parse(withoutFences.slice(objectStart, objectEnd + 1));
+    } catch { /* 对象片段也无效 */ }
+  }
+  return null;
+}
+
+/**
+ * 在已解析 JSON 对象中按公认坐标主键提取数值数组。
+ * 键名里的数字（bbox_2d 的 "2"）绝不进坐标——这正是 D13 盲抓正则的错位根源。
+ * @param {object} obj - 已解析 JSON 对象
+ * @returns {number[]|null} 坐标数组；未命中任何主键返回 null（调用方决定兜底）
+ */
+function numbersByCoordinateKey(obj) {
+  for (const key of COORDINATE_JSON_KEYS) {
+    if (Object.hasOwn(obj, key)) {
+      const value = obj[key];
+      // 主键显式 null / 空数组 = not-found（批量接地协议 {"i":n,"bbox":null} 同款）：
+      // 返回空数组截断兜底，不得把 null→0 或盲抓 i/error 文案里的数字当坐标
+      if (value == null) return [];
+      if (Array.isArray(value)) {
+        return value.flat(Infinity).map(Number).filter(Number.isFinite);
+      }
+      if (typeof value === 'object') return toNumbers(value);
+    }
+  }
+  return null;
+}
+
 /**
  * 从模型原始响应中提取数字数组。
- * 支持数组、对象（{x1,y1,x2,y2} / {x,y}）、字符串（正则抓数字）。
+ * 优先解析 JSON 键值（bbox_2d/box_2d/bbox/point 及 {x1,y1,x2,y2}/{x,y}），
+ * 仅在纯文本（非 JSON）时回退正则数字提取——避免把键名/解释文案里的数字当坐标。
  * @param {*} raw - 模型原始返回值
  * @returns {number[]} 有限数字数组
  */
@@ -16,12 +64,18 @@ export function toNumbers(raw) {
   if (raw == null) return [];
   if (Array.isArray(raw)) return raw.flat(Infinity).map(Number).filter(Number.isFinite);
   if (typeof raw === 'object') {
+    const byKey = numbersByCoordinateKey(raw);
+    if (byKey) return byKey;
     const obj = raw;
     if (['x1', 'y1', 'x2', 'y2'].every((key) => key in obj)) return [obj.x1, obj.y1, obj.x2, obj.y2].map(Number);
     if ('x' in obj && 'y' in obj) return [obj.x, obj.y].map(Number);
     return toNumbers(Object.values(obj));
   }
   if (typeof raw === 'string') {
+    // JSON 回复（含围栏/前后解释文字包裹）：按键值提取，不盲抓
+    const payload = extractCoordinateJson(raw);
+    if (payload != null && typeof payload === 'object') return toNumbers(payload);
+    // 纯文本：回退正则数字提取（兼容 "270 600 540 1200" 等旧形态）
     const matches = raw.match(/-?\d+(?:\.\d+)?/g);
     return matches ? matches.map(Number) : [];
   }

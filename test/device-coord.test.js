@@ -66,7 +66,8 @@ test('越界检测：换算后不在屏幕内 → inScreen=false（§5.5.2 越�
 test('registry：family → 策略映射（含前缀匹配与自定义注册）', () => {
   assert.equal(resolveStrategy('glm-4.6v').name, 'normalized_1000_xy');
   assert.equal(resolveStrategy('qwen3-vl').name, 'normalized_1000_xy');
-  assert.equal(resolveStrategy('qwen2.5-vl').name, 'normalized_1000_xy');
+  // D11 修复：qwen2.5-vl 属 legacy 世代（绝对像素），最长前缀匹配不得命中短键 qwen
+  assert.equal(resolveStrategy('qwen2.5-vl').name, 'absolute_pixel');
   assert.equal(resolveStrategy('deepseek-vl2').name, 'normalized_1000_xy');
   assert.equal(resolveStrategy('doubao-1.5-vision-pro').name, 'normalized_1000_xy');
   assert.equal(resolveStrategy('kimi-latest').name, 'normalized_unit_point');
