@@ -89,6 +89,35 @@ test('encodeJpeg：MCU 交错正确（4:2:0 回归）——纯色块解码后不
   assert.ok(jpg.length > 200);
 });
 
+// —— D16 回归：bpp=1 灰度输入按实际步长读像素（r=g=b），不得按 RGB 步长错位 ——
+
+test('encodeJpeg：bpp=1 灰度输入整行同亮度（不按 RGB 步长错位读取）', () => {
+  // 8×8 灰度渐变：第 y 行亮度 = y*32。若按 RGB 步长读（o=i*3），第 0 行会读到
+  // 后续行的字节 → 横向条纹/彩色。正确实现下每个 8×8 块是纵向渐变，
+  // 水平方向 AC 系数全 0 → 每块只有 DC + 纵向 AC，文件显著小于错位版本。
+  const w = 8, h = 8;
+  const gray = Buffer.alloc(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) gray[y * w + x] = y * 32;
+  const jpgGray = encodeJpeg(w, h, gray, { quality: 90, bpp: 1 });
+  assert.equal(jpgGray[1], 0xd8, 'SOI');
+  assert.equal(jpgGray[jpgGray.length - 1], 0xd9, 'EOI');
+  // 等价 RGB 膨胀图（r=g=b=灰度）编码结果必须逐字节一致：
+  // 灰度路径与 RGB 路径进同一 YCbCr 公式，色度恒 128，输出应完全相同。
+  const rgb = Buffer.alloc(w * h * 3);
+  for (let p = 0; p < w * h; p++) { rgb[p * 3] = gray[p]; rgb[p * 3 + 1] = gray[p]; rgb[p * 3 + 2] = gray[p]; }
+  const jpgRgb = encodeJpeg(w, h, rgb, { quality: 90, bpp: 3 });
+  assert.ok(jpgGray.equals(jpgRgb), '灰度(bpp=1)与等价 RGB(bpp=3) 编码输出应逐字节一致');
+});
+
+test('encodeJpeg：bpp=1 纯灰图与同亮度 RGBA 图输出一致（防御性场景）', () => {
+  const w = 16, h = 16;
+  const gray = Buffer.alloc(w * h, 200);
+  const rgba = makePixels(w, h, () => [200, 200, 200]);
+  const a = encodeJpeg(w, h, gray, { quality: 70, bpp: 1 });
+  const b = encodeJpeg(w, h, rgba, { quality: 70, bpp: 4 });
+  assert.ok(a.equals(b), '纯灰 bpp=1 与 r=g=b=200 的 RGBA 输出应一致');
+});
+
 test('encodeJpeg：大图编码不抛错且体积合理（540×1200 真实尺寸）', () => {
   const px = makePixels(540, 1200, (x, y) => [
     (Math.sin(x / 20) * 100 + 128) | 0,

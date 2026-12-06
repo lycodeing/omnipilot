@@ -74,12 +74,13 @@ export async function initializeApp(device, {
     { maxWaitMs: launchWaitMs, initialIntervalMs: 500 },
   );
 
-  // monkey 对部分 App（如 uni-app）不可靠：poll 超时后复用 device.launch 的 resolve 路径再等一轮
+  // 首轮 poll 超时兜底：再调一次 device.launch（与上面同一条 am start CLEAR_TOP 路径）
+  // 并重等一轮——冷启动慢/首启弹窗吃掉首轮预算时，重发 intent 可把 App 拉回前台。
   if (!ready) {
     executedSteps.push(`poll-timeout-${launchWaitMs}ms`);
     try {
-      // device.launch(packageName) 内部已实现 cmd package resolve-activity → am start CLEAR_TOP，
-      // 比自行正则解析 dumpsys 更可靠（P1-6：避免取到非 LAUNCHER filter / $InnerClass 匹配失败）
+      // device.launch(packageName) 内部走 cmd package resolve-activity → am start CLEAR_TOP，
+      // 比自行正则解析 dumpsys 更可靠（避免取到非 LAUNCHER filter / $InnerClass 匹配失败）
       const fallbackLaunch = await device.launch(packageName);
       if (fallbackLaunch.ok) {
         executedSteps.push('am-start-fallback');

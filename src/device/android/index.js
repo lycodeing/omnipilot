@@ -57,8 +57,14 @@ const BOUNDS_LENGTH = 4;
 const TEXT_EQUALS_SELECTOR_PATTERN = /^text=(.+?)(?:#index=\d+)?$/;
 /** ASCII 降级判定：纯可打印 ASCII 才允许走原生 input text（中文会静默失败，§5.4.5） */
 const PRINTABLE_ASCII_PATTERN = /^[\x20-\x7E]+$/;
-/** launch 输出中的失败信号 */
+/** launch 输出中的失败信号：只作用于**非回显行**。am start 成功会回显
+ * "Starting: Intent { cmp=包名/类名 … }"，monkey 成功回显 ":Sending…" 等——
+ * 组件名里含 error/exception 等词（如 com.example.errorhandler）不是失败。
+ * 真错误行形如 "Error type 3" / "Error: Activity class … does not exist." /
+ * "Exception occurred while executing 'start':" / "** No activities found to run"。 */
 const LAUNCH_FAILURE_PATTERN = /error|exception|failure|no activities/i;
+/** launch 输出中的命令回显行（Intent 参数/monkey 事件注入回执），不参与失败判定 */
+const LAUNCH_ECHO_LINE_PATTERN = /^\s*(?:Starting: Intent\b|:Sending\b|Events injected:)/i;
 /** pm grant 输出中的失败信号 */
 const PM_GRANT_FAILURE_PATTERN = /error|exception|not found|unknown|inaccessible/i;
 /** 合法权限名：只允许 android.permission.* 大写权限 */
@@ -118,7 +124,8 @@ function remainingDumpBudgetMs(timeoutMs, startedAt) {
 /**
  * readText 的包含兜底：text= 严格等值 MISS 时按包含匹配。
  * WebView 树的文本节点粒度随版本/渲染波动（"热度"↔"热度榜"），只查等值会假报"未匹配"。
- * 注意不能把 'text*=xx' 再喂回 matchSelector——parseTarget 不认识该前缀，会搜字面量。
+ * 本兜底只针对 text= 等值形态（TEXT_EQUALS_SELECTOR_PATTERN）；'text*=xx' 由
+ * matchSelector/parseTarget 原生支持包含匹配，不会走到这里。
  * @param {object[]} flatNodes - 扁平节点列表
  * @param {string} selector - 原始 selector（仅识别 text=xx[#index=N] 形态）
  * @returns {{value: string}|null} 包含命中的节点文本；不适用/未命中返回 null
@@ -398,7 +405,7 @@ function buildInputTextArgument(text) {
 }
 
 /**
- * 生成 inputText 的失败文案。密码框报错不得带输入明文（凭据回读面脱敏，Task 17）。
+ * 生成 inputText 的失败文案。密码框报错不得带输入明文（凭据回读面脱敏）。
  * @param {string|null} readBack - 回读文本
  * @param {string} originalText - 调用方传入的原始文本（用于普通框报错展示）
  * @param {boolean} isPassword - 是否密码框
@@ -435,7 +442,7 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
     if (doClear) await yadb.clearAndType(expectedText);
     else await yadb.type(expectedText);
     beforeAction();
-    let tree = await dumpTree({ fresh: true, timeoutMs: 15_000 }); // 回读校验：动作后确认场景给宽预算（P1-3）
+    let tree = await dumpTree({ fresh: true, timeoutMs: 15_000 }); // 回读校验：动作后确认场景给宽预算
     let flatNodes = flattenNodes(tree.nodes);
     let readBack = readTextAt(flatNodes, point);
     const nodeAtPoint = findNodeAtPoint(flatNodes, point);
@@ -612,11 +619,31 @@ function hasUsableBounds(node, webViewPresent) {
   return isZeroAreaBounds(node) ? webViewPresent : true;
 }
 
+/** matchNodeSelector 认账的 selector 前缀（与共享层 locate.js parseTarget 同一套语法） */
+const NODE_SELECTOR_PREFIX_PATTERN = /^(?:text\*?=|resource-id=|resourceId=|id=|class=|type=|desc=|re:|within=)/i;
+
+/**
+ * scrollUntil 的 selector 归一：裸文本按 text= 精确匹配处理——
+ * matchNodeSelector 只认前缀形态，裸文本原先恒不命中，与「滚到底仍未见」不可区分；
+ * 工具描述承诺 until 可传「目标 selector 字符串」，用例/模型常直接给文本。
+ * 带前缀的 selector 原样保留（resourceId= 驼峰归一为 id=，与 web 门面同口径）。
+ * @param {string} selector - 原始 selector 或裸文本
+ * @returns {string} matchNodeSelector 可求值的 selector
+ */
+function normalizeScrollUntilSelector(selector) {
+  const trimmed = String(selector ?? '').trim();
+  if (NODE_SELECTOR_PREFIX_PATTERN.test(trimmed)) {
+    return trimmed.replace(/^resourceId=/i, 'id=');
+  }
+  return `text=${trimmed}`;
+}
+
 /**
  * scrollUntil 实现：小步滚动直到 selector 在屏可见（内容语义 direction，默认 down 前进）。
  * WebView fling 惯性大：单次大距离 swipe 会过冲整段，定量距离不可靠；
  * 小步（30% 屏）+ 每步树检可见才停，天然抗过冲。
  * 任一匹配节点可见即算 found（WebView 零面积放行，纯原生隐藏排除）。
+ * 裸文本按 text= 精确匹配处理（normalizeScrollUntilSelector）。
  * @param {object} deps - { getSize, dumpTree, scroll }（scroll 为门面方法，单步 max=1）
  * @param {string} selector - 目标 selector
  * @param {object} options - { direction, max, distancePct }
@@ -625,12 +652,13 @@ function hasUsableBounds(node, webViewPresent) {
 async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direction = 'down', max = DEFAULT_SCROLL_UNTIL_MAX, distancePct = DEFAULT_SCROLL_UNTIL_DISTANCE_PCT } = {}) {
   const result = { scrolls: 0, found: false, changed: false, error: null };
   if (!selector) { result.error = 'scrollUntil 需要 selector'; return result; }
+  const normalizedSelector = normalizeScrollUntilSelector(selector);
   const size = await getSize().catch(() => null);
   for (let stepIndex = 0; stepIndex < max; stepIndex++) {
     let flatNodes = [];
     try { flatNodes = flattenNodes((await dumpTree({ fresh: true, timeoutMs: 15_000 })).nodes); } catch (error) { result.error = `dump 失败: ${errorMessage(error)}`; return result; }
     const webViewPresent = hasWebViewContainer(flatNodes);
-    const isVisibleTarget = (node) => matchNode(node, selector)
+    const isVisibleTarget = (node) => matchNode(node, normalizedSelector)
       && hasUsableBounds(node, webViewPresent)
       && isNodeCenterOnScreen(node, size, webViewPresent);
     if (flatNodes.some(isVisibleTarget)) { result.found = true; return result; }
@@ -645,8 +673,23 @@ async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direct
 // ─── 环境：应用启停与系统属性 ──────────────────────────────────────────────
 
 /**
+ * launch 失败判定：退出码非 0 即失败；退出码 0 时只扫描**非回显行**——
+ * am start 成功输出 "Starting: Intent { cmp=… }" 会原样回显组件名，包名/类名含
+ * error/exception 等词（如 com.example.errorhandler）不是失败信号。
+ * 真错误（Error type 3 / Exception occurred / ** No activities found）都在独立行上。
+ * @param {{stdout: string, stderr: string, code: number}} result - adb.shell withCode+withStderr 结果
+ * @returns {boolean} 是否启动失败
+ */
+function launchOutputFailed({ stdout, stderr, code }) {
+  if (code !== 0) return true;
+  const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
+  return combined.split(/\r?\n/)
+    .some((line) => !LAUNCH_ECHO_LINE_PATTERN.test(line) && LAUNCH_FAILURE_PATTERN.test(line));
+}
+
+/**
  * launch 实现：包名/Activity 白名单校验后 am start 或 monkey 拉起；
- * 换 App/重启使旧树基线作废。输出含失败信号时 ok=false。
+ * 换 App/重启使旧树基线作废。退出码非 0 或输出含失败信号（不含组件名回显）时 ok=false。
  * @param {object} adb - Adb 实例
  * @param {Function} invalidateTreeBaseline - 清空 lastTreeHash 的回调
  * @param {Function} beforeAction - 动作后置脏回调
@@ -672,7 +715,7 @@ async function launchAppImpl(adb, invalidateTreeBaseline, beforeAction, appId) {
         { timeoutMs: 5000 },
       ).catch(() => '');
       const component = String(resolved).trim().split('\n').pop().trim();
-      // P2-6：resolve 输出也过安全校验（凡进 adb shell 的值都校验）
+      // resolve 输出也过安全校验（凡进 adb shell 的值都校验）
       let safeComponent = false;
       if (component && component.includes('/')) {
         const [rPkg, rAct] = component.split('/');
@@ -682,11 +725,12 @@ async function launchAppImpl(adb, invalidateTreeBaseline, beforeAction, appId) {
         ? `am start -n ${component} -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x14000000`
         : `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`;
     }
-    const output = await adb.shell(cmd);
+    const { stdout, stderr, code } = await adb.shell(cmd, { withStderr: true, withCode: true });
     invalidateTreeBaseline();
     beforeAction();
-    const failed = LAUNCH_FAILURE_PATTERN.test(output);
-    return { ok: !failed, error: failed ? output.trim().slice(0, SHELL_ERROR_PREVIEW_LENGTH) : null };
+    const failed = launchOutputFailed({ stdout, stderr, code });
+    const combinedOutput = `${stdout}\n${stderr}`;
+    return { ok: !failed, error: failed ? combinedOutput.trim().slice(0, SHELL_ERROR_PREVIEW_LENGTH) : null };
   } catch (error) {
     return { ok: false, error: errorMessage(error) };
   }
@@ -806,8 +850,6 @@ export async function createDeviceWithExecutor({ serial, adbPath = process.env.A
   const cache = new TreeCache();
   const vlmCache = new Map();
   const yadb = new Yadb(adb);
-  // 注：原 pendingPreHash / lastActionChanged（"动作后画面是否变化"的懒校验）已删除——
-  // 全仓零消费者（device.lastActionChanged getter 无人读），是死代码。
 
   // 屏幕尺寸探测（见 size-probe.js）：会话级缓存 + 负缓存冷却，状态随模块内聚。
   const getSize = createSizeProbe({ adb, bootSize });
@@ -829,11 +871,10 @@ export async function createDeviceWithExecutor({ serial, adbPath = process.env.A
   // 免掉一次 38-55s 的慢 dump（动画不改 a11y 树，跨时间复用安全；换 App 的动作清空）
   let lastTreeHash = null;
 
-  // budgetMs：本次 dump 的总预算（毫秒）。waitFor* 传入剩余预算，避免单次 dump
-  // 远超调用方的"最多等 N 毫秒"契约。
   // timeoutMs：本次 dump 的预算上限（毫秒）。waitFor* 用它把"剩余预算"传下来——
   // 一次 fresh dump 可能耗时 4-155s（uia2 退避/重试路径），不设上限会让
   // waitForElement({timeoutMs:10000}) 实际跑 165s，超出调用方契约。
+  // 内部换算成 dumpXmlRaw 的 budgetMs 参数下传（通道层同一语义）。
   // DEFAULT_DUMP_BUDGET_MS：未显式传 timeoutMs 时的硬上限。防止 busy 态下单次
   // dump 无限阻塞（实测弹窗动画期 uia2 source 可达 30s+）。超时即抛错，
   // 上层 locate/waitForElement 捕获后走 VLM 截图降级，不死等 a11y 树。
@@ -1039,7 +1080,7 @@ export async function createDeviceWithExecutor({ serial, adbPath = process.env.A
       return cache.stats();
     },
     // 只读取最近一次缓存树（{nodes,hash} 或 null），不触发 dump；供 withRecording
-    // 动作后截图前找 password 节点做遮罩（Task 17，凭据图像面脱敏，尽力而为）。
+    // 动作后截图前找 password 节点做遮罩（凭据图像面脱敏，尽力而为）。
     cachePeek() {
       return cache.peek();
     },

@@ -28,6 +28,14 @@ const CONTAINER_ROLES = new Set(['generic', 'none', 'presentation']);
 /** 值型控件 role：DOM value 即内容语义（playwright 把 input.value 放进 children，源码核实） */
 const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
+/**
+ * 密码掩码：等长 • 串，与 android/input.js readTextAt 回读脱敏同口径。
+ * 长度保留 → 输入前后（长度变化）hash 仍变（screen_diff/waitIdle 基础）；明文不入树。
+ */
+function maskPasswordValue(value) {
+  return '•'.repeat(String(value ?? '').length);
+}
+
 /** 行内文本 role：高亮/强调等不阻断文本流的子节点（拼接父 text 时计入） */
 const INLINE_TEXT_ROLES = new Set([`${WEB_CLASS_PREFIX}emphasis`, `${WEB_CLASS_PREFIX}strong`, `${WEB_CLASS_PREFIX}code`, `${WEB_CLASS_PREFIX}mark`]);
 
@@ -95,14 +103,16 @@ function pickAnchor(candidates, nodeText) {
   return candidates.reduce((best, a) => (score(a) > score(best) ? a : best), candidates[0]);
 }
 
+/** 包含式锚点判定的 box 包含容差（像素），语义见 findContainingAnchor */
+const CONTAIN_TOLERANCE_PX = 2;
+
 /**
  * 包含式锚点兜底：a11y 无名 generic 折叠到子内容时 box 取的是容器 rect，
  * 真实内容锚（带 id/testid 的行内子元素）box 更小且文本一致
- * （tmp/web-probe/debug-spa.mjs 实测：div#spa-zone 全宽 vs span#spa-count 文本宽）。
+ * （实测：div#spa-zone 全宽 vs span#spa-count 文本宽）。
  * 在「被节点 box 包含（容差 2px）、面积更小、文本一致」的锚点中选面积最小者。
  * 仅对文本非空节点启用；有精确命中也参与比较——容器 id 不如内容 id 贴近定位语义。
  */
-const CONTAIN_TOLERANCE_PX = 2;
 function findContainingAnchor(anchorsByBounds, bounds, nodeText) {
   if (!nodeText) return null;
   const [l, t, r, b] = bounds;
@@ -148,9 +158,14 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   const anchor = containing ?? exact;
   // text：值型控件取 DOM value（锚点已采集；a11y children 里的 value 字符串同源于此），
   // 输入前后 value 变化 → hash 变化（screen_diff/waitIdle 的变化判定基础）。
+  // password 框一律等长掩码（W2：uitree/ui_dump/readText 不得带出明文密码）。
   // 其余节点 name 优先、独生文本子节点 text 兜底；裸字符串子节点由 convertList 归并。
+  // password 判定：DOM 锚点标记优先；锚点未对齐（SPA 重渲染 box 漂移）时，无名 textbox
+  // 保守按密码框处理——coreBundle 对 input[type=password] 兜底 role=textbox 且
+  // children=[element.value]（明文），无 name 即无标签可区分，宁可多掩码不可漏明文。
+  const isPassword = Boolean(anchor?.password) || (role === 'textbox' && !name && !anchor);
   const text = isValueRole
-    ? String(anchor?.value ?? '')
+    ? (isPassword ? maskPasswordValue(anchor?.value ?? ariaNode.text) : String(anchor?.value ?? ''))
     : (name || String(ariaNode.text ?? ''));
   const clickable = CLICKABLE_ROLES.has(role) || ariaNode.cursor === 'pointer';
   // 纯容器减噪：generic/none/presentation 无文本且不可点 → 不产出节点（children 上提）
@@ -167,7 +182,7 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
     contentDesc: descCandidate && descCandidate !== text ? descCandidate : '',
     clickable,
     enabled: ariaNode.disabled !== true,
-    password: Boolean(anchor?.password),
+    password: isPassword,
     bounds,
     center: [Math.floor((bounds[0] + bounds[2]) / 2), Math.floor((bounds[1] + bounds[3]) / 2)],
     children: [],
@@ -213,15 +228,19 @@ export function mapAriaTree(ariaNodes, domAnchors = []) {
   });
   const convertList = (list, parent) => {
     const out = [];
+    // password 父节点（W2）：playwright 把 input.value 放进 children（coreBundle 源码核实），
+    // 文本子片段即明文密码——归并/拼接一律换等长掩码，明文不进树、不入 hash。
+    const parentIsPassword = Boolean(parent?.password);
     // 归并文本片段到父节点：父 text 空则填充，否则合成独立文本节点（不丢内容）
     const mergeText = (raw) => {
       const str = String(raw ?? '').trim();
       if (!str) return;
+      const safeStr = parentIsPassword ? maskPasswordValue(str) : str;
       if (parent && !parent.text) {
-        parent.text = str;
+        parent.text = safeStr;
         return;
       }
-      const node = makeTextNode(str, parent, out.length);
+      const node = makeTextNode(safeStr, parent, out.length);
       attachParent(node, parent);
       out.push(node);
     };
@@ -252,7 +271,7 @@ export function mapAriaTree(ariaNodes, domAnchors = []) {
         }
       }
     }
-    // 行内文本拼接（M1 验收实锤）：搜索高亮把标题拆成 ['为什么', em(Rust), '是开发者中…']，
+    // 行内文本拼接（实测教训）：搜索高亮把标题拆成 ['为什么', em(Rust), '是开发者中…']，
     // 旧映射父 text 只取首段'为什么'，text=完整标题 必 miss → data_extract 产 null。
     // DOM textContent 语义是全部后代文本拼接（探针实证父 A 元素 textContent=完整标题）。
     // 真实结构：link(无name) > generic(无name, 同box, 被剪枝上提) > ['为什么', em, '尾段']——
@@ -291,12 +310,15 @@ export function collectDomAnchorsInPage() {
     seen.add(el);
     const r = el.getBoundingClientRect();
     const isTextInput = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+    const isPassword = el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password';
     out.push({
       id: el.id || '',
       testid: el.getAttribute('data-testid') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
-      password: el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password',
-      value: isTextInput ? String(el.value ?? '') : null,
+      password: isPassword,
+      // password 框采集侧即掩码：evaluate 返回值是跨进程边界，明文不出页面；
+      // 等长 • 与 android/input.js readTextAt 同口径，长度变化仍驱动树 hash 变化。
+      value: isTextInput ? (isPassword ? '•'.repeat(String(el.value ?? '').length) : String(el.value ?? '')) : null,
       // 元素自身文本（截断防大容器拖慢序列化）：同 bounds 多锚点择优用
       textContent: String(el.textContent ?? '').trim().slice(0, 120),
       box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
