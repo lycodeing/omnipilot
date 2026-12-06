@@ -55,9 +55,6 @@ export const EXPECTED_TOOLS = [
   'data_extract', 'data_query', 'data_store', 'secret_get', 'sms_read', 'test_account',
 ];
 
-// 需要留取证截图的工具：写操作留"动作后截图"；locate 留"定位时截图"——
-// 它是 bounds 的真实载体，报告的"找元素镜头"（insight 高亮）就画在这张动作前画面上
-
 function targetOf(params = {}) {
   return params.target ?? params.appId ?? params.packageName ?? params.provider ?? params.name
     ?? params.profile ?? params.direction ?? params.label ?? params.question

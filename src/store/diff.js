@@ -17,7 +17,8 @@ export function diffByRun(rows) {
     previousRun: prev.run,
     currentRows: cur.rs.length,
     previousRows: prev.rs.length,
+    // 两侧样本取相同位置（都前 5 行）：一头一尾会让 diff 样本不可比（评审 R2）
     current: cur.rs.slice(0, 5),
-    previous: prev.rs.slice(-5),
+    previous: prev.rs.slice(0, 5),
   };
 }

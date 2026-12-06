@@ -134,7 +134,7 @@ function groupContainersByStructure(flatNodes, fields) {
 
 /**
  * 剔除同组内 bounds 互相重叠的候选容器，重叠对中保留面积较小者。
- * 评审 Minor 1：嵌套父子容器会被聚到同组、误当成"重复卡片"撑出多行；
+ * 嵌套父子容器会被聚到同组、误当成"重复卡片"撑出多行；
  * 两两判重叠后只留最小卡片再判数量阈值。
  * @param {object[]} candidates 同组候选容器
  * @returns {object[]} 去重叠后保留的容器（保持原相对顺序）
@@ -243,7 +243,7 @@ function extractFieldsFromNodes(innerNodes, fields) {
 /**
  * ui 模式主编排：dump UI 树 → 解析/发现容器 scopes → 逐 scope 过滤节点并提取字段行。
  * 确定性提取，零模型调用。
- * 评审 I1：显式传了 container 但 selector 失配（scopes 仍空）时不得自动发现——
+ * 显式传了 container 但 selector 失配（scopes 仍空）时不得自动发现——
  * 否则会把本应"整屏 1 行"的回退改成多行，改变存量用例行为。
  * @param {object} device 设备层（提供 dumpTree）
  * @param {object} params data_extract 参数（fields / container）
@@ -392,17 +392,38 @@ function errorMessageText(error) {
 }
 
 /**
+ * sms_read 结果按发送方兜底过滤：对 messages[].address 再过滤一道，
+ * 保证 schema 声明的 sender 语义对任何门面实现都成立；
+ * 设备层已按 sender 过滤的结果（android/sms.js）再过一遍是幂等的。
+ * 仅处理成功且带 messages 数组的结果，失败结构原样返回。
+ * @param {object} smsResult 设备层 readSms/readNotifications 返回值
+ * @param {string|undefined} sender 发送方过滤条件；未传时原样返回
+ * @returns {object} 过滤后的结果（新对象，不改入参）
+ */
+function filterSmsBySender(smsResult, sender) {
+  if (!sender || !smsResult || !Array.isArray(smsResult.messages)) return smsResult;
+  return { ...smsResult, messages: smsResult.messages.filter((m) => m?.address === sender) };
+}
+
+/**
  * 登记数据集写入计数留痕（Manus"结果留进上下文"教训）：整体描述（buildStepDigest）
  * 引用此表，让窗口折叠后远处的书断言仍能看到"数据集 X=N 条"的证据。
- * 口径 = 回读数据集现状（append 去重/upsert 合并后的真实行数），不是本次抽取数；
- * 无 store 时按传入行数记。
- * @param {object} ctx 工具上下文（datasetWrites / store）
+ * 口径 = 本 run 写入且仍在库的行数（回读后按 _run 过滤，与断言样本同口径）：
+ * 数据集跨 run 累积，记全量行数会让"本 run 提取 0 行"的断言拿旧 run 条数假通过。
+ * upsert 原位合并（written=0）时行仍是本 run 写的，按过滤后行数记不会"回退"成 0。
+ * 无 store 时按传入行数记；无 recorder.runId（ask 直答路径）时行不带 _run，退回全量口径。
+ * @param {object} ctx 工具上下文（datasetWrites / store / recorder）
  * @param {string} datasetName 数据集名
  * @param {number} fallbackCount 无 store 时的回退计数
  */
 async function recordDatasetWriteCount(ctx, datasetName, fallbackCount) {
   ctx.datasetWrites = ctx.datasetWrites ?? new Map();
-  const currentCount = ctx.store ? (await ctx.store.read(datasetName)).length : fallbackCount;
+  let currentCount = fallbackCount;
+  if (ctx.store) {
+    const rows = await ctx.store.read(datasetName);
+    const runId = ctx.recorder?.runId ?? null;
+    currentCount = runId ? rows.filter((r) => r?._run === runId).length : rows.length;
+  }
   ctx.datasetWrites.set(datasetName, currentCount);
 }
 
@@ -532,7 +553,7 @@ export function buildDataTools(ctx) {
         if (action === 'clear') {
           await store.clear(params.name);
           const replacementRows = params.rows || [];
-          // clear+rows＝替换语义（M1 验收实锤：模型用 clear 携 rows 想替换数据集，
+          // clear+rows＝替换语义（实测教训：模型用 clear 携 rows 想替换数据集，
           // 旧实现只清不写还回 ok:true，数据集被删空、模型误信已落库 → aiAssert 判 0 条）。
           // 携 rows 时清后必须写入；纯 clear（无 rows）保持原语义。
           if (replacementRows.length) {
@@ -554,7 +575,7 @@ export function buildDataTools(ctx) {
           writeResult = await store.append(params.name, rows, { run: recorder?.runId ?? null, step: ctx.currentStepIndex ?? null });
         }
         // 数据集写入计数留痕（供整体描述引用，见 recordDatasetWriteCount 注释）；
-        // 口径 = 回读数据集现状（upsert 全量合并时 written=0，按 written 记会"回退"成 0 条）
+        // 口径 = 本 run 写入且仍在库的行数（upsert 全量合并 written=0 时行仍是本 run 写的，不会归零）
         await recordDatasetWriteCount(ctx, params.name, rows.length);
         return textResult({ ok: true, action, name: params.name, ...sampleForContext(rows, writeResult.written) });
       } catch (error) {
@@ -617,19 +638,22 @@ export function buildDataTools(ctx) {
       // 同意、两者都无时告警一次后放行，保证非交互场景也不静默丢掉这道安全门。
       const gate = await confirmWrite(ctx, 'sms_read', '读取设备短信/通知', { kind: 'sensitive' });
       if (!gate.allowed) return denied('sms_read'); // details.denied=true，记账标 cancelled（与操作工具一致）
-      // 设备层若提供扩展能力（content://sms / notification listener）则使用
+      // 设备层若提供扩展能力（content://sms / notification listener）则使用。
+      // params（含 sender/contains）原样透传；Android 门面已实现 readSms 并支持
+      // sender 过滤（android/sms.js），工具侧再按发送方兜底过滤一道是幂等的，
+      // 对未实现 sender 过滤的门面实现也能保证 schema 声明的语义成立。
       if (typeof device.readSms === 'function') {
         const smsResult = await device.readSms(params);
-        return textResult({ ok: true, ...smsResult, redact: true });
+        return textResult({ ok: true, ...filterSmsBySender(smsResult, params.sender), redact: true });
       }
       if (typeof device.readNotifications === 'function') {
         const notificationResult = await device.readNotifications(params);
-        return textResult({ ok: true, ...notificationResult, redact: true });
+        return textResult({ ok: true, ...filterSmsBySender(notificationResult, params.sender), redact: true });
       }
       return textResult({
         ok: false,
         code: 'SECRET_UNAVAILABLE',
-        error: '当前设备层未提供短信/通知读取能力（src/device 未实现 readSms/readNotifications）',
+        error: '当前设备层未提供短信/通知读取能力（门面未实现 readSms/readNotifications，如 web 平台）',
       });
     },
   });

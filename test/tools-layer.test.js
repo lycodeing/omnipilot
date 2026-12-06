@@ -68,7 +68,8 @@ function makeFakeStore() {
       let written = 0, merged = 0;
       for (const r of rows) {
         const i = list.findIndex((x) => x[key] === r[key]);
-        if (i >= 0) { list[i] = { ...list[i], ...r }; merged++; } else { list.push(r); written++; }
+        // 与真实 store.upsert 对齐：finalizeRow 每次写入都刷新 _run/_step 元信息
+        if (i >= 0) { list[i] = { ...list[i], ...r, _run: meta.run ?? null, _step: meta.step ?? null }; merged++; } else { list.push({ _run: meta.run ?? null, _step: meta.step ?? null, ...r }); written++; }
       }
       data.set(name, list);
       return { written, merged };
@@ -376,6 +377,73 @@ describe('data tools', () => {
     } finally {
       if (old === undefined) delete process.env.ASK_TEST_ACCOUNTS; else process.env.ASK_TEST_ACCOUNTS = old;
     }
+  });
+
+  // —— R1 回归：datasetWrites 留痕口径 = 本 run 写入行（与断言样本同口径） ——
+  test('data_extract：旧 run 已有 7 行、本 run 提取 0 行 → 留痕计数 0（不记全量）', async () => {
+    const store = makeFakeStore();
+    store.append('hotlist', Array.from({ length: 7 }, (_, i) => ({ title: `旧数据${i}` })), { run: 'run-old' });
+    const device = makeFakeDevice({ dumpTree: async () => ({ nodes: [], hash: 'h-empty', dumpMs: 1, fromCache: false }) });
+    const ctx = makeCtx({ device, store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_extract');
+    const r = await tool.execute('id1', { name: 'hotlist', mode: 'ui', fields: [{ name: 'title', selector: 'text=不存在' }] }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.count, 0);
+    assert.equal(body.written, 0);
+    assert.equal(ctx.datasetWrites.get('hotlist'), 0, '本 run 无写入如实记 0，不得回读全量 7');
+  });
+
+  test('data_store append：留痕按本 run 累计，不混入旧 run 行数', async () => {
+    const store = makeFakeStore();
+    store.append('t', [{ a: 0 }, { a: 9 }], { run: 'run-old' });
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    await tool.execute('id1', { name: 't', rows: [{ a: 1 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 1, '第一次本 run 写 1 行');
+    await tool.execute('id2', { name: 't', rows: [{ a: 2 }, { a: 3 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 3, '本 run 累计 3 行（store 全量是 5）');
+  });
+
+  test('data_store upsert：本 run 已写行被原位合并时留痕不回退成 0', async () => {
+    const store = makeFakeStore();
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    await tool.execute('id1', { name: 't', action: 'upsert', key: 'k', rows: [{ k: 'a', v: 1 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 1);
+    // 第二次 upsert 同主键：written=0 merged=1，但该行仍是本 run 写的 → 留痕保持 1
+    const r = await tool.execute('id2', { name: 't', action: 'upsert', key: 'k', rows: [{ k: 'a', v: 2 }] }, undefined, undefined, {});
+    assert.equal(getContent(r).written, 0);
+    assert.equal(ctx.datasetWrites.get('t'), 1, '本 run 写过且仍在库的行不因 merged 归零');
+  });
+
+  // —— D4 回归：sms_read 的 sender 过滤参数必须透传到设备层 ——
+  test('sms_read：sender/contains 原样透传 device.readSms（schema 声明的参数不得丢弃）', async () => {
+    let received = null;
+    const device = makeFakeDevice({ readSms: async (params) => { received = params; return { ok: true, messages: [{ address: '10086', body: '验证码 2222' }], error: null }; } });
+    const ctx = makeCtx({ device });
+    const tool = buildTools(ctx).find((t) => t.name === 'sms_read');
+    const r = await tool.execute('id1', { sender: '10086', contains: '2222' }, undefined, undefined, {});
+    assert.equal(getContent(r).ok, true);
+    assert.equal(received.sender, '10086', 'sender 必须传给设备层');
+    assert.equal(received.contains, '2222');
+  });
+
+  test('sms_read：设备层忽略 sender 时工具侧兜底过滤，只返回匹配发送方的短信', async () => {
+    // 模拟未升级的设备层（G 批接口就绪前）：只按 contains 过滤、无视 sender
+    const device = makeFakeDevice({ readSms: async (params) => {
+      let msgs = [
+        { address: '10010', body: '您的验证码 1111', date: 2 },
+        { address: '10086', body: '您的验证码 2222', date: 1 },
+      ];
+      if (params.contains) msgs = msgs.filter((m) => m.body.includes(params.contains));
+      return { ok: true, messages: msgs, error: null };
+    } });
+    const ctx = makeCtx({ device });
+    const tool = buildTools(ctx).find((t) => t.name === 'sms_read');
+    const r = await tool.execute('id1', { sender: '10086' }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.messages.map((m) => m.address), ['10086'], 'sender=10086 不得混入 10010 的短信');
   });
 });
 

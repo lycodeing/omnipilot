@@ -225,6 +225,16 @@ function makeAnswerRecorder(ctx) {
     try {
       let screenshotBuffer = info.buffer;
       if (!screenshotBuffer) { const shot = await ctx.device.screencap(); screenshotBuffer = shot.buffer; }
+      // R3：与工具步 withRecording → redactShot 同口径——按缓存树 password 节点遮罩后入档；
+      // 无缓存树/遮罩失败用原图（尽力而为，不阻断作答取证）。
+      try {
+        const cached = ctx.device.cachePeek?.();
+        if (cached?.nodes) {
+          const { redactScreenshot } = await import('../device/screenshot-redact.js');
+          const { flattenNodes } = await import('../device/uitree.js');
+          screenshotBuffer = redactScreenshot(screenshotBuffer, flattenNodes(cached.nodes));
+        }
+      } catch { /* 遮罩失败用原图（尽力而为） */ }
       ctx.recorder.attachScreenshot(handle.index, screenshotBuffer);
       handle.end({ result: info.ok ? 'ok' : 'failed', error: info.ok ? null : '像素验证未确认（可能已滚动出屏）' });
     } catch { try { handle.end({ result: 'ok' }); } catch { /* ignore */ } }
@@ -249,8 +259,9 @@ async function runVisualAnswerMode(ctx, params) {
   const { resolveTiming } = await import('../device/profiles/index.js');
   const timing = resolveTiming({ maxRounds: params.maxRounds, verifyColor: params.verifyColor }, profile);
   const { runVisualAnswer } = await import('./visual-answer.js');
-  const { resolveStrategy } = await import('../device/coord/registry.js');
-  const strategy = resolveStrategy(ctx.modelCfg?.family);
+  const { resolveStrategyForModel } = await import('../device/coord/registry.js');
+  // D12：family 未配置时按模型名推断兜底（与 locate 主链 / batchGroundTargets 同口径）
+  const strategy = resolveStrategyForModel(ctx.modelCfg?.family, ctx.modelCfg?.name);
   return runVisualAnswer({
     device: ctx.device,
     chat: ctx.chat,

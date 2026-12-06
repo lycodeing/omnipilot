@@ -179,16 +179,17 @@ export function createContextGovernor({ sessionManager }) {
 
   function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '' } = {}) {
     const proj = projection();
-    // digest 是治理注入的占位消息，不属于任何步的原文 delta。分段计算前先把它
-    // 从视图里剔除（等价于旧原地版 splice 后的数组形态），否则旧 digest 占一格
-    // 使 tail 错位，重复执行会把保留段原文误删（幂等测试 3→2 抖动的根因）。
+    // stepCounts 按步内真实消息 delta 记账（state.messages），不含治理注入的 custom
+    // 消息（digest 占位、折叠摘要 ask-folded-tool-result）。分段计算前先把**全部
+    // custom 注入**从视图里剔除，否则它们各占一格使 keepFrom = 总数 - tail 偏大，
+    // 多删保留段头部原文（评审 S5；旧版只剔 digest，折叠摘要累积后同样错位）。
     // ids 同步过滤，保持与 msgs 位置对齐（resolveIds 契约）。
-    const isDigest = (m) => m?.role === 'custom' && m?.customType === 'ask-step-digest';
+    const isCustomInjection = (m) => m?.role === 'custom';
     const allIds = resolveIds(proj);
     const msgs = [];
     const ids = [];
     for (let i = 0; i < proj.messages.length; i++) {
-      if (isDigest(proj.messages[i])) continue;
+      if (isCustomInjection(proj.messages[i])) continue;
       msgs.push(proj.messages[i]);
       ids.push(allIds[i]);
     }
@@ -209,7 +210,7 @@ export function createContextGovernor({ sessionManager }) {
       if (omitById(ids[i])) removed++;
     }
     // 替换语义：先删旧 digest 再注入新 digest（整体描述每步更新，只保留最新一条）
-    const hadDigest = proj.messages.some(isDigest);
+    const hadDigest = proj.messages.some((m) => m?.role === 'custom' && m?.customType === 'ask-step-digest');
     omitCustomType('ask-step-digest');
     // 幂等守卫：无原文可删且无旧 digest 可换（同一参数重复执行）→ 不注入，消息数稳定
     if (removed === 0 && !hadDigest) return { removed: 0, changed: false };

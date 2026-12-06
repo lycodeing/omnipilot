@@ -34,7 +34,7 @@ import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
 import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
 
-// —— 命名常量（原散落在循环体内的魔法数字）——
+// —— 命名常量 ——
 
 // 非幂等/敏感工具：其调用被整段回放会在错误时机重复副作用或拿不到当次数据，
 // 故含这些调用的步骤不写计划缓存。
@@ -118,15 +118,18 @@ function makePlanKeyOf({ caseObj, device, ctx }) {
  * 截取当前屏幕并压缩为可随 prompt 附带的小图（省一轮模型调 screen 的往返）。
  * 任何失败（取图/压缩/模块加载）都返回 null，由调用方决定退回无图路径。
  * @param {object} device 设备句柄
- * @param {{ maxWidth: number, quality: number }} options 压缩参数
- * @returns {Promise<{ buffer: Buffer, data: string, mimeType: string } | null>}
+ * @param {{ maxWidth: number, quality: number, preferPng?: boolean }} options 压缩参数
+ *   （preferPng：判定输入图要落盘脱敏，强制 PNG——redactScreenshot 只解 PNG）
+ * @returns {Promise<{ buffer: Buffer, data: string, mimeType: string, width: number, height: number } | null>}
  */
-async function captureCompressedScreen(device, { maxWidth, quality }) {
+async function captureCompressedScreen(device, { maxWidth, quality, preferPng = false }) {
   try {
     const { compressForContext } = await import('../image/png.js');
     const screenshot = await device.screencap();
-    const compressed = await compressForContext(screenshot.buffer, { maxWidth, quality });
-    return { buffer: compressed.buffer, data: compressed.buffer.toString('base64'), mimeType: compressed.mimeType };
+    const compressed = await compressForContext(screenshot.buffer, { maxWidth, quality, preferPng });
+    // 压缩图尺寸随结果回传——绝对像素族模型回的是压缩图坐标，消费方须按
+    // 设备/压缩图 缩放比还原（与 locate-factory imageSize 同口径）。
+    return { buffer: compressed.buffer, data: compressed.buffer.toString('base64'), mimeType: compressed.mimeType, width: compressed.width, height: compressed.height };
   } catch {
     return null;
   }
@@ -156,8 +159,9 @@ async function batchGroundTargets({ ctx, device, steps, fromIndex, flags, modelC
   if (!screenSize) return 0;
   const shot = await captureCompressedScreen(device, { maxWidth: BATCH_GROUND_IMAGE_MAX_WIDTH, quality: BATCH_GROUND_IMAGE_QUALITY });
   if (!shot) return 0;
-  const { resolveStrategy } = await import('../device/coord/registry.js');
-  const coordStrategy = resolveStrategy(modelCfg.family);
+  const { resolveStrategyForModel } = await import('../device/coord/registry.js');
+  // family 未配置时按模型名推断兜底（与 locate 主链 createModel 同口径）
+  const coordStrategy = resolveStrategyForModel(modelCfg.family, modelCfg.name);
   const formatHint = coordStrategy?.describeForPrompt?.() || DEFAULT_COORD_FORMAT_HINT;
   const targetList = targets.map((targetText, targetIndex) => `${targetIndex + 1}. ${targetText}`).join('\n');
   let rawReply;
@@ -180,7 +184,20 @@ async function batchGroundTargets({ ctx, device, steps, fromIndex, flags, modelC
     const bboxText = Array.isArray(bboxRaw) ? bboxRaw.join(' ') : (typeof bboxRaw === 'string' ? bboxRaw : null);
     if (targetIndex < 0 || targetIndex >= targets.length || bboxText == null) continue;
     if (!/\d/.test(bboxText)) continue; // NOT_FOUND / 无坐标
-    const converted = coordStrategy?.toPixels?.(bboxText, screenSize);
+    // 模型看到的是压缩图（maxWidth=720），绝对像素族回的是压缩图坐标——
+    // 先在压缩图值域换算，再按 设备/压缩图 比例还原（与 locate.js runVlmFallback 同款）。
+    const preparedSize = shot.width > 0 && shot.height > 0 ? { w: shot.width, h: shot.height } : screenSize;
+    const converted = coordStrategy?.toPixels?.(bboxText, preparedSize);
+    if (converted?.bounds || converted?.center) {
+      const rescaleX = screenSize.w / preparedSize.w;
+      const rescaleY = screenSize.h / preparedSize.h;
+      if (rescaleX !== 1 || rescaleY !== 1) {
+        if (converted.bounds) converted.bounds = converted.bounds.map((value, index) => Math.round(value * (index % 2 === 0 ? rescaleX : rescaleY)));
+        if (converted.center) converted.center = [Math.round(converted.center[0] * rescaleX), Math.round(converted.center[1] * rescaleY)];
+        const [cx, cy] = converted.center ?? [];
+        converted.inScreen = cx != null && cx >= -1 && cy >= -1 && cx <= screenSize.w + 1 && cy <= screenSize.h + 1;
+      }
+    }
     if (!converted?.bounds || !converted.inScreen) continue;
     const identity = { text: '', contentDesc: targets[targetIndex], resourceId: '', cls: '', clickable: null };
     device.vlmCache.set(`${tree.hash}::${targets[targetIndex]}`, { bounds: converted.bounds, center: converted.center, identity });
@@ -268,6 +285,7 @@ async function executeSleepStep({ step, recorder, attachStepShot, runDeadline })
 /**
  * net 步：切网前先记账（§2.6，收尾/中断时据此还原档位），再切换网络档位并记事件。
  * 记账失败打告警并登记回滚项，但不阻断切网本身。
+ * @returns {Promise<boolean>} 本步是否失败（切网 ok:false；失败必须反映到终态）
  */
 async function executeNetStep({ step, ctx, device, recorder }) {
   const handle = recorder.startStep('net', step.profile);
@@ -286,6 +304,7 @@ async function executeNetStep({ step, ctx, device, recorder }) {
   }
   if (netResult.ok) recorder.addNetworkEvent({ at: Date.now() - ctx.runStartMs, profile: step.profile });
   handle.end({ result: netResult.ok ? 'ok' : 'failed', error: netResult.ok ? null : (netResult.error || 'net 命令失败') });
+  return !netResult.ok;
 }
 
 /**
@@ -328,6 +347,18 @@ async function verifyScreenChanged(device, beforeShot) {
 }
 
 /**
+ * VLM 接地成功后的确定性动作执行：long_press → device.longPress（durationMs 缺省
+ * DEFAULT_LONG_PRESS_DURATION_MS），其余（tap）→ device.tap。
+ * @returns {Promise<object | undefined>} 设备动作结果（ok/error…）
+ */
+async function performGroundedAction({ device, call, bounds, step }) {
+  if (call.tool === 'long_press') {
+    return device.longPress(bounds, Number(step.durationMs) || DEFAULT_LONG_PRESS_DURATION_MS);
+  }
+  return device.tap(bounds);
+}
+
+/**
  * LOCATE_MISS 一级降级：VLM 视觉接地（确定性：截图→坐标→family 策略转像素→tap/longPress），
  * 并记录点击前后画面差异证据。成功时撤销**本步**的失败标记（不能抹掉更早步骤的失败）。
  * @returns {Promise<{ handled: boolean, engineFailed: boolean }>}
@@ -341,9 +372,7 @@ async function attemptVlmFallback({ ctx, device, step, interpStep, call, stepInd
       // 点击前截屏：点击后比对像素留证据（画面变化≠点对了，不能当硬门槛）
       let beforeShot = null;
       try { beforeShot = await device.screencap(); } catch { /* 取图失败跳过校验 */ }
-      const actionResult = call.tool === 'long_press'
-        ? await device.longPress(locateResult.bounds, Number(step.durationMs) || DEFAULT_LONG_PRESS_DURATION_MS)
-        : await device.tap(locateResult.bounds);
+      const actionResult = await performGroundedAction({ device, call, bounds: locateResult.bounds, step });
       const verified = await verifyScreenChanged(device, beforeShot);
       ctx.engineLog.push({ step: stepIndex, type: step.type + '+vlm-fallback', tool: call.tool, ok: actionResult?.ok !== false, error: actionResult?.error ?? null, verified });
       // VLM 降级成功 = 本步最终完成，只撤销本步的失败标记；降级仍失败则保留（终态判 fail）
@@ -422,8 +451,10 @@ async function executeEngineStep({ ctx, device, session, recorder, toolMap, step
     console.warn(`[warn] ${message}`);
     const handle = recorder.startStep(step.type, `(${step.x},${step.y})`);
     handle.end({ result: 'failed', error: message });
-    // 报告取证截图由调用方补（attachStepShot 属主循环装配）
-    return { handled: true, engineFailed, rejectedCoordHandleIndex: handle.index };
+    // 报告取证截图由调用方补（attachStepShot 属主循环装配）。
+    // 被拒绝执行 = 本步未完成，与 aiWaitFor/net 失败同口径置 engineFailed——
+    // 否则零断言用例里坐标步被拒仍判 pass（假通过）。
+    return { handled: true, engineFailed: true, rejectedCoordHandleIndex: handle.index };
   }
   const interpStep = interpolateEngineStep(step, ctx.vars);
   const call = buildToolCall(interpStep);
@@ -457,6 +488,11 @@ async function executeEngineStep({ ctx, device, session, recorder, toolMap, step
   return { handled: true, engineFailed: nextEngineFailed };
 }
 
+// 单次 waitForElement 预算上限：避免一次 dump 烧掉全部 timeout
+const ELEMENT_WAIT_SLICE_MS = 5_000;
+// NOT_VISIBLE 后重试前的等待：给 UI 渲染时间
+const VISUAL_CONFIRM_RETRY_DELAY_MS = 2_000;
+
 /**
  * aiWaitFor 的"等具体元素出现"路径：WebView 壳 App（uni-app 等）会把未打开的页面预渲染进
  * accessibility 树（bounds 在屏内但不可见）→ 树等待误报 appeared。命中节点在 WebView
@@ -469,9 +505,6 @@ async function executeEngineStep({ ctx, device, session, recorder, toolMap, step
  *
  * @returns {Promise<{ confirmed: boolean, confirmRounds: number, lastWaitResult: object | undefined }>}
  */
-const ELEMENT_WAIT_SLICE_MS = 5_000;
-const VISUAL_CONFIRM_RETRY_DELAY_MS = 2_000;
-
 async function waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway }) {
   const startTime = Date.now();
   let confirmed = false;
@@ -490,7 +523,7 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
     // 非 WebView 元素：树命中即可信，直接放行
     if (!lastWaitResult.inWebView) { confirmed = true; break; }
     // WebView 元素：视觉确认（最多 MAX_VISUAL_CONFIRM_ROUNDS 轮）
-    // N3 补偿：轮数耗尽后不立即判死，再做一次限时树复核（冷启动渲染可能刚好在窗口边缘完成）
+    // 轮数耗尽后不立即判死，再做一次限时树复核（冷启动渲染可能刚好在窗口边缘完成）
     if (confirmRounds >= MAX_VISUAL_CONFIRM_ROUNDS) {
       const recheck = await device.waitForElement(selector, { timeoutMs: Math.min(3_000, Math.max(500, timeoutMs - (Date.now() - startTime))) });
       if (recheck?.appeared && !recheck.inWebView) { confirmed = true; }
@@ -511,7 +544,14 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
       await session.prompt('只回复一个词：VISIBLE 或 NOT_VISIBLE。', { images: confirmImages });
       answerText = lastAssistantText(session);
     }
-    const explicitNo = answerText && /(NOT_VISIBLE|不可见|未见|未出现|不存在|隐藏|预渲染)/i.test(answerText);
+    // 空响应/只调工具（无文本）不是「可见」的证据——不得判 confirmed，
+    // 按未确认处理进入下一轮重试（预算耗尽则 failed）。
+    if (!answerText) {
+      if (Date.now() - startTime >= timeoutMs) break;
+      await new Promise((resolve) => setTimeout(resolve, VISUAL_CONFIRM_RETRY_DELAY_MS));
+      continue;
+    }
+    const explicitNo = /(NOT_VISIBLE|不可见|未见|未出现|不存在|隐藏|预渲染)/i.test(answerText);
     if (!explicitNo) { confirmed = true; break; }
     // NOT_VISIBLE：等待一段时间让 UI 完成渲染，再进入下一轮 slice
     if (Date.now() - startTime >= timeoutMs) break;
@@ -524,6 +564,7 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
  * aiWaitFor 步（§21）：优先树模式快速完成，失败立刻 VLM 截图判定。
  * - 有 selector → waitForElementWithVisualConfirm（切片5s + 视觉确认）
  * - 无 selector → 先短等树稳定(3s)，再截图+VLM 轮询判定目标是否可见（替代盲等 waitIdle 90s）
+ * @returns {Promise<boolean>} 本步是否失败（等待失败必须反映到终态，不能只写记账）
  */
 async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform = null }) {
   const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
@@ -532,8 +573,10 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
   const selector = (step.selector && String(step.selector).trim())
     ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
     : waitSelectorFromText(stepText);
+  let failed;
   if (selector) {
     const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway });
+    failed = !confirmed;
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${confirmRounds} 轮）`);
@@ -542,17 +585,27 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     // 轮询烧 token 是 Midscene 反面教材；web a11y dump ~100ms 级，树信号足够）。
     let stable = false;
     try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs })); } catch { /* 超时按未稳定 */ }
+    failed = !stable;
     handle.end({ result: stable ? 'ok' : 'failed' });
     attachStepShot(handle.index);
     if (!stable && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」页面未在预算内稳定（web 树判定）`);
   } else {
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
     const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
+    failed = !confirmed;
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
   }
+  return failed;
 }
+
+// VLM 截图轮询的轮间间隔
+const VLM_WAIT_POLL_INTERVAL_MS = 2_000;
+// 轮询前给页面的短暂树稳定窗口
+const VLM_WAIT_INITIAL_IDLE_MS = 3_000;
+// 树兜底预算：uia2 健康屏 0.2-0.6s，legacy 健康 ~2s；2.5s 留余量防孤儿
+const TREE_FALLBACK_BUDGET_MS = 2_500;
 
 /**
  * 无 selector 时的 aiWaitFor 降级路径：树稳定快检 + VLM 截图轮询。
@@ -561,11 +614,6 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
  * - 然后每轮截图问模型"条件是否满足"，满足即返回；轮间 sleep 2s
  * - 总时间受 timeoutMs 约束，单轮 VLM prompt 通常 1-3s
  */
-const VLM_WAIT_POLL_INTERVAL_MS = 2_000;
-const VLM_WAIT_INITIAL_IDLE_MS = 3_000;
-// 树兜底预算：uia2 健康屏 0.2-0.6s，legacy 健康 ~2s；2.5s 留余量防孤儿
-const TREE_FALLBACK_BUDGET_MS = 2_500;
-
 async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags }) {
   const startTime = Date.now();
   // Phase 1: 短等树稳定（给弹窗/转场一个渲染窗口）
@@ -608,17 +656,19 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
 /**
  * 构建 aiAssert 的判定输入：当前屏压缩图（省一轮 screen 往返）+ 前台包名系统事实
  * （截图无法表达"前台是哪个包"，不注入会诱导模型调工具核实导致无文本输出）+
- * 数据集事实（C-P2：文本引用数据集时注入行数与样本，不再让模型凭截图猜测）。
+ * 数据集事实（文本引用数据集时注入行数与样本，不再让模型凭截图猜测）。
  * 任一采集失败都不阻断断言（回退旧屏幕口径模板）。
  * @returns {Promise<{ promptImages: Array, assertShotBuffer: Buffer | null, promptText: string, datasetFacts: * }>}
  */
 async function buildAssertInputs({ stepText, device, ctx }) {
   let promptImages = [];
-  // 判定输入截图的原始压缩 buffer（Task 14）：promptImages 里是 base64 字符串，
-  // 判定段需要 buffer 本身落盘为 assert-<i>.png（JPEG 也按魔数处理），故单独保留。
+  // 判定输入截图的压缩 buffer：promptImages 里是 base64 字符串，
+  // 判定段需要 buffer 本身落盘为 assert-<i>.png。强制 PNG（preferPng）——
+  // 落盘前要按缓存树 password 节点像素级遮罩，redactScreenshot 只解 PNG；
+  // JPEG 无法像素改写，宁可体积大些也不让密码区原色进报告。
   let assertShotBuffer = null;
   let foregroundNote = '';
-  const assertShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+  const assertShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
   if (assertShot) {
     assertShotBuffer = assertShot.buffer;
     promptImages = [{ type: 'image', data: assertShot.data, mimeType: assertShot.mimeType }];
@@ -649,7 +699,7 @@ async function buildAssertInputs({ stepText, device, ctx }) {
 /**
  * 动作计划缓存回放（0 模型往返）：命中即按序回放缓存的调用序列；任一失败删条目并
  * 落回模型规划（重新学习后重写）。回放全部成功时补最后一步的终态取证截图
- * （M6：recorder.stepCount 是"下一个"索引，回放产生的最后一步索引是 stepCount-1）。
+ * （recorder.stepCount 是"下一个"索引，回放产生的最后一步索引是 stepCount-1）。
  * @returns {Promise<boolean>} true=回放成功（本步收尾，主循环 continue）；false=走模型路径
  */
 async function replayPlanCache({ planCache, cacheKey, stepIndex, toolMap, lastTool, recorder, flags, attachStepShot }) {
@@ -662,7 +712,15 @@ async function replayPlanCache({ planCache, cacheKey, stepIndex, toolMap, lastTo
   for (const cachedCall of plan) {
     const tool = toolMap.get(cachedCall.tool);
     if (!tool) { allOk = false; break; }
-    const result = await tool.execute(`plan-${stepIndex}`, cachedCall.params);
+    let result;
+    try {
+      result = await tool.execute(`plan-${stepIndex}`, cachedCall.params);
+    } catch {
+      // 回放抛错（设备断连等）同样视为回放失败——必须走下方删缓存条目路径，
+      // 否则中毒计划永久回放失败；不让异常穿透到步骤级 catch 把整 run 打成 error。
+      allOk = false;
+      break;
+    }
     if (result?.details?.ok === false) { allOk = false; break; }
   }
   if (allOk) {
@@ -737,6 +795,16 @@ async function runMarathonLoop({ loopPlan, answer, promptText, device, session, 
   return { answer: currentAnswer, marathonRan };
 }
 
+// 空轮重试话术查表（下标 = retryIndex）：首轮附屏直催工具；次轮去图并要求显式
+// BLOCKED 回复（把"静默空转"变成可观测结果）；第三轮换措辞重发任务文本。
+const RETRY_MESSAGES = [
+  () => '（随附当前屏幕截图；直接调用工具执行，不要只描述意图）',
+  () => '（第二次重试。你必须现在调用至少一个工具执行上述任务；若确实无法执行，回复一行：BLOCKED: <原因>）',
+  (promptText) => '（第三次重试，换一种说法）请执行：' + promptText + '。直接调用工具；无法执行则回复 BLOCKED: 原因',
+];
+// 重试日志标签（与话术同口径：附屏 / 去图 / 换措辞去图）
+const RETRY_LABELS = ['附屏', '去图', '换措辞去图'];
+
 /**
  * 空轮检测重试（ai/aiQuery 步）：无文本且无工具调用 = 模型空转（网关/模型偶发空响应）
  * → 附屏重试。第 2 次重试去图（网关对"带图+短文本"偶发空响应）并要求显式 BLOCKED 回复：
@@ -748,12 +816,8 @@ async function retryEmptyRound({ answer, promptText, aiImages, session, flags, r
   for (let retryIndex = 0; retryIndex < MAX_EMPTY_ROUND_RETRIES && !currentAnswer; retryIndex++) {
     if (runDeadline && Date.now() > runDeadline) { console.warn('[timeout] 空轮重试超 --timeout 预算，停止重试'); break; }
     const retryImages = retryIndex === 0 ? aiImages : [];
-    if (!flags.quiet) console.warn(`[warn] 模型空轮（无文本无工具），重试 ${retryIndex + 1}/${MAX_EMPTY_ROUND_RETRIES}（${retryIndex === 0 ? '附屏' : retryIndex === 1 ? '去图' : '换措辞去图'}）`);
-    const extraText = retryIndex === 0
-      ? '（随附当前屏幕截图；直接调用工具执行，不要只描述意图）'
-      : retryIndex === 1
-      ? '（第二次重试。你必须现在调用至少一个工具执行上述任务；若确实无法执行，回复一行：BLOCKED: <原因>）'
-      : '（第三次重试，换一种说法）请执行：' + promptText + '。直接调用工具；无法执行则回复 BLOCKED: 原因';
+    if (!flags.quiet) console.warn(`[warn] 模型空轮（无文本无工具），重试 ${retryIndex + 1}/${MAX_EMPTY_ROUND_RETRIES}（${RETRY_LABELS[retryIndex]}）`);
+    const extraText = RETRY_MESSAGES[retryIndex](promptText);
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt(`${promptText}\n${extraText}`, { images: retryImages });
     currentAnswer = lastAssistantText(session);
@@ -817,8 +881,8 @@ async function nudgeQueryReport({ step, session, recorder, stepsBefore, foldForG
 
 /**
  * aiAssert 判定与记账：除 assertions[] 外补 startStep/end + 终态取证截图，
- * 让耗时、终态截图、催答轮数在 steps[]/报告时间线可见。判定输入截图独立落盘
- * （Task 14）：assertIndex 用判定前已记账的断言数，文件名 assert-<i>.png。
+ * 让耗时、终态截图、催答轮数在 steps[]/报告时间线可见。判定输入截图独立落盘：
+ * assertIndex 用判定前已记账的断言数，文件名 assert-<i>.png。
  * evidenceSource：注入了数据集事实 → dataset 口径；否则屏幕口径。
  */
 async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, datasetFacts, assertNudges, ctx, recorder, attachStepShot }) {
@@ -829,7 +893,27 @@ async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, d
   attachStepShot(handle.index); // 报告取证：判定后的画面状态（走既有 step 索引机制）
   let screenshotRelPath = null;
   if (assertShotBuffer) {
-    screenshotRelPath = recorder.attachAssertionShot(ctx.assertions.length, assertShotBuffer);
+    // 判定输入图与工具步 redactShot / makeAttachStepShot 同口径脱敏——
+    // 按最近一次 dumpTree 缓存树的 password 节点 bounds 遮罩（压缩图坐标须按
+    // 设备/压缩图比例折算）；无缓存树/遮罩失败用原图（尽力而为，不阻断断言）。
+    let shotBuffer = assertShotBuffer;
+    try {
+      const cached = ctx.device?.cachePeek?.();
+      if (cached?.nodes) {
+        const { redactScreenshot } = await import('../device/screenshot-redact.js');
+        const { flattenNodes } = await import('../device/uitree.js');
+        const { decodePng } = await import('../image/png.js');
+        const shotSize = decodePng(assertShotBuffer);
+        const deviceSize = await ctx.device.screenSize().catch(() => null);
+        const scaleX = deviceSize?.w > 0 ? shotSize.width / deviceSize.w : 1;
+        const scaleY = deviceSize?.h > 0 ? shotSize.height / deviceSize.h : 1;
+        const nodes = flattenNodes(cached.nodes).map((node) => (node?.password && Array.isArray(node.bounds)
+          ? { ...node, bounds: node.bounds.map((v, i) => Math.round(v * (i % 2 === 0 ? scaleX : scaleY))) }
+          : node));
+        shotBuffer = redactScreenshot(assertShotBuffer, nodes);
+      }
+    } catch { /* 遮罩失败用原图（尽力而为） */ }
+    screenshotRelPath = recorder.attachAssertionShot(ctx.assertions.length, shotBuffer);
   }
   recorder.addAssertion({ text: step.text, passed: verdict.passed, reason: verdict.reason, evidenceSource: datasetFacts ? 'dataset' : 'screen', nudges: assertNudges, screenshotId: screenshotRelPath });
   ctx.assertions.push({ text: step.text, passed: verdict.passed, reason: verdict.reason });
@@ -873,6 +957,217 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
   } catch { /* 窗口治理失败不阻断 */ }
 }
 
+/**
+ * 直记账步分派（sleep / net / aiWaitFor / 引擎步）：不经 agent prompt，结果直接写
+ * recorder/engineLog。四类步的失败与引擎步失败同口径——置 engineFailed，终态判 fail；
+ * 不在返回前查 status：调用方 try 内 continue 会先跑 finally（fail-fast 在那里才置
+ * status），终止统一由循环头部的 status 守卫承担。
+ * @returns {Promise<{ handled: boolean, engineFailed: boolean }>}
+ *   handled=false 表示非直记账步（或引擎步找不到工具），交回 agent 路径。
+ */
+async function dispatchDirectStep({ step, stepIndex, state, engineFailed }) {
+  const { ctx, device, session, recorder, toolMap, steps, caseObj, flags, modelCfg, runDeadline, attachStepShot, foldForGateway } = state;
+  if (step.type === 'sleep') {
+    await executeSleepStep({ step, recorder, attachStepShot, runDeadline });
+    return { handled: true, engineFailed };
+  }
+  if (step.type === 'net') {
+    const netFailed = await executeNetStep({ step, ctx, device, recorder });
+    return { handled: true, engineFailed: netFailed ? true : engineFailed };
+  }
+  // 引擎直执行步骤（§2.4 混合执行）：不经 agent 选工具，MISS 时走降级链
+  const engineOutcome = await executeEngineStep({
+    ctx, device, session, recorder, toolMap, steps, step, stepIndex,
+    caseObj, flags, modelCfg, engineFailed, foldForGateway,
+  });
+  if (engineOutcome.handled) {
+    if (engineOutcome.rejectedCoordHandleIndex != null) attachStepShot(engineOutcome.rejectedCoordHandleIndex);
+    return { handled: true, engineFailed: engineOutcome.engineFailed };
+  }
+  if (step.type === 'aiWaitFor') {
+    const stepText = interpolate(step.text, ctx.vars);
+    const waitFailed = await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform: ctx.platform });
+    // aiWaitFor 无降级链（失败即最终失败），不存在「初始 MISS 但降级命中」需撤销标记的场景
+    return { handled: true, engineFailed: waitFailed ? true : engineFailed };
+  }
+  return { handled: false, engineFailed: engineOutcome.engineFailed };
+}
+
+/**
+ * agent 步的 prompt 输入装配：aiAssert 走判定输入（附图 + 前台事实 + 数据集事实）；
+ * 其余步附当前屏压缩图（模型无需先调 screen 就能看到画面，且避免"历史有图、本轮无图"
+ * 诱发网关空响应）；aiQuery 带 name 时追加落库提示。
+ * @returns {Promise<{ promptText: string, promptImages: Array, assertShotBuffer: Buffer | null, datasetFacts: * }>}
+ */
+async function buildStepInputs({ step, stepText, device, ctx }) {
+  if (step.type === 'aiAssert') {
+    return buildAssertInputs({ stepText, device, ctx });
+  }
+  const promptText = (step.type === 'aiQuery' && step.name)
+    ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」）`
+    : stepText;
+  let promptImages = [];
+  const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+  if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
+  return { promptText, promptImages, assertShotBuffer: null, datasetFacts: null };
+}
+
+/**
+ * 空响应催答分派（续作循环与空轮重试之后）：aiAssert 走专用催答（含 chat 兜底，
+ * nudges 落 assertions[].nudges）；aiQuery 已调工具但无收尾文本走催报。
+ * ai 步无文本属正常（工具调用即交付），不催答。
+ * @returns {Promise<{ answer: string | null, assertNudges: number }>}
+ */
+async function nudgeEmptyAnswer({ step, stepText, answer, stepsBefore, state }) {
+  const { ctx, device, session, recorder, foldForGateway } = state;
+  if (answer) return { answer, assertNudges: 0 };
+  if (step.type === 'aiAssert') {
+    const assertOutcome = await nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldForGateway });
+    return { answer: assertOutcome.answer, assertNudges: assertOutcome.nudges };
+  }
+  if (step.type === 'aiQuery' && recorder.stepCount > stepsBefore) {
+    return { answer: await nudgeQueryReport({ step, session, recorder, stepsBefore, foldForGateway }), assertNudges: 0 };
+  }
+  return { answer, assertNudges: 0 };
+}
+
+/**
+ * 三级催答分派（初始 prompt 之后）：续作循环（ai/aiAct）→ 空轮重试（无文本且无工具
+ * 调用，aiAssert 除外）→ 断言催答 / 查询催报（nudgeEmptyAnswer）。
+ * @returns {Promise<{ answer: string | null, marathonRan: boolean, assertNudges: number }>}
+ *   marathonRan=true 表示发生过续作催促（该步不写计划缓存）；assertNudges 落 assertions[].nudges。
+ */
+async function settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state }) {
+  const { device, session, recorder, flags, runDeadline, foldForGateway } = state;
+  let currentAnswer = answer;
+  let marathonRan = false;
+  // 续作循环（ai/aiAct 步）：触发与参数见 resolveLoopPlan
+  const loopPlan = (step.type === 'ai' || step.type === 'aiAct') ? resolveLoopPlan(step, stepText) : null;
+  if (loopPlan) {
+    const marathonOutcome = await runMarathonLoop({ loopPlan, answer: currentAnswer, promptText, device, session, flags, runDeadline, foldForGateway });
+    currentAnswer = marathonOutcome.answer;
+    marathonRan = marathonOutcome.marathonRan;
+  }
+  // 空轮检测：无文本且无工具调用 = 模型空转 → 附屏重试（aiAssert 走专用催答）
+  if (!currentAnswer && recorder.stepCount === stepsBefore && step.type !== 'aiAssert') {
+    currentAnswer = await retryEmptyRound({ answer: currentAnswer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway });
+  }
+  const nudged = await nudgeEmptyAnswer({ step, stepText, answer: currentAnswer, stepsBefore, state });
+  return { answer: nudged.answer, marathonRan, assertNudges: nudged.assertNudges };
+}
+
+/**
+ * agent 步单步编排（ai / aiAct / aiQuery / aiAssert）：输入装配 → 计划缓存回放 →
+ * prompt → 三级催答 → 写缓存 → 断言落账。回放命中即收尾（0 模型往返）。
+ * @returns {Promise<boolean>} 更新后的 engineFailed（agent 路径不改引擎失败标记，原样透传）
+ */
+async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) {
+  const { ctx, device, session, recorder, toolMap, planCache, flags, attachStepShot, planKeyOf, lastTool } = state;
+  const { promptText, promptImages, assertShotBuffer, datasetFacts } = await buildStepInputs({ step, stepText, device, ctx });
+
+  // —— 动作计划缓存回放（0 模型往返）——
+  const curPlanKey = (step.type === 'ai' || step.type === 'aiAct') ? planKeyOf(stepIndex, stepText) : null;
+  if (curPlanKey) {
+    const replayed = await replayPlanCache({ planCache, cacheKey: curPlanKey, stepIndex, toolMap, lastTool, recorder, flags, attachStepShot });
+    if (replayed) return engineFailed;
+  }
+  lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
+  const stepsBefore = recorder.stepCount;
+  await session.prompt(promptText, { images: promptImages });
+  const answer = lastAssistantText(session);
+
+  const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
+  writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
+  ctx.lastThought = settled.answer;
+  if (step.type === 'aiAssert') {
+    await recordAssertVerdict({ step, stepText, answer: settled.answer, assertShotBuffer, datasetFacts, assertNudges: settled.assertNudges, ctx, recorder, attachStepShot });
+  }
+  return engineFailed;
+}
+
+/**
+ * 逐步状态日志（每步 finally）：用本步开始时的记账快照判断是否有新记账，
+ * 避免显示上一步结果。
+ */
+function logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags }) {
+  if (flags.quiet) return;
+  const newSteps = recorder.stepsSince(stepCountBefore);
+  const lastNew = newSteps.length ? newSteps[newSteps.length - 1] : null;
+  const dur = lastNew ? `${lastNew.durationMs}ms` : '—';
+  const result = lastNew ? (lastNew.result === 'ok' ? '✓' : '✗ ' + (lastNew.result || '?')) : '·';
+  console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
+}
+
+/**
+ * fail-fast 判定（每步 finally，纯判定返回新 status）：引擎步/aiWaitFor/sleep/net/
+ * 回放步走 continue 也会经过 finally，确保所有路径都能触发失败终止。
+ * 判定依据：engineFailed delta（降级成功不置 true）+ 最后一条断言失败。
+ * 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
+ * 但 engineFailed 未被置 true，不应触发终止。
+ * @returns {'pass' | 'fail' | string} 更新后的 status（非 pass 原样返回）
+ */
+function applyFailFast(status, { stepIndex, engineFailed, engineFailedBefore, ctx, caseObj, steps }) {
+  const stopOnFailure = caseObj.stopOnFailure !== false;
+  if (!stopOnFailure || status !== 'pass') return status;
+  const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
+  const engineFailedThisStep = engineFailed && !engineFailedBefore;
+  if (!engineFailedThisStep && !lastAssertionFailed) return status;
+  const reason = lastAssertionFailed ? '断言' : '引擎';
+  console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${reason}），终止后续 ${steps.length - stepIndex - 1} 步`);
+  return 'fail';
+}
+
+/**
+ * 每步开始前的预算与状态守卫：fail-fast / 步骤异常在**上一步** finally 置 status 后，
+ * 直记账步（sleep/net/aiWaitFor/引擎步）的 continue 会绕过循环尾部的公共 break——
+ * 须在头部统一守卫，否则「终止后续步骤」形同虚设。整 run 时间预算（--timeout）到点即止。
+ * @returns {'pass' | 'timeout' | string} 更新后的 status（非 pass 时调用方 break）
+ */
+function guardStepBudget(status, { stepIndex, steps, ctx, runDeadline }) {
+  if (status !== 'pass') return status;
+  if (runDeadline && Date.now() > runDeadline) {
+    console.warn(`[timeout] 已超 --timeout 预算（${Math.round((ctx.opts?.timeoutMs ?? 0) / 1000)}s），剩余 ${steps.length - stepIndex} 步跳过`);
+    return 'timeout';
+  }
+  return status;
+}
+
+/**
+ * 步首装配：当前步索引 / 坐标缓存键（步骤身份 + 步内定位序号，每步重置 ordinal）/
+ * 消息数基线（上下文窗口分段用）/ 开始日志。
+ * @returns {{ stepCountBefore: number, engineFailedBefore: boolean }} 本步开始时的记账快照
+ */
+function beginStep({ step, stepIndex, state, engineFailed, getMessages }) {
+  const { ctx, recorder, steps, caseObj, flags } = state;
+  ctx.currentStepIndex = stepIndex;
+  const stepCountBefore = recorder.stepCount;
+  const engineFailedBefore = engineFailed;
+  // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
+  if (!flags.quiet) {
+    const target = step.text || step.target || step.type;
+    console.log(`[step ${stepIndex + 1}/${steps.length}] ▶ ${step.type} · ${String(target).slice(0, 60)}`);
+  }
+  // 坐标缓存键（§2.1）：步骤身份 + 该步骤内定位序号；每步重置 ordinal
+  ctx.currentStepKey = { caseId: caseObj.source || caseObj.name || 'case', stepIndex };
+  ctx.locateOrdinal = 0;
+  ctx._msgStart = getMessages()?.length ?? 0;
+  return { stepCountBefore, engineFailedBefore };
+}
+
+/**
+ * 终态判定：断言失败 > 引擎累积失败。
+ * 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
+ * 但 engineFailed=false，整 run 应判 pass。aiWaitFor/net 直记账步的失败已在步内
+ * 置 engineFailed，同样经此判 fail；stopOnFailure:false 只免 fail-fast 终止，
+ * 不免终态失败（用例显式允许继续 ≠ 允许假通过）。
+ * @returns {string} 最终 status
+ */
+function resolveFinalStatus(status, { ctx, engineFailed }) {
+  if (ctx.assertions.some((assertion) => !assertion.passed)) return 'fail';
+  if (engineFailed && status === 'pass') return 'fail';
+  return status;
+}
+
 export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, gov, flags, caseObj, runDeadline, modelCfg } = {}) {
   const device = ctx.device;
   const steps = caseObj.steps;
@@ -894,123 +1189,28 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     try { ctx.stepMsgCounts.push(Math.max(0, (getMessages()?.length ?? 0) - (ctx._msgStart ?? 0))); } catch { /* 记账失败不阻断 */ }
   };
 
+  // 循环级不变量：各职责函数经 state 显式取依赖，不做跨函数闭包捕获
+  const state = { ctx, device, session, recorder, toolMap, planCache, gov, flags, caseObj, steps, runDeadline, modelCfg, attachStepShot, foldForGateway, planKeyOf, lastTool };
+
   // --continue/--session 恢复的历史可能含 role:tool 轮（网关 400）：主循环前先折叠一次
   try { gov.foldToolHistory(); session.refreshContext?.(); } catch { /* 折叠失败不阻断 */ }
 
-  // 逐步骤执行。ai/aiQuery/aiAssert 的设备动作由工具记账包装自动写入 steps[]（§14.1），
+  // 逐步骤调度。ai/aiQuery/aiAssert 的设备动作由工具记账包装自动写入 steps[]（§14.1），
   // 这里只记用例级的 net/sleep/aiWaitFor（它们不走工具层）。
   // ${var} 逐步插值（§7.5 执行期插值）：data_extract 运行期写入的变量对后续步骤生效。
-  // 不做整体预插值——那样运行期变量永远取不到（C2 验证暴露）。
+  // 不做整体预插值——那样运行期变量永远取不到。
   for (let stepIndex = 0; stepIndex < steps.length; stepIndex++) {
-    // 整 run 时间预算（--timeout）：到点即止，剩余步骤跳过。
-    if (runDeadline && Date.now() > runDeadline) {
-      console.warn(`[timeout] 已超 --timeout 预算（${Math.round((ctx.opts?.timeoutMs ?? 0) / 1000)}s），剩余 ${steps.length - stepIndex} 步跳过`);
-      status = 'timeout';
-      break;
-    }
+    status = guardStepBudget(status, { stepIndex, steps, ctx, runDeadline });
+    if (status !== 'pass') break;
     const step = steps[stepIndex];
-    ctx.currentStepIndex = stepIndex;
-    // 本步开始时的记账快照：用于 fail-fast 判断本步是否有新增失败记录
-    const stepCountBefore = recorder.stepCount;
-    const engineFailedBefore = engineFailed;
-    // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
-    if (!flags.quiet) {
-      const target = step.text || step.target || step.type;
-      console.log(`[step ${stepIndex + 1}/${steps.length}] ▶ ${step.type} · ${String(target).slice(0, 60)}`);
-    }
-    // 坐标缓存键（§2.1）：步骤身份 + 该步骤内定位序号；每步重置 ordinal
-    ctx.currentStepKey = { caseId: caseObj.source || caseObj.name || 'case', stepIndex };
-    ctx.locateOrdinal = 0;
-    ctx._msgStart = getMessages()?.length ?? 0; // 本步开始时的消息数（上下文窗口分段用）
+    const { stepCountBefore, engineFailedBefore } = beginStep({ step, stepIndex, state, engineFailed, getMessages });
     try {
-      if (step.type === 'sleep') {
-        await executeSleepStep({ step, recorder, attachStepShot, runDeadline });
-        continue;
-      }
-      if (step.type === 'net') {
-        await executeNetStep({ step, ctx, device, recorder });
-        continue;
-      }
-      // 引擎直执行步骤（§2.4 混合执行）：不经 agent 选工具，MISS 时走降级链
-      const engineOutcome = await executeEngineStep({
-        ctx, device, session, recorder, toolMap, steps, step, stepIndex,
-        caseObj, flags, modelCfg, engineFailed, foldForGateway,
-      });
-      engineFailed = engineOutcome.engineFailed;
-      if (engineOutcome.handled) {
-        if (engineOutcome.rejectedCoordHandleIndex != null) attachStepShot(engineOutcome.rejectedCoordHandleIndex);
-        continue;
-      }
-
-      // ai / aiQuery → agent prompt；aiAssert → 断言判定；aiWaitFor → 等稳定(+条件)
+      const direct = await dispatchDirectStep({ step, stepIndex, state, engineFailed });
+      engineFailed = direct.engineFailed;
+      if (direct.handled) continue;
+      // ai / aiQuery → agent prompt；aiAssert → 断言判定
       const stepText = interpolate(step.text, ctx.vars);
-
-      if (step.type === 'aiWaitFor') {
-        await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform: ctx.platform });
-        continue;
-      }
-
-      // aiAssert：判定输入（附图 + 前台事实 + 数据集事实）；其余步附当前屏压缩图
-      // （模型无需先调 screen 就能看到画面，且避免"历史有图、本轮无图"诱发网关空响应）。
-      let promptImages = [];
-      let assertShotBuffer = null;
-      let datasetFacts = null;
-      let promptText;
-      if (step.type === 'aiAssert') {
-        const assertInputs = await buildAssertInputs({ stepText, device, ctx });
-        promptImages = assertInputs.promptImages;
-        assertShotBuffer = assertInputs.assertShotBuffer;
-        datasetFacts = assertInputs.datasetFacts;
-        promptText = assertInputs.promptText;
-      } else {
-        promptText = (step.type === 'aiQuery' && step.name)
-          ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」）`
-          : stepText;
-        const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-        if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
-      }
-
-      // —— 动作计划缓存回放（0 模型往返）——
-      const curPlanKey = (step.type === 'ai' || step.type === 'aiAct') ? planKeyOf(stepIndex, stepText) : null;
-      if (curPlanKey) {
-        const replayed = await replayPlanCache({ planCache, cacheKey: curPlanKey, stepIndex, toolMap, lastTool, recorder, flags, attachStepShot });
-        if (replayed) continue;
-      }
-      lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
-      const stepsBefore = recorder.stepCount;
-      await session.prompt(promptText, { images: promptImages });
-      let answer = lastAssistantText(session);
-
-      // 续作循环（ai/aiAct 步）：触发与参数见 resolveLoopPlan
-      const loopPlan = (step.type === 'ai' || step.type === 'aiAct')
-        ? resolveLoopPlan(step, stepText)
-        : null;
-      let marathonRan = false; // 是否发生过续作催促（发生了则该步不写计划缓存）
-      if (loopPlan) {
-        const marathonOutcome = await runMarathonLoop({ loopPlan, answer, promptText, device, session, flags, runDeadline, foldForGateway });
-        answer = marathonOutcome.answer;
-        marathonRan = marathonOutcome.marathonRan;
-      }
-
-      // 空轮检测：无文本且无工具调用 = 模型空转 → 附屏重试（aiAssert 走专用催答）
-      if (!answer && recorder.stepCount === stepsBefore && step.type !== 'aiAssert') {
-        answer = await retryEmptyRound({ answer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway });
-      }
-      let assertNudges = 0; // aiAssert 催答轮数（含 chat 兜底），落 assertions[].nudges 供报告排查
-      if (!answer && step.type === 'aiAssert') {
-        const assertOutcome = await nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldForGateway });
-        answer = assertOutcome.answer;
-        assertNudges = assertOutcome.nudges;
-      } else if (!answer && step.type === 'aiQuery' && recorder.stepCount > stepsBefore) {
-        answer = await nudgeQueryReport({ step, session, recorder, stepsBefore, foldForGateway });
-      }
-
-      writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan, lastTool });
-      // ai 步无文本属正常（工具调用即交付），不催答
-      ctx.lastThought = answer;
-      if (step.type === 'aiAssert') {
-        await recordAssertVerdict({ step, stepText, answer, assertShotBuffer, datasetFacts, assertNudges, ctx, recorder, attachStepShot });
-      }
+      engineFailed = await runAgentStep({ step, stepIndex, stepText, state, engineFailed });
     } catch (error) {
       // 步骤级异常不能静默吞掉（否则 run 会静默判 error 无任何线索）
       console.error(`[step ${stepIndex}] ${step?.type ?? '?'} 异常: ${error?.stack || error?.message || error}`);
@@ -1018,29 +1218,8 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       break;
     } finally {
       pushStepMsgDelta();
-      // 逐步状态日志：用本步快照判断是否有新记账（P2-8：避免显示上一步结果）
-      if (!flags.quiet) {
-        const newSteps = recorder.stepsSince(stepCountBefore);
-        const lastNew = newSteps.length ? newSteps[newSteps.length - 1] : null;
-        const dur = lastNew ? `${lastNew.durationMs}ms` : '—';
-        const result = lastNew ? (lastNew.result === 'ok' ? '✓' : '✗ ' + (lastNew.result || '?')) : '·';
-        console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
-      }
-      // fail-fast 检查放在 finally 中：引擎步/aiWaitFor/sleep/net/回放步走 continue
-      // 也会经过 finally，确保所有路径都能触发失败终止（N1 修复）。
-      // 判定依据：engineFailed delta（降级成功不置 true）+ 断言失败。
-      // 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
-      // 但 engineFailed 未被置 true，不应触发终止。
-      const stopOnFailure = caseObj.stopOnFailure !== false;
-      if (stopOnFailure && status === 'pass') {
-        const lastAssertionFailed = ctx.assertions.length > 0 && !ctx.assertions[ctx.assertions.length - 1].passed;
-        const engineFailedThisStep = engineFailed && !engineFailedBefore;
-        if (engineFailedThisStep || lastAssertionFailed) {
-          const reason = lastAssertionFailed ? '断言' : '引擎';
-          console.warn(`[fail-fast] 步骤 ${stepIndex} 失败（${reason}），终止后续 ${steps.length - stepIndex - 1} 步`);
-          status = 'fail';
-        }
-      }
+      logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags });
+      status = applyFailFast(status, { stepIndex, engineFailed, engineFailedBefore, ctx, caseObj, steps });
       await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
       try { session.refreshContext?.(); } catch { /* 刷新失败不阻断 */ }
     }
@@ -1048,12 +1227,5 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     if (status !== 'pass') break;
   }
 
-  // 终态判定：断言失败 > 引擎累积失败。
-  // 不查 stepsSince 中的 failed 记录——VLM 降级成功时初始 MISS 的 failed 记账仍在，
-  // 但 engineFailed=false，整 run 应判 pass。aiWaitFor 失败由 fail-fast（finally）捕获；
-  // stopOnFailure:false 时 aiWaitFor 失败不终止也不改终态（用例显式允许继续）。
-  if (ctx.assertions.some((assertion) => !assertion.passed)) status = 'fail';
-  else if (engineFailed && status === 'pass') status = 'fail';
-
-  return { status, engineFailed };
+  return { status: resolveFinalStatus(status, { ctx, engineFailed }), engineFailed };
 }
