@@ -1,6 +1,7 @@
 // CLI 参数解析（§13.3）：无外部依赖，从 bin/ask.js 抽出以便单测。
 // 规则：--flag value / --flag=value / 布尔 flag 表内不带值；非 -- 开头为位置参数。
 // device/model 是"可选值"flag：`--device <serial>` 取值；裸 `--device`（doctor 检查默认设备）为 true。
+// 短别名：-v → --version、-h → --help（B3：标准用法裸 -v/-h 此前被当命令 → 「未知命令」）。
 
 export const BOOL_FLAGS = [
   'yes', 'json', 'quiet', 'vlm-locate', 'fresh-locate', 'fresh', 'keep', 'continue',
@@ -19,11 +20,21 @@ export const BOOL_FLAGS = [
 // probe-family：裸 `ask doctor --probe-family` 触发坐标家族探测（无需值）。
 export const OPTIONAL_VALUE_FLAGS = ['device', 'model', 'probe-family'];
 
+// 短别名表：只映射全局布尔 flag（-v/-h），不引入取值型短 flag（避免与位置参数歧义）。
+const SHORT_ALIASES = { '-v': '--version', '-h': '--help' };
+
+// 归一化：短别名展开为长 flag；其余原样。positional 保留用户原文（任务文本可能以 - 开头）。
+const normalizeArg = (a) => SHORT_ALIASES[a] ?? a;
+
 export function parseArgv(argv) {
-  const cmd = argv[0] || 'help';
+  // B3：裸 --version/-v/--help/-h 是标准 CLI 用法，不得被当作命令（此前 argv[0] 一律当 cmd）。
+  // 首个参数是 flag 形态（-- 开头或短别名）时，命令缺省 help，全部参数走 flag 解析。
+  const first = argv[0];
+  const firstIsFlag = typeof first === 'string' && (first.startsWith('--') || Object.hasOwn(SHORT_ALIASES, first));
+  const cmd = firstIsFlag ? 'help' : (first || 'help');
   const positional = [];
   const flags = {};
-  const rest = argv.slice(1);
+  const rest = (firstIsFlag ? argv : argv.slice(1)).map(normalizeArg);
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith('--')) { positional.push(a); continue; }
