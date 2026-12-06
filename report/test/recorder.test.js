@@ -17,6 +17,8 @@ import { JSDOM } from 'jsdom';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/run.sample.json'), 'utf8'));
+// B3 回归：sdkVersion 单一来源是 package.json，不再硬编码（与 src/mcp/client.js 同口径）
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]); // FFD8 魔数
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -38,7 +40,7 @@ test('buildDump 按 §19.5 映射表逐字段转换', () => {
     screenshotIds: { 0: 'uuid-0', 1: 'uuid-1', 3: 'uuid-3' },
   });
 
-  assert.equal(dump.sdkVersion, 'ask-0.1.0');
+  assert.equal(dump.sdkVersion, `ask-${PKG_VERSION}`); // B3：版本随 package.json，不硬编码
   assert.equal(dump.groupName, '巡检组');
   assert.equal(dump.groupDescription, '');
   assert.equal(dump.deviceType, 'android');
@@ -126,7 +128,7 @@ test('redactValue 输出 [REDACTED:provider:key]', () => {
   assert.ok(REDACTED_PREFIX === '[REDACTED');
 });
 
-test('redactDump：secret_get/sms_read 的 thought/param/result/errorMessage 与 assertions.reason 全部替换', () => {
+test('redactDump：secret_get/sms_read 的 thought/param/result/errorMessage 整体替换；reason 按值脱敏（R4）', () => {
   const dump = {
     groupName: 'g',
     executions: [{
@@ -141,7 +143,10 @@ test('redactDump：secret_get/sms_read 的 thought/param/result/errorMessage 与
         },
       ],
     }],
-    assertions: [{ text: '登录成功', passed: true, reason: '验证码 654321 已提交' }],
+    assertions: [
+      { text: '登录成功', passed: true, reason: '验证码 654321 已提交' },
+      { text: '余额正确', passed: false, reason: '余额为 0，预期 100' }, // 与密钥无关，必须保留
+    ],
   };
   redactDump(dump);
   const tasks = dump.executions[0].tasks;
@@ -159,8 +164,57 @@ test('redactDump：secret_get/sms_read 的 thought/param/result/errorMessage 与
   assert.equal(tasks[2].result, '[REDACTED:sms_read:code]');
   assert.equal(tasks[2].errorMessage, '[REDACTED:sms_read:code]');
 
-  assert.equal(dump.assertions[0].reason, '[REDACTED:secret_get:secret]'); // reason 同样扫描
+  // R4：reason 按值脱敏——含敏感值的只替换值本身（保留解释上下文），无关 reason 原样保留。
+  // '验证码 654321' 同时是 secret_get 步的 thought 原文，整段命中时按该步 token 替换（先到先得）
+  assert.equal(dump.assertions[0].reason, '[REDACTED:secret_get:secret] 已提交');
+  assert.equal(dump.assertions[1].reason, '余额为 0，预期 100');
   assert.ok(JSON.stringify(dump).includes('654321') === false);
+});
+
+test('redactDump（R4 回归）：仅 1 个 secret 步时无关断言解释不丢失', () => {
+  // 复现 tmp/code-review/bug/repro-05：登录用例只有 1 个 secret_get 步，
+  // 两条与密钥无关的断言 reason 曾被整体替换成 [REDACTED:secret_get:prod]。
+  const dump = {
+    groupName: 'login',
+    executions: [{
+      id: 'r', name: 'login',
+      tasks: [
+        { taskId: '0', type: 'secret_get', status: 'finished', thought: '读取凭据', param: { provider: 'prod', key: 'password' }, result: '[REDACTED:secret_get:prod]' },
+        { taskId: '1', type: 'tap', status: 'finished', thought: '点击登录', param: { target: '登录' } },
+      ],
+    }],
+    assertions: [
+      { text: '首页有欢迎语', passed: true, reason: '顶部显示「欢迎回来」' },
+      { text: '余额显示正确', passed: false, reason: '余额为 0，预期 100' },
+    ],
+  };
+  redactDump(dump);
+  assert.equal(dump.assertions[0].reason, '顶部显示「欢迎回来」');
+  assert.equal(dump.assertions[1].reason, '余额为 0，预期 100');
+  // secret 步自身字段仍整体脱敏
+  assert.equal(dump.executions[0].tasks[0].thought, '[REDACTED:secret_get:password]');
+});
+
+test('redactDump（R4）：多个 secret 值在 reason 中按各自 token 替换，短值不误伤长值子串', () => {
+  const dump = {
+    groupName: 'g',
+    executions: [{
+      id: 'r', name: 'n',
+      tasks: [
+        { taskId: '0', type: 'secret_get', status: 'finished', thought: 't', param: { provider: 'vault', key: 'pwd' }, result: 'p@ss' },
+        { taskId: '1', type: 'sms_read', status: 'finished', thought: 't', param: { provider: 'device', key: 'sms' }, result: 'p@ssw0rd-long' },
+      ],
+    }],
+    assertions: [
+      { text: 'a', passed: true, reason: '输入 p@ssw0rd-long 后登录成功' },
+      { text: 'b', passed: true, reason: '密码 p@ss 已回填' },
+    ],
+  };
+  redactDump(dump);
+  // 长值优先匹配：p@ssw0rd-long 不被短值 p@ss 截断成半截明文
+  assert.equal(dump.assertions[0].reason, '输入 [REDACTED:sms_read:sms] 后登录成功');
+  assert.equal(dump.assertions[1].reason, '密码 [REDACTED:secret_get:pwd] 已回填');
+  assert.ok(!JSON.stringify(dump.assertions).includes('p@ss'));
 });
 
 test('redactDump 对无秘密/畸形输入安全', () => {
@@ -406,7 +460,8 @@ test('writeReport single-html：嵌图 dataURL、脱敏生效、缺失截图跳�
   const [{ groupId, dump }] = extractDumps(html);
   assert.equal(groupId, 'E2E组');
   assert.equal(dump.executions[0].tasks[4].thought, '[REDACTED:secret_get:code]'); // 构建即脱敏
-  assert.ok(dump.assertions.every((a) => a.reason === '[REDACTED:secret_get:code]'));
+  // R4：fixture 两条断言 reason 与密钥无关，必须原样保留（曾被整体抹成脱敏标记）
+  assert.deepEqual(dump.assertions.map((a) => a.reason), ['模型确认排序正确', '页面未跳转']);
   assert.ok(!html.includes('654321'));
   assert.deepEqual(Object.keys(dump.screenshots).length, 4); // 含缺失文件的占位
 });
