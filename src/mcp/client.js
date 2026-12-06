@@ -2,8 +2,12 @@
 // 用顶层已安装的 @modelcontextprotocol/sdk。
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import fs from 'node:fs';
+
+// 版本单一来源：package.json（启动路径一次性同步读，与 scripts/check-doc-drift.mjs 同口径）
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 export const CONNECT_TIMEOUT_MS = 10_000;
 export const CALL_TIMEOUT_MS = 30_000;
@@ -26,7 +30,9 @@ export async function connectServer(server, { timeoutMs = CONNECT_TIMEOUT_MS } =
       transport = new StdioClientTransport({
         command: server.command,
         args: server.args || [],
-        env: { ...process.env, ...(server.env || {}) },
+        // M1：只继承 SDK 安全子集（HOME/LOGNAME/PATH/SHELL/TERM/USER）+ mcp.json 显式声明的 env，
+        // 不透传宿主全部 process.env（含 .env 注入的 ASK_MODEL_KEY 等密钥）。
+        env: { ...getDefaultEnvironment(), ...(server.env || {}) },
         stderr: 'pipe',
       });
     } else {
@@ -34,7 +40,7 @@ export async function connectServer(server, { timeoutMs = CONNECT_TIMEOUT_MS } =
         requestInit: server.headers ? { headers: server.headers } : undefined,
       });
     }
-    const client = new Client({ name: 'omnipilot', version: '0.1.0' });
+    const client = new Client({ name: 'omnipilot', version: PKG_VERSION });
     await withTimeout(client.connect(transport), timeoutMs, `MCP ${server.name} 连接`);
     const toolsRes = await withTimeout(client.listTools(), timeoutMs, `MCP ${server.name} listTools`);
     const tools = (toolsRes.tools || []).map((t) => ({
