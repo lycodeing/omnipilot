@@ -120,6 +120,8 @@ export async function extractJson(chat, prompt) {
 
 // 断言判词解析（§13.1 退出码 1 的依据）：优先 JSON {passed, reason}，退化按关键词。
 // 判不通过时含"通过"字样不会误判——fail 模式先匹配"不通过/未通过"，二者同时命中保守判失败。
+// S2：fail 词表必须覆盖「不正确/不正常」等否定形态——pass 词表的「正确/正常」是它们的子串，
+// 缺了否定前缀就会把「密码输入不正确」误判通过（假通过）。
 export function parseVerdict(text) {
   const raw = String(text ?? '').trim();
   if (!raw) return { passed: false, reason: '(模型无输出)' };
@@ -130,7 +132,7 @@ export function parseVerdict(text) {
     }
     if (typeof j === 'boolean') return { passed: j, reason: raw };
   } catch { /* 非 JSON，走关键词 */ }
-  const fail = /(不通过|未通过|不成立|未出现|未找到|失败|fail(?:ed)?\b|\bfalse\b)/i.test(raw);
+  const fail = /(不正确|不正常|不成立|不符合|不通过|未通过|未出现|未找到|失败|fail(?:ed)?\b|\bfalse\b)/i.test(raw);
   const pass = /(通过|成立|正确|正常|pass(?:ed)?\b|\btrue\b)/i.test(raw);
   if (fail) return { passed: false, reason: raw };
   if (pass) return { passed: true, reason: raw };
