@@ -460,3 +460,71 @@ test('collectDomAnchorsInPage：type 大小写不敏感（PASSWORD/Password 同�
     assert.equal(a.value, '•'.repeat(3));
   }
 });
+// —— 勾选态采集（S4 知情同意页 checkbox toggle 振荡根因修复）——
+// fixture 形状按 playwright-core 1.65.1 renderAriaTreeAsJSON 源码核实：
+// checked 只在 ===true 或 'mixed' 时输出（false 被省略），布尔 true 非字符串。
+
+test('mapAriaNode：checkbox 未勾选（playwright 省略 checked 字段）→ checked="false"', () => {
+  const node = mapAriaNode({ role: 'checkbox', name: '我已阅读并同意', box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(node.checked, 'false');
+  assert.equal(node.clickable, true);
+});
+
+test('mapAriaNode：checkbox 已勾选（checked:true 布尔）→ checked="true"；mixed → "mixed"', () => {
+  const on = mapAriaNode({ role: 'checkbox', name: '我已阅读并同意', checked: true, box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(on.checked, 'true');
+  const mixed = mapAriaNode({ role: 'checkbox', name: '全选', checked: 'mixed', box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(mixed.checked, 'mixed');
+});
+
+test('mapAriaNode：radio/switch/menuitemcheckbox 同样采集；非勾选 role（button/textbox）不带 checked 键', () => {
+  for (const role of ['radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']) {
+    const node = mapAriaNode({ role, name: '选项甲', box: { x: 0, y: 0, width: 10, height: 10 } }, new Map(), 0);
+    assert.equal(node.checked, 'false', `${role} 缺省未勾选`);
+  }
+  const btn = mapAriaNode({ role: 'button', name: '进入问卷', disabled: true, box: { x: 0, y: 0, width: 80, height: 30 } }, new Map(), 0);
+  assert.ok(!('checked' in btn), 'button 不得带 checked（哈希向后兼容前提）');
+  const tb = mapAriaNode({ role: 'textbox', name: '日期', box: { x: 0, y: 0, width: 100, height: 24 } }, new Map(), 0);
+  assert.ok(!('checked' in tb));
+});
+
+test('treeHash：勾选生效（checked false→true）hash 必变——有效勾选算进展的确定性信号', () => {
+  // S4 知情同意页真实形态：checkbox「我已阅读并同意」+ 前进钮「进入问卷」（disabled 随勾选切换）。
+  // 即使按钮 disabled 标记不变（纯 checkbox 场景），勾选本身也必须改 hash。
+  const mkConsent = (checked) => [{
+    role: 'generic', box: { x: 0, y: 0, width: 800, height: 600 },
+    children: [
+      { role: 'checkbox', name: '我已阅读并同意', ...(checked ? { checked: true } : {}), box: { x: 20, y: 100, width: 20, height: 20 } },
+      { role: 'button', name: '进入问卷', box: { x: 20, y: 160, width: 100, height: 36 } },
+    ],
+  }];
+  const off = treeHash(mapAriaTree(mkConsent(false), []));
+  const on = treeHash(mapAriaTree(mkConsent(true), []));
+  assert.notEqual(on, off, '勾选前后树文本相同但 hash 必须不同（checked 段入 hash）');
+});
+
+test('treeHash：无 checked 节点的树哈希逐字节不变（Android/旧 web 树向后兼容）', async () => {
+  const { createHash } = await import('node:crypto');
+  // 手工构造与旧五元组同形的节点，验证追加段只在 checked!=null 时出现
+  const legacyNodes = [{ index: 0, text: '登录', resourceId: 'login-btn', cls: 'web.button', clickable: true, enabled: true, bounds: [1100, 70, 1160, 98], center: [1130, 84], children: [] }];
+  const h = treeHash(legacyNodes);
+  // 旧口径参照：sha1("text\u0001resourceId\u0001cls\u0001clickable\u0001bounds\u0002") 前 16 位
+  const legacyRef = createHash('sha1').update('登录\u0001login-btn\u0001web.button\u00011\u00011100,70,1160,98\u0002').digest('hex').slice(0, 16);
+  assert.equal(h, legacyRef, '无 checked 节点哈希须与旧五元组口径逐字节一致');
+});
+
+test('mapAriaNode：expanded=true 采集为非枚举属性（下拉触发开合确定性信号）；false/缺省不挂载', () => {
+  const open = mapAriaNode({ role: 'button', name: '使用频率下拉选择', expanded: true, box: { x: 0, y: 0, width: 100, height: 40 } }, new Map(), 0);
+  assert.equal(open.expanded, true);
+  assert.ok(!Object.keys(open).includes('expanded'), '非枚举（不入 hash/序列化，与 parent 同约定）');
+  const closed = mapAriaNode({ role: 'button', name: '使用频率下拉选择', box: { x: 0, y: 0, width: 100, height: 40 } }, new Map(), 0);
+  assert.equal(closed.expanded, undefined);
+});
+
+test('mapAriaNode：DOM 锚点 selected 兜底 checked（自定义控件无 aria-checked，S4 dd-opt 形态）', () => {
+  const anchors = [{ id: 'q2-opt-每天', testid: '', ariaLabel: '每天', password: false, value: null, selected: true, textContent: '每天', box: { x: 298, y: 444, width: 684, height: 41 } }];
+  const node = mapAriaNode({ role: 'option', name: '每天', box: { x: 298, y: 444, width: 684, height: 41 } }, indexDomAnchors(anchors), 0);
+  assert.equal(node.checked, 'true', 'class selected 兜底为已选中');
+  const unselected = mapAriaNode({ role: 'option', name: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }, indexDomAnchors([{ ...anchors[0], id: 'q2-opt-每周几次', ariaLabel: '每周几次', selected: false, textContent: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }]), 0);
+  assert.equal(unselected.checked, 'false');
+});

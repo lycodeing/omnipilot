@@ -29,6 +29,14 @@ const CONTAINER_ROLES = new Set(['generic', 'none', 'presentation']);
 const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
 /**
+ * 勾选态 role 集合（与 playwright-core kAriaCheckedRoles 同源，1.65.1 coreBundle 源码核实）。
+ * renderAriaTreeAsJSON 只在 checked===true 或 'mixed' 时输出该字段（false 被省略），
+ * 因此这些 role 的节点缺省按未勾选处理——否则「勾选生效」在树文本/hash 上零变化，
+ * 模型看不到已勾选会反复 toggle 回退（S4 知情同意页振荡根因）。
+ */
+const CHECKABLE_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem']);
+
+/**
  * 密码掩码：等长 • 串，与 android/input.js readTextAt 回读脱敏同口径。
  * 长度保留 → 输入前后（长度变化）hash 仍变（screen_diff/waitIdle 基础）；明文不入树。
  */
@@ -182,6 +190,12 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
     contentDesc: descCandidate && descCandidate !== text ? descCandidate : '',
     clickable,
     enabled: ariaNode.disabled !== true,
+    // 勾选态（仅可勾选 role）：'true'/'false'/'mixed' 字符串。playwright JSON 只输出
+    // true/mixed，缺省=false；入 hash（treeHash checked 段），勾选生效即树变化。
+    // DOM 锚点 selected 兜底：自定义控件（S4 dd-opt）无 aria-checked，class selected 即选中。
+    ...(CHECKABLE_ROLES.has(role) ? { checked: ariaNode.checked === 'mixed' ? 'mixed' : ((ariaNode.checked === true || ariaNode.checked === 'true' || anchor?.selected) ? 'true' : 'false') } : {}),
+    // 展开态（playwright JSON 只在 expanded===true 时输出）：下拉触发钮的确定性开合信号。
+    // 非枚举挂载不入 hash（开合本身已伴随选项节点增删改 hash；与 parent/_hasAriaName 同约定）。
     password: isPassword,
     bounds,
     center: [Math.floor((bounds[0] + bounds[2]) / 2), Math.floor((bounds[1] + bounds[3]) / 2)],
@@ -190,6 +204,9 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   // 有 a11y name 的节点不参与行内文本拼接（name 是规范可访问名，拼接会污染语义）；
   // 非枚举挂载，不入 hash/序列化（与 parent 同约定）。
   if (name) Object.defineProperty(node, '_hasAriaName', { value: true, enumerable: false, configurable: true });
+  // 展开态（playwright JSON 只在 expanded===true 时输出）：下拉触发钮的确定性开合信号。
+  // 非枚举挂载不入 hash（开合已伴随选项节点增删改 hash；供护栏判定「已展开勿再点」）。
+  if (ariaNode.expanded === true) Object.defineProperty(node, 'expanded', { value: true, enumerable: false, configurable: true });
   return node;
 }
 
@@ -315,6 +332,9 @@ export function collectDomAnchorsInPage() {
       id: el.id || '',
       testid: el.getAttribute('data-testid') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
+      // 自定义控件选中态（class selected/active/checked，S4 dd-opt 无 aria-checked）：
+      // a11y checked 缺失时的 DOM 兜底信号，mapAriaNode 对齐后补 checked='true'。
+      selected: /\b(selected|active|checked)\b/.test(String(el.className ?? '')),
       password: isPassword,
       // password 框采集侧即掩码：evaluate 返回值是跨进程边界，明文不出页面；
       // 等长 • 与 android/input.js readTextAt 同口径，长度变化仍驱动树 hash 变化。
