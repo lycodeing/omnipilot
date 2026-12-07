@@ -1,11 +1,9 @@
 // UI 树抓取的通道策略：uia2（快）/ legacy 三通道 execout→shell→file（耐久）。
 //
-// 从 device/index.js 抽出——原函数混合了通道顺序、uia2 退避状态机与预算裁剪
-// 三类关注点，是该文件第二大单体（155 行）。退避状态（uia2DeadUntil /
-// lastUia2Error / lastUia2SlotFree）与粘性通道（dumpChannel）、timeout 可用性
-// （timeoutSupported）**随之一并搬入**——它们只服务于通道决策，index.js 的其余
-// 逻辑不读写。lastTreeHash 基线由 index.js 持有（dumpTree 也写它），经
-// onLastTreeHash 回调同步。
+// 通道顺序、uia2 退避状态机与预算裁剪内聚于此：退避状态（uia2DeadUntil /
+// lastUia2Error / lastUia2SlotFree）、粘性通道（dumpChannel）与 timeout 可用性
+// （timeoutSupported）只服务于通道决策，index.js 的其余逻辑不读写。
+// lastTreeHash 基线由 index.js 持有并在 dumpTree 成功后写入，本模块不感知。
 import { classifyTransportError } from '../errors.js';
 
 const UIA2_BACKOFF = { transientMs: 5_000, fatalMs: 60_000 };
@@ -27,7 +25,7 @@ export function createDumpChannels({ adb, uia2 }) {
     //    陈旧文件）。粘性通道记住上次成功的形态，健康屏仍走快通道。
     // 通道 0：uia2 server（busy 态 157-958ms vs 38-55s）。
     // 失败设退避状态后立刻 throw，上层切 VLM；下次调用在退避期内跳过 uia2。
-    // （都是同一棵 a11y 树的 hash）。返回形状与 legacy 完全一致。
+    // uia2 与 legacy 返回的都是同一棵 a11y 树的原始 XML 字符串，上层解析/hash 无差别。
     //
     // 退避时长按错误类型区分：uia2 source 超时是 busy 页的**瞬时抖动**
     // （服务端内部仍要等一次 a11y idle），而 legacy 三通道在同类 busy 页会全败。
@@ -37,7 +35,7 @@ export function createDumpChannels({ adb, uia2 }) {
         // uia2 的 source 超时同样受本次 dump 预算约束（默认走 SDK 内部超时）
         const xml = await uia2.source(budgetMs != null ? { timeoutMs: budgetMs } : undefined);
         if (xml.includes('</hierarchy>')) {
-          // P1-1：成功即解除退避守卫，让恢复后的快通道立即生效
+          // 成功即解除退避守卫，让恢复后的快通道立即生效
           uia2DeadUntil = 0;
           lastUia2Error = '';
           return xml;

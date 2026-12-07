@@ -1,8 +1,16 @@
 // 截图密码框遮罩：password 节点 bounds 区域填充灰色，防凭据明文进报告截图。
-// 纯函数：解码 → 改写像素 → 重新编码；无 password 节点或解码失败时原样返回（尽力而为）。
+// 纯函数：解码 → 改写像素 → 重新编码；无 password 节点时原样返回（没有泄露面）。
 // WebView 零面积 password 节点无法确定遮罩区域 → 跳过并 warn（安全告知而非静默泄露）。
+// 有 password 节点但解码/重编码失败 → warn + 返回全灰占位图（R3：不得静默回传未脱敏原图）。
 import { decodePng, encodePng } from '../image/png.js';
 import { isZeroAreaBounds } from './uitree.js';
+
+// 编解码失败的安全兜底：告警 + 全灰占位 PNG（凭据不可见）。
+// 尺寸取 1×1 最小合法图——原图尺寸可能来自伪造头（不可信），不能按其分配。
+function redactionFallback(reason, err) {
+  console.warn(`[redact] 截图${reason}失败：${err?.message ?? err}；已用全灰占位图替代，凭据不会随原图泄露`);
+  return encodePng(1, 1, Buffer.from([128, 128, 128]), 2);
+}
 
 export function redactScreenshot(pngBuffer, nodes) {
   const allPasswordNodes = (nodes ?? []).filter((node) => node?.password && Array.isArray(node.bounds));
@@ -14,7 +22,7 @@ export function redactScreenshot(pngBuffer, nodes) {
   const validPasswordNodes = allPasswordNodes.filter((node) => !isZeroAreaBounds(node));
   if (!validPasswordNodes.length) return pngBuffer;
   let dec;
-  try { dec = decodePng(pngBuffer); } catch { return pngBuffer; }
+  try { dec = decodePng(pngBuffer); } catch (err) { return redactionFallback('解码', err); }
   const { width, height, bpp, colorType, pixels } = dec;
   for (const node of validPasswordNodes) {
     const [left, top, right, bottom] = node.bounds;
@@ -42,5 +50,5 @@ export function redactScreenshot(pngBuffer, nodes) {
     }
     outColorType = 2;
   }
-  try { return encodePng(width, height, outPixels, outColorType); } catch { return pngBuffer; }
+  try { return encodePng(width, height, outPixels, outColorType); } catch (err) { return redactionFallback('重编码', err); }
 }

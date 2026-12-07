@@ -189,7 +189,11 @@ export function encodeJpeg(width, height, pixels, { quality = 70, bpp = 4 } = {}
   const Cr = new Float32Array(width * height);
   for (let i = 0; i < width * height; i++) {
     const o = i * bpp;
-    const r = pixels[o], g = pixels[o + 1], b = pixels[o + 2];
+    // 按实际 bpp 读像素：灰度(bpp=1)单通道 r=g=b；RGB(3)/RGBA(4) 取前 3 通道。
+    // 此前一律按 RGB 步长取 o+1/o+2，灰度输入会错位读到后续像素 → 颜色错乱（D16）。
+    const r = pixels[o];
+    const g = bpp === 1 ? r : pixels[o + 1];
+    const b = bpp === 1 ? r : pixels[o + 2];
     Y[i] = 0.299 * r + 0.587 * g + 0.114 * b;
     Cb[i] = -0.168736 * r - 0.331264 * g + 0.5 * b + 128;
     Cr[i] = 0.5 * r - 0.418688 * g - 0.081312 * b + 128;

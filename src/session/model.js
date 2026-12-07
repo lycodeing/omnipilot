@@ -45,7 +45,7 @@ export function baseUrlHash(url) {
 //     （官方原文「GLM-5.3 会始终启用思考功能…并不再支持禁用思考功能」，仅接受 low/high/max，
 //     且从 disabled 迁移时"请求将失败"）。
 //   - 故对不能关闭的模型，最低档降到 'low'（官方允许的最低有效档），而不是 none。
-// 返回符合该模型能力的 thinkingLevelMap（Pi 的 thinkingLevel → 网关思考控制值）。
+// buildThinkingLevelMap 据此生成符合该模型能力的映射（Pi 的 thinkingLevel → 网关思考控制值）。
 
 // 模型能力表：家族级**协议能力**（思考可否关闭/最低档位）收敛于此，
 // 与 device/coord 的家族策略表同款范式——新家族加一行，不碰引擎逻辑。首条 match 命中即用；未命中走缺省能力。

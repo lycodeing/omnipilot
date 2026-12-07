@@ -1,9 +1,9 @@
 // 三层提示词装配（§6.1/6.2）：
 //   L1 引擎层 prompts/system.md    —— append 模式加载；replace/none 跳过
-//   L2 安卓层 prompts/system.android.md —— 设备事实层
+//   L2 平台层 按平台包 l2PromptFile（android: prompts/system.android.md，web: prompts/system.web.md）—— 设备事实层
 //   L3 用户层 --prompt / --prompt-file —— 追加在末尾（优先级最高）
 // 总长超过预算（默认 12000 字符）时按 L3→L1→L2 顺序裁剪中段并 warn
-// （L2 最后动；但仍可被裁——引擎层或安卓层本身超预算时，用户段裁到 0 也补不齐缺口）。
+// （L2 最后动；但仍可被裁——引擎层或平台层本身超预算时，用户段裁到 0 也补不齐缺口）。
 // L2 的设备事实（{{SCREEN_SIZE}}/{{DEVICE_MODEL}}/{{ANDROID_VERSION}}/{{NET_PROFILE_SECTION}}）
 // 由调用方运行时采集（facts 参数）填充；本模块不做任何设备访问，保持纯函数可单测。
 

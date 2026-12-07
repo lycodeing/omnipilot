@@ -25,12 +25,26 @@ export function lastAssistantText(session) {
 }
 
 // 非 tool 路径（aiWaitFor 等直记账的步）的报告取证截图：fire-and-forget，
-// 与工具层同款模式（serial 队列保证时序、失败不阻断、finish 前统一排空）
+// 与工具层同款模式（serial 队列保证时序、失败不阻断、finish 前统一排空）。
+// R3：入档前与工具步 withRecording → redactShot 同口径遮罩——用最近一次 dumpTree
+// 的缓存树（device.cachePeek()）找 password 节点 bounds 填灰；无缓存树/遮罩失败
+// 一律用原图（尽力而为，不额外 dump、不阻断取证）。
 export function makeAttachStepShot(device, recorder) {
   return (stepIndex) => {
     try {
       const chain = device.screencap()
-        .then((shot) => recorder.attachScreenshot(stepIndex, shot.buffer))
+        .then(async (shot) => {
+          let buffer = shot.buffer;
+          try {
+            const cached = device.cachePeek?.();
+            if (cached?.nodes) {
+              const { redactScreenshot } = await import('../device/screenshot-redact.js');
+              const { flattenNodes } = await import('../device/uitree.js');
+              buffer = redactScreenshot(buffer, flattenNodes(cached.nodes));
+            }
+          } catch { /* 遮罩失败用原图（尽力而为） */ }
+          recorder.attachScreenshot(stepIndex, buffer);
+        })
         .catch(() => { /* 取证截图失败不影响 */ });
       recorder.trackPending?.(chain);
     } catch { /* 截图失败不影响 */ }

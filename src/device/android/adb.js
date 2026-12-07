@@ -1,6 +1,7 @@
 // adb 执行器：同设备命令串行队列 + 单命令超时 + 断连一次自动重连（§4）
 // 支持 shell（文本）与 exec-out（二进制，screencap 用）双通道
 import { spawn } from 'node:child_process';
+import { parseWmSize } from './screen.js';
 
 const DISCONNECT_RE =
   /device\s+(offline|not found|unauthorized|detached|disconnected)|no devices|emulator not found|not connected|error:\s*closed|connection reset|cannot connect/i;
@@ -138,10 +139,12 @@ export class Adb {
         const boot = (await this.shell('getprop sys.boot_completed', { timeoutMs: this.timeouts.command })).trim();
         if (boot === '1') {
           const sizeOut = await this.shell('wm size', { timeoutMs: this.timeouts.command });
-          const m = /(?:Override|Physical) size:\s*(\d+)x(\d+)/.exec(sizeOut);
-          if (m) {
+          // 与 readScreenSize 同口径：Override size（实际生效分辨率）优先于 Physical，
+          // 否则有 Override 的设备会把物理分辨率 seed 进会话级尺寸缓存（评审 D2）
+          const size = parseWmSize(sizeOut);
+          if (size) {
             // 回传解析好的尺寸：createDevice 用它 seed sizeCache，免首次 getSize 再打一次 wm size
-            return { ready: true, waitedMs: Date.now() - t0, reason: null, size: { w: Number(m[1]), h: Number(m[2]) } };
+            return { ready: true, waitedMs: Date.now() - t0, reason: null, size };
           }
           lastReason = 'boot_completed=1 但 wm size 尚无有效输出';
         } else {

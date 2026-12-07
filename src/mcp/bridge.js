@@ -84,6 +84,7 @@ export async function createMcpBridge({ config, logger = () => {}, connectImpl =
   const bridge = {
     servers: [],   // { name, status: 'ok'|'error', toolCount, error }
     tools: [],     // { finalName, server, originalName, description, inputSchema, client }
+    clients: new Set(), // 所有已连接 client（含工具全被过滤的 server），close 时统一释放
     closed: false,
   };
   const servers = config?.servers || {};
@@ -107,6 +108,8 @@ export async function createMcpBridge({ config, logger = () => {}, connectImpl =
       continue;
     }
     let registered = 0;
+    // M3：连接成功即登记 client——工具全被 allowTools 过滤时也要在 close 释放子进程
+    if (res.client) bridge.clients.add(res.client);
     for (const t of res.tools) {
       if (!matchesCompiled(t.name, server.name)) continue; // 默认拒绝
       let finalName = toolPrefix ? `${server.name}__${t.name}` : t.name;
@@ -146,8 +149,11 @@ export async function createMcpBridge({ config, logger = () => {}, connectImpl =
   bridge.close = async () => {
     if (bridge.closed) return;
     bridge.closed = true;
-    const clients = new Set(bridge.tools.map((t) => t.client));
-    for (const c of clients) { try { c.close(); } catch { /* ignore */ } }
+    // M3：关闭所有已连接 client（不只是有放行工具的）；浮空 promise 零容忍：
+    // close() 是 async，try/catch 接不住 rejection，必须 await + catch，单个失败不阻断其余。
+    for (const c of bridge.clients) {
+      try { await c.close(); } catch { /* 关闭失败忽略，继续关其余 client */ }
+    }
   };
 
   return bridge;

@@ -68,7 +68,8 @@ function makeFakeStore() {
       let written = 0, merged = 0;
       for (const r of rows) {
         const i = list.findIndex((x) => x[key] === r[key]);
-        if (i >= 0) { list[i] = { ...list[i], ...r }; merged++; } else { list.push(r); written++; }
+        // 与真实 store.upsert 对齐：finalizeRow 每次写入都刷新 _run/_step 元信息
+        if (i >= 0) { list[i] = { ...list[i], ...r, _run: meta.run ?? null, _step: meta.step ?? null }; merged++; } else { list.push({ _run: meta.run ?? null, _step: meta.step ?? null, ...r }); written++; }
       }
       data.set(name, list);
       return { written, merged };
@@ -129,11 +130,11 @@ describe('tools registry', () => {
   const tools = buildTools(ctx);
   const names = new Set(tools.map((t) => t.name));
 
-  test('§10 清单 26 个工具逐一存在', () => {
+  test('§10 清单 + 场景工具逐一存在（26 契约 + auto_flow/web_form_flow）', () => {
     for (const name of EXPECTED_TOOLS) {
       assert.ok(names.has(name), `缺少工具: ${name}`);
     }
-    assert.equal(EXPECTED_TOOLS.length, 26, '感知5+操作9+环境6+数据扩展6');
+    assert.equal(EXPECTED_TOOLS.length, 28, '感知5+操作9+环境6+数据扩展6+场景2（auto_flow/web_form_flow，设计 §7）');
   });
 
   test('每个工具都有 name/label/description/parameters/execute', () => {
@@ -376,6 +377,73 @@ describe('data tools', () => {
     } finally {
       if (old === undefined) delete process.env.ASK_TEST_ACCOUNTS; else process.env.ASK_TEST_ACCOUNTS = old;
     }
+  });
+
+  // —— R1 回归：datasetWrites 留痕口径 = 本 run 写入行（与断言样本同口径） ——
+  test('data_extract：旧 run 已有 7 行、本 run 提取 0 行 → 留痕计数 0（不记全量）', async () => {
+    const store = makeFakeStore();
+    store.append('hotlist', Array.from({ length: 7 }, (_, i) => ({ title: `旧数据${i}` })), { run: 'run-old' });
+    const device = makeFakeDevice({ dumpTree: async () => ({ nodes: [], hash: 'h-empty', dumpMs: 1, fromCache: false }) });
+    const ctx = makeCtx({ device, store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_extract');
+    const r = await tool.execute('id1', { name: 'hotlist', mode: 'ui', fields: [{ name: 'title', selector: 'text=不存在' }] }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.count, 0);
+    assert.equal(body.written, 0);
+    assert.equal(ctx.datasetWrites.get('hotlist'), 0, '本 run 无写入如实记 0，不得回读全量 7');
+  });
+
+  test('data_store append：留痕按本 run 累计，不混入旧 run 行数', async () => {
+    const store = makeFakeStore();
+    store.append('t', [{ a: 0 }, { a: 9 }], { run: 'run-old' });
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    await tool.execute('id1', { name: 't', rows: [{ a: 1 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 1, '第一次本 run 写 1 行');
+    await tool.execute('id2', { name: 't', rows: [{ a: 2 }, { a: 3 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 3, '本 run 累计 3 行（store 全量是 5）');
+  });
+
+  test('data_store upsert：本 run 已写行被原位合并时留痕不回退成 0', async () => {
+    const store = makeFakeStore();
+    const ctx = makeCtx({ store });
+    const tool = buildTools(ctx).find((t) => t.name === 'data_store');
+    await tool.execute('id1', { name: 't', action: 'upsert', key: 'k', rows: [{ k: 'a', v: 1 }] }, undefined, undefined, {});
+    assert.equal(ctx.datasetWrites.get('t'), 1);
+    // 第二次 upsert 同主键：written=0 merged=1，但该行仍是本 run 写的 → 留痕保持 1
+    const r = await tool.execute('id2', { name: 't', action: 'upsert', key: 'k', rows: [{ k: 'a', v: 2 }] }, undefined, undefined, {});
+    assert.equal(getContent(r).written, 0);
+    assert.equal(ctx.datasetWrites.get('t'), 1, '本 run 写过且仍在库的行不因 merged 归零');
+  });
+
+  // —— D4 回归：sms_read 的 sender 过滤参数必须透传到设备层 ——
+  test('sms_read：sender/contains 原样透传 device.readSms（schema 声明的参数不得丢弃）', async () => {
+    let received = null;
+    const device = makeFakeDevice({ readSms: async (params) => { received = params; return { ok: true, messages: [{ address: '10086', body: '验证码 2222' }], error: null }; } });
+    const ctx = makeCtx({ device });
+    const tool = buildTools(ctx).find((t) => t.name === 'sms_read');
+    const r = await tool.execute('id1', { sender: '10086', contains: '2222' }, undefined, undefined, {});
+    assert.equal(getContent(r).ok, true);
+    assert.equal(received.sender, '10086', 'sender 必须传给设备层');
+    assert.equal(received.contains, '2222');
+  });
+
+  test('sms_read：设备层忽略 sender 时工具侧兜底过滤，只返回匹配发送方的短信', async () => {
+    // 模拟未升级的设备层（G 批接口就绪前）：只按 contains 过滤、无视 sender
+    const device = makeFakeDevice({ readSms: async (params) => {
+      let msgs = [
+        { address: '10010', body: '您的验证码 1111', date: 2 },
+        { address: '10086', body: '您的验证码 2222', date: 1 },
+      ];
+      if (params.contains) msgs = msgs.filter((m) => m.body.includes(params.contains));
+      return { ok: true, messages: msgs, error: null };
+    } });
+    const ctx = makeCtx({ device });
+    const tool = buildTools(ctx).find((t) => t.name === 'sms_read');
+    const r = await tool.execute('id1', { sender: '10086' }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.messages.map((m) => m.address), ['10086'], 'sender=10086 不得混入 10010 的短信');
   });
 });
 
@@ -771,6 +839,64 @@ test('tap_each_row 视觉形态：合法 profile 通过加载与 strategy 解析
   const tool = buildTools(ctx).find((t) => t.name === 'tap_each_row');
   const r = await tool.execute('id1', { profile: 'questionnaire' }, undefined, undefined, {});
   assert.equal(String(r.details.error), 'screenSize 获取失败，无法视觉定位');
+});
+
+// —— 模块5：web 拦截文案指引场景工具 + profile.strategy 透传视觉 prompt ——
+test('tap_each_row web 平台：拦截文案指引 web_form_flow/auto_flow（不再说"二期交付"）', async () => {
+  const { resolvePlatform } = await import('../src/platform/index.js');
+  const ctx = makeCtx({ chat: async () => '' });
+  ctx.platform = resolvePlatform('web');
+  const tool = buildTools(ctx).find((t) => t.name === 'tap_each_row');
+  // 视觉/selector 两模式同口径拦截
+  for (const params of [{}, { rows: 're:Q', tap: 'text=opt' }]) {
+    const r = await tool.execute('id1', params, undefined, undefined, {});
+    assert.equal(r.details.ok, false);
+    assert.match(String(r.details.error), /web_form_flow/);
+    assert.match(String(r.details.error), /auto_flow/);
+    assert.ok(!String(r.details.error).includes('二期交付'), '旧文案应已替换');
+  }
+});
+
+test('tap_each_row 视觉形态：profile.strategy 注入 VLM prompt（questionnaire 预设含护栏话术）', async () => {
+  const { encodePng } = await import('../src/image/png.js');
+  const pixels = Buffer.alloc(64 * 128 * 3).fill(200);
+  const png = encodePng(64, 128, pixels, 2);
+  const device = makeFakeDevice();
+  device.screencap = async () => ({ buffer: png, size: { w: 64, h: 128 } });
+  device.screenSize = async () => ({ w: 64, h: 128 });
+  const prompts = [];
+  const ctx = makeCtx({ device, chat: async (p) => { prompts.push(p); return '{"done":true}'; } });
+  ctx.modelCfg = { name: 'qwen2.5-vl-72b-instruct' };
+  const tool = buildTools(ctx).find((t) => t.name === 'tap_each_row');
+  const r = await tool.execute('id1', { profile: 'questionnaire', verify: false }, undefined, undefined, {});
+  assert.equal(r.details.ok, true);
+  assert.equal(r.details.done, true);
+  assert.match(prompts[0], /场景策略（必须遵守）/, 'profile.strategy 应注入 prompt');
+  assert.match(prompts[0], /先点开触发、待选项展开后再选/, 'questionnaire 预设的下拉护栏话术');
+});
+
+// —— 评审发现：BUILTIN 新增 doneTexts 改变既有 tap_each_row 视觉模式 done 判定参考词 ——
+// 设计 §5 明文列出 questionnaire.doneTexts:['提交','下一部分','完成']（授权来源），
+// §9「不改既有 26 工具行为」与之存在张力。裁定：按 §5 保留新值，此处显式锁定
+// 新旧行为对照（无 profile 时旧缺省逐字节不变；有 profile 时按 §5 新值），不再回避声明。
+test('tap_each_row 视觉形态：doneTexts 行为对照——无 profile 旧缺省不变，questionnaire 按设计 §5 新值', async () => {
+  const { encodePng } = await import('../src/image/png.js');
+  const pixels = Buffer.alloc(64 * 128 * 3).fill(200);
+  const png = encodePng(64, 128, pixels, 2);
+  const device = makeFakeDevice();
+  device.screencap = async () => ({ buffer: png, size: { w: 64, h: 128 } });
+  device.screenSize = async () => ({ w: 64, h: 128 });
+  const prompts = [];
+  const ctx = makeCtx({ device, chat: async (p) => { prompts.push(p); return '{"done":true}'; } });
+  ctx.modelCfg = { name: 'qwen2.5-vl-72b-instruct' };
+  const tool = buildTools(ctx).find((t) => t.name === 'tap_each_row');
+  // 无 profile：旧缺省措辞逐字节不变（HEAD visual-answer.js 原话）
+  await tool.execute('id1', { verify: false }, undefined, undefined, {});
+  assert.match(prompts[0], /提交\/下一页按钮（如"立即提交"）/, '无 profile 时保持内置中文缺省');
+  assert.ok(!prompts[0].includes('场景策略'), '无 profile 不注入策略段');
+  // profile:questionnaire：doneTexts 按设计 §5 新值（行为变化显式锁定）
+  await tool.execute('id2', { profile: 'questionnaire', verify: false }, undefined, undefined, {});
+  assert.match(prompts[1], /完成判定参考按钮：提交、下一部分、完成/, '设计 §5 授权的 doneTexts 新值');
 });
 
 // —— 写操作确认闸（全局安全机制） ——

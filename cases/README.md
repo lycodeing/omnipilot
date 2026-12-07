@@ -20,6 +20,7 @@ OmniPilot 的步骤 DSL：`ai*` 前缀命令按执行方式分三类——agent 
 | `aiKeyboardPress` + `keyName:` | **引擎直执行** | 按键（enter/back/home/recent） |
 | `aiScroll` + `direction:`/`distancePct:`/`until:` | **引擎直执行** | 滚动（距离/边界/目标 selector，见下；direction 为内容语义：down=前进） |
 | `aiTapEach` + `rows:`/`tap:`/`stopWhen:`/`maxRounds:`/`verify:`/`verifyColor:` | **引擎直执行** | 逐行批量点击（问卷/表单作答；每轮 1 tap + 双信号验证） |
+| `autoFlow` + `scenario:`/`until:`/`maxRounds:` | **引擎直执行** | 通用跨端自主流程（等价 auto_flow 工具）：步文本即 goal，自动识别场景加载策略预设，端快路径+通用循环回退，until/终态确定性停 |
 | `uiDump` + `path:` | **引擎直执行** | 落盘 UI 树 XML 取证（c1/c3 在用） |
 | `launch` / `terminate` | **引擎直执行** | 启动/强停 App |
 | `tap` + `{ x:, y: }` | **引擎直执行** | 坐标点击。**默认禁止**，须顶层 `allowCoords: true`（见下） |

@@ -82,7 +82,7 @@ export function buildEnvTools(ctx) {
     label: 'wait_idle',
     description: isWeb
       ? '等待画面稳定：连续两次 a11y 树 dump 相同即稳定（quiet=2，间隔 50ms；web 单次 dump ~100ms 级，通常亚秒完成）。点击/跳转后、断言前使用。'
-      : '等待画面稳定：连续两次 UI 树 dump 相同即稳定（quiet=2，间隔 200ms；单次 dump 约 2.2s，故通常 4.5-5s）。点击/跳转后、断言前使用。',
+      : '等待画面稳定：连续两次 UI 树 dump 相同即稳定（quiet=2，间隔 50ms；单次 dump 约 2.2s，故通常 4.5-5s）。点击/跳转后、断言前使用。',
     parameters: Type.Object({
       timeoutMs: Type.Optional(Type.Number({ description: '最长等待，默认 10000' })),
       quiet: Type.Optional(Type.Number({ description: '静默次数，默认 2' })),

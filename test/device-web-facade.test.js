@@ -329,6 +329,154 @@ test('locate：共享 createLocator 策略链（exact_text 命中，形状守契
   } finally { await device.close(); }
 });
 
+// —— 评审修复回归（W1）：VLM 兜底收到的必须是 PNG Buffer，不是 {buffer,size} 对象 ——
+// runVlmFallback（locate.js:674-681）把 screencap() 返回值原样当 png 传给 vlm；
+// Android 门面在 createLocator 注入处解包（android/index.js:873），web 侧须同口径。
+// 门面 device.screencap() 契约形状 {buffer,size} 不变（tools/recorder 消费 .buffer）。
+
+test('locate VLM 兜底：vlm 收到 PNG Buffer（W1：不得把 {buffer,size} 对象当图传模型）', async () => {
+  const { device } = await makeDevice();
+  try {
+    let captured;
+    const result = await device.locate('树里没有的目标', {
+      vlm: async ({ png }) => { captured = png; return { raw: 'NOT_FOUND', family: 'qwen-vl' }; },
+    });
+    assert.ok(Buffer.isBuffer(captured), `vlm 的 png 须是 Buffer，实际 typeof=${typeof captured} keys=${captured && typeof captured === 'object' ? JSON.stringify(Object.keys(captured)) : '-'}`);
+    assert.equal(captured.toString(), 'fake-png', '须是 page.screenshot 产出的原始字节');
+    // NOT_FOUND → 结构化失败（不抛错），证明兜底链路完整走通
+    assert.equal(result.ok, false);
+    assert.match(result.error, /VLM 返回无法解析/);
+  } finally { await device.close(); }
+});
+
+test('locate VLM 兜底：真实 buildVlmLocate 全链路发给模型的 image.data 是合法 PNG base64（W1 端到端）', async () => {
+  const { encodePng } = await import('../src/image/png.js');
+  const { buildVlmLocate } = await import('../src/vlm/locate-factory.js');
+  // 8×8 真 PNG：假 playwright 缺省 'fake-png' 非合法 PNG，包一层 pw 让 screenshot 产出真图，
+  // 走 device.locate → runVlmFallback → buildVlmLocate → chat 的完整生产链路。
+  const realPng = encodePng(8, 8, Buffer.alloc(8 * 8 * 4).fill(200), 6);
+  const fake = makeFakePlaywright();
+  const pw = { chromium: { async launch(opts) {
+    const browser = await fake.pw.chromium.launch(opts);
+    const origNewContext = browser.newContext.bind(browser);
+    browser.newContext = async (ctxOpts) => {
+      const context = await origNewContext(ctxOpts);
+      const page = await context.newPage();
+      page.screenshot = async () => realPng;
+      return { newPage: async () => page };
+    };
+    return browser;
+  } } };
+  const device = await createDevice({ platform: 'web', playwright: pw });
+  try {
+    const sent = [];
+    const chat = async (prompt, opts = {}) => { sent.push(opts.images?.[0]); return 'NOT_FOUND'; };
+    const vlm = await buildVlmLocate({ chat }, { family: 'qwen-vl', name: 'qwen3-vl-plus', url: 'https://example.invalid/v1' });
+    const result = await device.locate('树里没有的目标', { vlm });
+    assert.equal(sent.length, 1, '模型应被调用一次');
+    const decoded = Buffer.from(sent[0].data, 'base64');
+    assert.notEqual(sent[0].data.slice(0, 24), Buffer.from('[object Object]').toString('base64').slice(0, 24), '不得出现 [object Object] 序列化产物');
+    assert.equal(decoded.subarray(1, 4).toString('latin1'), 'PNG', `解码后须是 PNG 魔数，实际头=${decoded.subarray(0, 8).toString('hex')}`);
+    assert.equal(result.ok, false); // NOT_FOUND → 结构化失败，链路完整
+    assert.match(result.error, /VLM 返回无法解析/);
+  } finally { await device.close(); }
+});
+
+test('screencap：门面契约形状 {buffer,size} 保持不变（tools/recorder 消费 .buffer）', async () => {
+  const { device } = await makeDevice();
+  try {
+    const shot = await device.screencap();
+    assert.ok(Buffer.isBuffer(shot.buffer));
+    assert.deepEqual(shot.size, { w: 1280, h: 800 });
+  } finally { await device.close(); }
+});
+
+// —— 评审修复回归（W2 门面级端到端）：密码明文不得经 readText / dumpToFile / uitree 同源树带出 ——
+// repro-06 实锤的三个泄露面都消费 dumpTree 产物；tree.js 映射层掩码后，此处验证门面链路整体不漏。
+
+/** 登录页 fixture：password 框（DOM 锚点对齐）+ 普通账号框 + 按钮 */
+const LOGIN_ARIA = [
+  { role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } },
+  { role: 'textbox', name: '账号', ref: 'e2', box: { x: 10, y: 40, width: 150, height: 20 } },
+  { role: 'button', name: '登录', ref: 'e3', box: { x: 10, y: 70, width: 60, height: 28 } },
+];
+const LOGIN_ANCHORS = [
+  { id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: 'S3cret!Pwd#2026', textContent: '', box: { x: 10, y: 10, width: 150, height: 20 } },
+  { id: 'user', testid: '', ariaLabel: '账号', password: false, value: 'alice', textContent: '', box: { x: 10, y: 40, width: 150, height: 20 } },
+];
+const PLAINTEXT_PWD = 'S3cret!Pwd#2026';
+
+/** 假 playwright 包装：evaluate 的 DOM 锚点采集返回登录页锚点表（其余路由沿用原 fake） */
+function withLoginAnchors(fake) {
+  const origLaunch = fake.pw.chromium.launch.bind(fake.pw.chromium);
+  return { chromium: { async launch(opts) {
+    const browser = await origLaunch(opts);
+    const origNewContext = browser.newContext.bind(browser);
+    browser.newContext = async (ctxOpts) => {
+      const context = await origNewContext(ctxOpts);
+      const page = await context.newPage();
+      const origEvaluate = page.evaluate.bind(page);
+      page.evaluate = async (fn, arg) => {
+        if (String(fn).includes('querySelectorAll')) return LOGIN_ANCHORS;
+        return origEvaluate(fn, arg);
+      };
+      return { newPage: async () => page };
+    };
+    return browser;
+  } } };
+}
+
+test('readText：password 框返回等长掩码，账号框不受影响（W2：凭据读取面脱敏）', async () => {
+  const fake = makeFakePlaywright({ ariaNodes: LOGIN_ARIA });
+  const device = await createDevice({ platform: 'web', playwright: withLoginAnchors(fake) });
+  try {
+    // id= 命中返回 resourceId（共享 matchSelector 语义，跨端一致）；读值走 text=/class= 形态
+    const pwdNode = (await device.dumpTree()).nodes.find((n) => n.resourceId === 'pwd');
+    assert.equal(pwdNode.password, true);
+    const byClass = await device.readText(`class=${pwdNode.cls}#index=${pwdNode.index}`);
+    assert.equal(byClass.ok, true);
+    assert.equal(byClass.value, '•'.repeat(PLAINTEXT_PWD.length), 'password 框 readText 须是等长掩码');
+    assert.ok(!byClass.value.includes('S3cret'), 'readText 结果不得含明文');
+    const userNode = (await device.dumpTree()).nodes.find((n) => n.resourceId === 'user');
+    const user = await device.readText(`class=${userNode.cls}#index=${userNode.index}`);
+    assert.deepEqual({ ok: user.ok, value: user.value }, { ok: true, value: 'alice' }, '非密码框不受影响');
+    // 包含兜底路径同样不得带出明文（text= 严格 MISS → contains-fallback）
+    const fallback = await device.readText('text=•••');
+    if (fallback.ok) assert.ok(!String(fallback.value).includes('S3cret'), '包含兜底命中也不得含明文');
+  } finally { await device.close(); }
+});
+
+test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面，repro-06 同源）', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { readFile } = await import('node:fs/promises');
+  const fake = makeFakePlaywright({ ariaNodes: LOGIN_ARIA });
+  const device = await createDevice({ platform: 'web', playwright: withLoginAnchors(fake) });
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'ask-web-w2-'));
+    const p = join(dir, 'ui-dump.json');
+    assert.equal(await device.dumpToFile(p), p);
+    const saved = await readFile(p, 'utf8');
+    assert.ok(!saved.includes(PLAINTEXT_PWD), '落盘 JSON 不得含明文密码');
+    assert.ok(saved.includes('•'.repeat(PLAINTEXT_PWD.length)), '落盘 JSON 须含等长掩码（长度信息保留）');
+    assert.ok(saved.includes('alice'), '非密码框值正常落盘');
+  } finally { await device.close(); }
+});
+
+test('uitree 工具：返回给模型的 content 不含明文密码（W2：模型上下文泄露面，repro-06 同源）', async () => {
+  const { buildPerceptionTools } = await import('../src/tools/perception.js');
+  const fake = makeFakePlaywright({ ariaNodes: LOGIN_ARIA });
+  const device = await createDevice({ platform: 'web', playwright: withLoginAnchors(fake) });
+  try {
+    const ctx = { device, store: null, opts: { yes: true }, locateWithCache: { flush: async () => {} } };
+    const uitree = buildPerceptionTools(ctx).find((t) => t.name === 'uitree');
+    const out = await uitree.execute('t', {});
+    assert.ok(!out.content[0].text.includes(PLAINTEXT_PWD), 'uitree content 不得含明文密码');
+    assert.ok(out.content[0].text.includes('•'.repeat(PLAINTEXT_PWD.length)), 'uitree content 须含等长掩码');
+  } finally { await device.close(); }
+});
+
 test('tap：mouse.click 中心点 + 动作后置脏 + 延迟确认（不即时 dump/截图，§5.4.3）', async () => {
   const { device, calls } = await makeDevice();
   try {

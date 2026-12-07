@@ -141,3 +141,77 @@ test('decodePng：灰度（colorType=0）支持，bpp=1', () => {
   assert.equal(dec.colorType, 0);
   assert.deepEqual([...dec.pixels], [10, 20, 30, 40]);
 });
+
+// —— D16 关联回归：灰度(colorType=0) 编码/缩放链路不得按 RGB 步长越界 ——
+// encodePng 此前 bpp 只认 6→4、其余→3，灰度 1 字节/像素缓冲按 stride=w*3 拷贝
+// → filterNone 的 pixels.copy sourceStart 越界抛错；shrinkPng/downscale 缩放灰度
+// 大图必炸（compressForContext 的 PNG 候选与 preferPng 路径都经过它）。
+
+// 造 w×h 灰度 PNG（colorType=0、filter 0），像素值由 fn(x,y) 给出
+function makeGrayPng(w, h, fn) {
+  const raw = Buffer.alloc((w + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w + 1)] = 0; // filter none
+    for (let x = 0; x < w; x++) raw[y * (w + 1) + 1 + x] = fn(x, y);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 0;
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+  };
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('encodePng：灰度(colorType=0) 按 1 字节/像素编码，往返一致', () => {
+  const w = 8, h = 8;
+  const gray = Buffer.alloc(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) gray[y * w + x] = y * 32;
+  const png = encodePng(w, h, gray, 0);
+  const dec = decodePng(png);
+  assert.equal(dec.bpp, 1, '灰度输出仍应是 1 通道');
+  assert.equal(dec.colorType, 0);
+  assert.ok(dec.pixels.equals(gray), '灰度编解码往返像素应完全一致');
+});
+
+test('shrinkPng：灰度大图缩放不抛错且块平均正确（D16 关联）', () => {
+  // 1200×8 灰度渐变（宽超 540 触发 factor=4 缩放）；旧实现 encodePng 按 RGB
+  // stride 拷贝 1 通道缓冲 → sourceStart 越界抛错。
+  const png = makeGrayPng(1200, 8, (x, y) => (x + y * 16) % 256);
+  const r = shrinkPng(png, { maxWidth: 540 });
+  assert.equal(r.scaled, true);
+  assert.equal(r.width, 300, '1200 → 300（factor=4）');
+  assert.equal(r.bpp, 1, '缩放后仍是灰度');
+  const dec = decodePng(r.buffer);
+  assert.equal(dec.bpp, 1);
+  // 抽查左上 4×4 块平均：x∈[0,4), y∈[0,4) → mean((x+16y)%256)
+  let sum = 0;
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) sum += (x + y * 16) % 256;
+  assert.equal(dec.pixels[0], Math.round(sum / 16), '块平均灰度应正确');
+});
+
+test('downscale：灰度输入 2× 降采样不抛错（D16 关联）', () => {
+  const png = makeGrayPng(4, 4, (x, y) => (Math.floor(x / 2) + Math.floor(y / 2) * 2) * 60);
+  const r = downscale(png, { factor: 2 });
+  assert.equal(r.width, 2);
+  const dec = decodePng(r.buffer);
+  assert.equal(dec.bpp, 1);
+  assert.deepEqual([...dec.pixels], [0, 60, 120, 180], '四块灰度值应保持');
+});
+
+test('compressForContext：灰度大图 preferPng 与缺省路径都不抛错（D16/R3 链路）', async () => {
+  const { compressForContext } = await import('../src/image/png.js');
+  // 噪声灰度大图：JPEG 显著小于 PNG，缺省路径会走「PNG 候选比较」分支
+  let seed = 42;
+  const png = makeGrayPng(1200, 800, () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % 256; });
+  const forced = await compressForContext(png, { maxWidth: 540, preferPng: true });
+  assert.equal(forced.format, 'png', 'preferPng 强制 PNG（脱敏链路只解 PNG）');
+  assert.equal(decodePng(forced.buffer).bpp, 1, '灰度保持 1 通道');
+  const auto = await compressForContext(png, { maxWidth: 540, quality: 70 });
+  assert.ok(['png', 'jpeg'].includes(auto.format), `缺省路径应正常产出，实际 ${auto.format}`);
+  assert.equal(auto.width, 300);
+});

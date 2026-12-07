@@ -4,6 +4,48 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## v0.2.1 — 2026-12-07
+
+修复批次 + 场景循环工具层。全量评审（bug/健壮性双镜头）→ 修复 → 3 轮开发评审循环
+（124 条发现独立复核）→ Web 三级验证全绿（真浏览器集成 20 项 / 设备层 173 项 /
+5 个 Web 用例真实模型实跑全 pass）。
+
+### 新功能
+
+- **场景循环工具层**（工具面 26→28）：`auto_flow` 通用跨端引擎（一句话场景 →
+  matchScenario 识别 → 端快路径分发 → 失败回退通用 LLM 循环 → until/terminal
+  确定性终态停）+ `web_form_flow` Web 表单/问卷自主作答快路径（a11y 树+DOM 锚点、
+  下拉先展开再选/校验拦回先补全等确定性护栏、屏外过滤、多路收束计数）；
+  YAML 新引擎步 `autoFlow`，S4 问卷用例一句话化（实测 71.5s/29 步）
+- **profiles 场景知识包**：questionnaire/form 扩 identify/strategy/terminal/platforms
+  字段 + `$ASK_PROFILE_DIR` 自定义目录扫描进自动识别；tap_each_row 视觉模式注入
+  profile.strategy（无 profile 时 prompt 逐字节不变）
+- 循环原语共享件 `loop-primitives`（截图压缩/until 检测/催促话术），马拉松话术逐字节不变
+
+### 修复
+
+- **全量代码评审修复批次**：session 假通过与会话治理（终态判定/视觉确认/数据集断言/
+  判词口径）、device 坐标换算/家族识别/设备边界/Web 脱敏/图像编码、mcp 环境变量泄露/
+  孤儿子进程/浮空 promise、cli 平台解析/版本/并发约束/锁原子性/json 输出、
+  report 判词口径/日志映射/按值脱敏/循环 import
+- **web a11y 树采集勾选态并入 hash**：checkbox/radio checked 入树入 hash，
+  消除模型看不到勾选态反复 toggle 的振荡盲区（S4 端到端实测根因）
+- **马拉松催促护栏**：状态控件先展开再选 + 翻页前确认必填，消除分页表单
+  batch:true 并行误点绕路（153.4s/75 步 → 126.1s/59 步）
+- **questionnaire 终态语义**：只留完成页共性文案，移除中间页「提交成功」与
+  App 专有「+50 积分」（多阶段流程提前收束根因）
+
+### 重构
+
+- 场景循环三主编排函数职责拆分（行为保持）：runWebFormFlow 285→96 行、
+  runGenericLoop 245→106 行、runAutoFlow 回退段去重；护栏/执行/收束各自单一职责段
+
+### 测试
+
+- 新增 scenario-profiles / tools-scenario 等测试文件，全量 1198 项 0 fail；
+  test 脚本限定三目录 glob 防误扫 .worktrees
+- 多页面问卷长链路示例 fixture（欢迎/同意/分页问卷/全量数据/追评/完成）入库
+
 ## v0.2.0 — 2026-12-01
 
 ### 新功能

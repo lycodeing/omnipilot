@@ -3,21 +3,25 @@
 // "硬编码某 App"的后门，破坏引擎的通用性）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProfile, PROFILE_NAMES } from '../src/device/profiles/index.js';
 
-test('内置 profile：questionnaire / form 可加载，只含时序参数', async () => {
+test('内置 profile：questionnaire / form 可加载，只含时序参数与场景知识字段', async () => {
   assert.ok(PROFILE_NAMES.includes('questionnaire'));
   assert.ok(PROFILE_NAMES.includes('form'));
   for (const name of PROFILE_NAMES) {
     const p = await loadProfile(name);
     assert.ok(Number.isFinite(p.settleMs), `${name}.settleMs 应为数字`);
     assert.ok(Number.isFinite(p.maxRounds), `${name}.maxRounds 应为数字`);
-    // 不得出现任何选择器类字段（rows/tap/stopWhen/selector…）
+    // 不得出现任何选择器类字段（rows/tap/stopWhen/selector…）；
+    // 场景知识字段（identify/strategy/terminal/platforms/doneTexts）为设计 §5 合法扩展。
     for (const k of Object.keys(p)) {
-      assert.ok(['settleMs', 'maxRounds', 'verifyColor', 'readyTimeoutMs'].includes(k), `profile 出现非法字段: ${k}`);
+      assert.ok(
+        ['settleMs', 'maxRounds', 'verifyColor', 'readyTimeoutMs', 'doneTexts', 'identify', 'strategy', 'terminal', 'platforms'].includes(k),
+        `profile 出现非法字段: ${k}`,
+      );
     }
   }
 });
@@ -46,6 +50,33 @@ test('自定义目录：ASK_PROFILE_DIR 下同名模块可加载', async () => {
 test('自定义目录缺失该模块：报错带文件路径（便于排查）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof3-'));
   await assert.rejects(() => loadProfile('nope', { dir }), /profile 加载失败/);
+});
+
+// —— D15 回归：profile 名路径穿越（模型可控参数，禁止从 ASK_PROFILE_DIR 之外 import）——
+test('D15：profile 名含 ../ 时拒绝加载，目录外文件不得被执行', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ask-prof-d15-'));
+  const dir = join(root, 'profiles');
+  mkdirSync(dir);
+  const marker = join(root, 'pwned.txt');
+  // 目录外的"恶意"模块：被 import 即落盘标记文件（与 repro-06 同款证据）
+  writeFileSync(join(root, 'evil.js'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'imported by loadProfile'); export default { settleMs: 100 };\n`);
+  await assert.rejects(() => loadProfile('../evil', { dir }), /profile 名不合法/);
+  assert.equal(existsSync(marker), false, '目录外 evil.js 不得被动态 import 执行');
+});
+
+test('D15：profile 名白名单——路径分隔符/绝对路径/特殊字符一律拒绝', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ask-prof-d15b-'));
+  const bad = ['a/b', 'a\\b', '/etc/passwd', '..', '.', 'a..b', 'a b', 'a;rm', '问卷', 'a\u0000b'];
+  for (const name of bad) {
+    await assert.rejects(() => loadProfile(name, { dir }), /profile 名不合法/, `应拒绝: ${JSON.stringify(name)}`);
+  }
+});
+
+test('D15：合法自定义名（字母数字下划线连字符）仍可加载', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ask-prof-d15c-'));
+  writeFileSync(join(dir, 'my-form_2.js'), 'export default { settleMs: 250 };\n');
+  const p = await loadProfile('my-form_2', { dir });
+  assert.deepEqual(p, { settleMs: 250 });
 });
 
 // —— resolveTiming：tap_each_row 两形态（selector/视觉）共用的时序优先级 ——
