@@ -20,6 +20,8 @@ export const PARAM_KEYS_BY_TYPE = {
   // 全局 PARAM_KEYS 由本表并集派生，本表与 lint 规则必须同步，否则该参数行会静默失效。
   aiScroll: ['direction', 'distancePct', 'until', 'max', 'maxScrolls', 'timeout'],
   aiTapEach: ['rows', 'tap', 'stopWhen', 'maxRounds', 'verify', 'verifyColor', 'profile', 'timeout'],
+  // autoFlow → auto_flow（场景循环工具层）：goal 取步文本；scenario/until/maxRounds 参数行透传
+  autoFlow: ['scenario', 'until', 'maxRounds', 'timeout'],
   uiDump: ['path', 'timeout'],
   launch: ['appId', 'clean', 'timeout'],
   terminate: ['package', 'packageName', 'timeout'],

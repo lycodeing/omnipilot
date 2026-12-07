@@ -15,6 +15,9 @@ export const ICON_CATEGORY = {
   scroll: 'swipe',
   tap_each_row: 'pen',
   answer_row: 'pen',
+  // 场景循环工具层（设计 §7）：自主流程/表单作答与逐行作答同属"作答"语义
+  auto_flow: 'pen',
+  web_form_flow: 'pen',
   key: 'nav',
   launch: 'nav',
   terminate: 'nav',
