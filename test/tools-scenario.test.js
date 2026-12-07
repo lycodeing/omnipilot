@@ -532,7 +532,8 @@ describe('auto_flow 快路径失败回退', () => {
   test('web 快路径报错（VLM 持续无法解析）→ 通用循环接手仍达终态', async () => {
     const states = {
       s0: { hash: 's0', nodes: [node(0, '调查问卷', 'web.text', [0, 0, 200, 30]), node(1, '提交', 'web.button', [0, 40, 100, 80], { clickable: true })], transitions: { 提交: 's1' } },
-      s1: { hash: 's1', nodes: [node(0, '提交成功', 'web.text', [0, 0, 200, 30])] },
+      // 终态用完成页文案（terminal 语义澄清后「提交成功」属中间页，不再入预设终态）
+      s1: { hash: 's1', nodes: [node(0, '全部完成', 'web.text', [0, 0, 200, 30])] },
     };
     const device = makeFlowDevice(states);
     // 前 3 轮回复杂文（web_form_flow 单动作协议解析失败 → 快路径报错），之后给通用协议动作列表

@@ -432,6 +432,200 @@ function buildGenericPrompt({ goal, strategy, treeText, nudged, validationError 
  * 进展以画面 hash 变化为准（动作送达≠进展），连续无进展即收束。
  * @returns {Promise<{ok:boolean, done:boolean, rounds:number, acted:number, error:string|null}>}
  */
+// —— 通用循环：职责拆分段（编排见 runGenericLoop；每段只做一件事，评审复杂度债清理）——
+
+/** 终态确认统一入口：until 显式标记走 waitUntilMarker 原语，否则预设 terminal.text。
+ * 三处消费（轮首优先 / done 复核 / 轮耗尽末查）同口径，返回命中标记或 null。 */
+async function confirmGenericTerminal(device, { until, terminalTexts, timeoutMs }) {
+  if (until) return (await waitUntilMarker(device, until, { timeoutMs })) ? until : null;
+  return detectTerminal(device, { stopWhen: null, terminalTexts, timeoutMs });
+}
+
+/** 单动作前置护栏（确定性拦截，返回 true=跳过该动作）。
+ * ② 报错在场拦翻页/提交类目标（按目标行为文本判定，协议误用 op 不得绕过）；
+ * ① 同轮点过下拉触发后拦后续 tap——例外：settle 后刷新树里目标已是在屏选项类控件
+ *   （展开动画完成、选项可见）→ 放行同轮选择（S4 实测恒「触发+选项」双动作，一律拦会振荡）。 */
+function genericActionBlocked(action, { currentError, expandedThisRound, currentFlat, size }, round, log) {
+  if (currentError && ADVANCE_TEXT_PATTERN.test(action.target)
+    && (action.op === 'tap' || action.op === 'input' || (action.op === 'key' && /^enter$/i.test(action.target)))) {
+    log(`校验拦回：报错「${currentError}」在场，拒绝 ${action.op}「${action.target}」（第 ${round} 轮）`);
+    return true;
+  }
+  if (action.op === 'tap' && expandedThisRound) {
+    const optionNow = currentFlat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls))
+      && !isZeroAreaBounds(n) && n.enabled !== false
+      && (!size || inScreen(n.bounds, size, currentFlat))
+      && (String(n.text || '').includes(action.target) || String(n.contentDesc || '').includes(action.target)));
+    if (!optionNow) {
+      log(`下拉开合时序：本轮已点触发，跳过同轮后续 tap「${action.target}」（第 ${round} 轮）`);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 执行一个已解析目标的 tap/input 动作（护栏③④⑥在执行器内）。
+ * @returns {Promise<{acted:number, skippedChecked:number, triggerTapped:boolean, otherClickable:boolean, autoPicked:boolean}>} */
+async function executeGenericTargetAction({ device, action, resolved, currentFlat, size, triggerTappedThisRound, expandedTriggerKey, round, onAction, log }) {
+  const out = { acted: 0, skippedChecked: 0, triggerTapped: false, otherClickable: false, autoPicked: false };
+  // 护栏③：可勾选控件已选中时跳过 tap——checkbox/switch 再点会取消勾选（S4 同意页
+  // 振荡根因）；radio/option 幂等但重复点是零进展空转。不计 acted，
+  // 下一轮模型看到「已勾选(勿再点)」标记应换目标或 advance。
+  if (action.op === 'tap' && CHECKABLE_ROLE_PATTERN.test(resolved.node?.cls ?? '') && resolved.node?.checked === 'true') {
+    log(`「${action.target}」已选中，跳过 tap（防 toggle 回退/零进展空转，第 ${round} 轮）`);
+    out.skippedChecked = 1;
+    return out;
+  }
+  // 护栏④：本轮已点过下拉触发，同轮再点同一触发=toggle 收起（S4 实测开↔关振荡）。
+  if (action.op === 'tap' && triggerTappedThisRound && isDropdownTrigger(resolved.node, action.target)) {
+    log(`下拉开合时序：本轮已点过触发，跳过重复 tap「${action.target}」（防 toggle 收起，第 ${round} 轮）`);
+    return out;
+  }
+  // 护栏⑥：跨轮重复 expand——上轮点过同一触发且列表仍展开，再 tap=toggle 收起。
+  // 确定性代选弹层内第一个未选中选项（bounds 在触发下方邻近区域，防跨题误点恒在树的 radio）。
+  // expanded 是 playwright aria-expanded 确定性采集；无该字段（安卓/旧树）退回「选项在树」启发式。
+  if (action.op === 'tap' && expandedTriggerKey === action.target && isDropdownTrigger(resolved.node, action.target)) {
+    const trigBounds = resolved.node?.bounds ?? resolved.bounds;
+    const nearbyOption = currentFlat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && n.clickable
+      && !isZeroAreaBounds(n) && n.enabled !== false && n.checked !== 'true'
+      && (!size || inScreen(n.bounds, size, currentFlat))
+      && n.bounds[1] >= trigBounds[3] - 2 && n.bounds[1] <= trigBounds[3] + 400);
+    const stillExpanded = resolved.node?.expanded === true || (resolved.node?.expanded == null && !!nearbyOption);
+    if (stillExpanded && nearbyOption) {
+      log(`「${action.target}」已展开，代选第一个选项「${nearbyOption.text}」（第 ${round} 轮）`);
+      out.autoPicked = true; // 代选分支专属时序：清跨轮记忆+立即刷新（编排层处理）
+      try {
+        const r = await device.tap(nearbyOption.bounds);
+        if (r?.ok !== false) {
+          out.acted = 1;
+          if (onAction) { try { await onAction({ op: 'tap', target: nearbyOption.text, ok: true }); } catch { /* ignore */ } }
+        }
+      } catch (e) { log(`代选 tap 失败: ${e?.message ?? e}`); }
+      return out;
+    }
+    // 选项不在树（已收起）：放行本次 tap 重新展开（合法操作）
+  }
+  try {
+    const r = action.op === 'input'
+      ? await device.inputText(resolved.bounds, action.value, { clear: true })
+      : await device.tap(resolved.bounds);
+    if (r?.ok !== false) {
+      out.acted = 1;
+      if (onAction) { try { await onAction({ op: action.op, target: action.target, ok: true }); } catch { /* 取证失败不阻断 */ } }
+    }
+  } catch (e) { log(`${action.op} 失败: ${e?.message ?? e}`); }
+  // 点到/输入到下拉触发类控件 → 标记已点触发（input 聚焦 combobox 也会展开）
+  if ((action.op === 'tap' || action.op === 'input') && isDropdownTrigger(resolved.node, action.target)) {
+    out.triggerTapped = true;
+  } else if (action.op === 'tap' && resolved.node?.clickable) {
+    out.otherClickable = true; // 点了其它交互控件（选项/翻页等）→ 跨轮 expand 记忆清零
+  }
+  return out;
+}
+
+/**
+ * 执行一轮动作列表（generic 协议）。逐动作：前置护栏 → 解析/执行 → settle 后刷新树。
+ * 刷新在 settle 之后（之前会漏掉动画窗口内的重排——评审发现）；scroll/key 同样改屏须刷新。
+ * @returns {Promise<{acted, skippedChecked, currentFlat, lastKnownHash, currentError, expandedTriggerKey}>}
+ */
+async function executeGenericActions({ device, actions, flat, treeHash, lastKnownHash, validationError, size, locator, settleMs, expandedTriggerKey, round, onAction, log }) {
+  const st = {
+    acted: 0, skippedChecked: 0,
+    currentFlat: flat, lastKnownHash: treeHash ?? lastKnownHash, currentError: validationError,
+    expandedTriggerKey,
+    expandedThisRound: false, triggerTappedThisRound: false,
+  };
+  for (const action of actions) {
+    if (genericActionBlocked(action, st, round, log)) continue;
+    let handled = false; // scroll/key 就地执行；tap/input 走目标解析
+    if (action.op === 'scroll') {
+      try {
+        const sr = await device.scroll(action.direction || 'down', { max: 1, stopWhenNoChange: true });
+        if (sr?.changed) st.acted++;
+      } catch (e) { log(`scroll 失败: ${e?.message ?? e}`); }
+      handled = true;
+    } else if (action.op === 'key') {
+      // key 缺 target：跳过（缺省 'back' 会静默导航离开任务页）
+      if (!action.target) { log('key 缺 target，跳过（不默认 back）'); continue; }
+      try {
+        const kr = await device.key(action.target);
+        if (kr?.ok !== false) st.acted++;
+      } catch (e) { log(`key 失败: ${e?.message ?? e}`); }
+      handled = true;
+    } else if (action.op === 'input' && !action.value) {
+      // input 缺 value：跳过（空串+clear:true 会清空已填内容还被计为进展）
+      log(`input 缺 value，跳过「${action.target}」`);
+      continue;
+    }
+    if (!handled) {
+      const resolved = await resolveTargetNode(device, st.currentFlat, action.target, { ...locator, size });
+      if (!resolved) { log(`目标「${action.target}」MISS，跳过该动作`); continue; }
+      const r = await executeGenericTargetAction({
+        device, action, resolved, currentFlat: st.currentFlat, size,
+        triggerTappedThisRound: st.triggerTappedThisRound, expandedTriggerKey: st.expandedTriggerKey,
+        round, onAction, log,
+      });
+      st.acted += r.acted;
+      st.skippedChecked += r.skippedChecked;
+      if (r.triggerTapped) {
+        st.expandedThisRound = true;
+        st.triggerTappedThisRound = true;
+        st.expandedTriggerKey = action.target;
+      } else if (r.otherClickable) {
+        st.expandedTriggerKey = null;
+      }
+      // 护栏⑥代选分支专属时序：清跨轮 expand 记忆并立即刷新（保持原行为）
+      if (r.autoPicked) {
+        st.expandedTriggerKey = null;
+        await sleep(settleMs);
+        try {
+          const refreshed = await device.dumpTree({ fresh: true });
+          st.currentFlat = flattenNodes(refreshed.nodes);
+          st.lastKnownHash = refreshed.hash;
+          st.currentError = findValidationError(st.currentFlat);
+        } catch { /* 保持旧树 */ }
+        continue;
+      }
+    }
+    await sleep(settleMs);
+    try {
+      const refreshed = await device.dumpTree({ fresh: true });
+      st.currentFlat = flattenNodes(refreshed.nodes);
+      st.lastKnownHash = refreshed.hash;
+      st.currentError = findValidationError(st.currentFlat);
+    } catch { /* 转场中保持旧树 */ }
+  }
+  return st;
+}
+
+/**
+ * 无进展判定（任务语义优先，hash 兜底）。进展信号（任一即算）：
+ *   a. 报错消失/减少（补全生效的确定性证据——S4 P3 矩阵连点 err-q7 消失）；
+ *   b. hash 变化且非「同一目标集合往返」（toggle 开↔关每轮 hash 交替但无任务进展）。
+ * 页面自变噪声+动作全 MISS 不算进展（acted>0 前提）。web 勾选态已入 treeHash；
+ * Android 原生树选中态不进 hash，有效作答不误杀。
+ * @returns {Promise<{progressed:boolean, hashAfter, prevPrevHash, lastRoundTargetKey}>}
+ */
+async function assessGenericProgress({ device, actions, acted, hashBefore, validationError, currentError, prevPrevHash, lastRoundTargetKey, log }) {
+  let hashAfter = hashBefore;
+  let errorAfter = currentError;
+  try {
+    const afterTree = await device.dumpTree({ fresh: true });
+    hashAfter = afterTree?.hash ?? hashBefore;
+    errorAfter = findValidationError(flattenNodes(afterTree.nodes));
+  } catch (e) { log(`进展检测 dumpTree 失败（${e?.message ?? e}），按未变计`); }
+  const errorCleared = validationError && !errorAfter;
+  const hashChanged = hashAfter !== hashBefore;
+  // 同一目标集合往返：本轮动作目标集合（排序去重）与上轮相同且 hash 回到上上轮值
+  // → 开↔关振荡。按集合比对而非仅单动作轮——双动作轮同样会振荡（S4 实测）。
+  const roundTargetKey = [...new Set(actions.map((a) => `${a.op}:${a.target}`))].sort().join('|') || null;
+  const oscillating = hashChanged && roundTargetKey && roundTargetKey === lastRoundTargetKey && hashAfter === prevPrevHash;
+  return {
+    progressed: acted > 0 && (errorCleared || (hashChanged && !oscillating)),
+    hashAfter, prevPrevHash: hashBefore, lastRoundTargetKey: roundTargetKey,
+  };
+}
+
 export async function runGenericLoop({ device, chat, goal, profile, until = null, maxRounds = 60, settleMs = null, terminalTimeoutMs = DEFAULT_TERMINAL_TIMEOUT_MS, locator = {}, deadline = 0, onAction = null, log = () => {} }) {
   const result = { ok: false, done: false, rounds: 0, acted: 0, error: null };
   if (typeof chat !== 'function') { result.error = 'auto_flow 通用循环需要模型配置（ctx.chat / ASK_MODEL_*）'; return result; }
@@ -440,6 +634,7 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
   const strategy = profile?.strategy ?? [];
   if (!until && !terminalTexts.length) log('预设无 terminal.text 且未传 until：终态只能靠模型自报+无动作收束，建议补 terminal 配置');
   await waitReady(device, profile?.readyTimeoutMs ?? 0, log, deadline);
+  const terminalOpts = { until, terminalTexts, timeoutMs: terminalTimeoutMs };
   let invalidReplies = 0;
   let stallRounds = 0;
   let doneWithoutTerminal = 0;
@@ -453,14 +648,12 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
   for (let round = 1; round <= maxRounds; round++) {
     result.rounds = round;
     if (deadline && Date.now() > deadline) { result.error = '超时间预算（deadline），提前收束'; return result; }
-    // —— 终态优先：until 显式标记（waitUntilMarker 原语）或预设 terminal.text ——
-    if (until) {
-      if (await waitUntilMarker(device, until, { timeoutMs: terminalTimeoutMs })) {
-        result.done = true; result.ok = true; log(`until 命中「${until}」（第 ${round} 轮）`); return result;
-      }
-    } else {
-      const hit = await detectTerminal(device, { stopWhen: null, terminalTexts, timeoutMs: terminalTimeoutMs });
-      if (hit) { result.done = true; result.ok = true; log(`终态命中「${hit}」（第 ${round} 轮）`); return result; }
+    // —— 终态优先：until 显式标记或预设 terminal.text ——
+    const openingHit = await confirmGenericTerminal(device, terminalOpts);
+    if (openingHit) {
+      result.done = true; result.ok = true;
+      log(`${until ? 'until' : '终态'}命中「${openingHit}」（第 ${round} 轮）`);
+      return result;
     }
     // —— 感知 ——
     let tree = null;
@@ -484,133 +677,18 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
     invalidReplies = 0;
     if (reply.blocked) { result.error = `BLOCKED: ${reply.blocked}`; return result; }
     // —— 执行：逐个门面动作（done:true 且带 actions 时先执行动作再复核终态）——
-    let currentFlat = flat;
-    let hashBefore = tree?.hash ?? lastKnownHash;
-    let actedThisRound = 0;
-    let skippedCheckedThisRound = 0; // 本轮被「已选中」护栏跳过的动作数（全跳过=感知失明轮）
-    let expandedThisRound = false;
-    let triggerTappedThisRound = false; // 本轮已点过下拉触发（同轮再点=toggle 收起，须拦）
-    let currentError = validationError; // 动作间重算（第一击引发报错后第二击翻页须被拦）
-    for (const action of reply.actions) {
-      // 护栏②：报错在场时拦翻页/提交/前进类目标——按**目标行为文本**判定，
-      // tap/input/key enter 一律拦（模型协议误用 op 不得绕过确定性护栏）
-      if (currentError && ADVANCE_TEXT_PATTERN.test(action.target)
-        && (action.op === 'tap' || action.op === 'input' || (action.op === 'key' && /^enter$/i.test(action.target)))) {
-        log(`校验拦回：报错「${currentError}」在场，拒绝 ${action.op}「${action.target}」（第 ${round} 轮）`);
-        continue;
-      }
-      // 护栏①：同轮点过下拉触发后不再点其它 tap——选项须下一轮展开后再选。
-      // 例外：settle 后刷新树里目标已是**在屏选项类控件**（展开动画已完成、选项可见）
-      // → 放行同轮选择。S4 实测：模型恒回「触发+选项」双动作，一律拦会开↔关振荡烧满预算；
-      // 选项不在刷新树（未展开/收起）仍拦，时序保护不放松。
-      if (action.op === 'tap' && expandedThisRound) {
-        const optionNow = currentFlat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls))
-          && !isZeroAreaBounds(n) && n.enabled !== false
-          && (!size || inScreen(n.bounds, size, currentFlat))
-          && (String(n.text || '').includes(action.target) || String(n.contentDesc || '').includes(action.target)));
-        if (!optionNow) {
-          log(`下拉开合时序：本轮已点触发，跳过同轮后续 tap「${action.target}」（第 ${round} 轮）`);
-          continue;
-        }
-      }
-      if (action.op === 'scroll') {
-        try {
-          const sr = await device.scroll(action.direction || 'down', { max: 1, stopWhenNoChange: true });
-          if (sr?.changed) actedThisRound++;
-        } catch (e) { log(`scroll 失败: ${e?.message ?? e}`); }
-      } else if (action.op === 'key') {
-        // key 缺 target：跳过（缺省 'back' 会静默导航离开任务页）
-        if (!action.target) { log('key 缺 target，跳过（不默认 back）'); continue; }
-        try {
-          const kr = await device.key(action.target);
-          if (kr?.ok !== false) actedThisRound++;
-        } catch (e) { log(`key 失败: ${e?.message ?? e}`); }
-      } else {
-        // input 缺 value：跳过（空串+clear:true 会清空已填内容还被计为进展）
-        if (action.op === 'input' && !action.value) { log(`input 缺 value，跳过「${action.target}」`); continue; }
-        const resolved = await resolveTargetNode(device, currentFlat, action.target, { ...locator, size });
-        if (!resolved) { log(`目标「${action.target}」MISS，跳过该动作`); continue; }
-        // 护栏③：可勾选控件已选中时跳过 tap——checkbox/switch 再点会取消勾选（S4 同意页
-        // 振荡根因）；radio/option 幂等但重复点是零进展空转。不计 actedThisRound，
-        // 下一轮模型看到「已勾选(勿再点)」标记应换目标或 advance。
-        if (action.op === 'tap' && CHECKABLE_ROLE_PATTERN.test(resolved.node?.cls ?? '') && resolved.node?.checked === 'true') {
-          log(`「${action.target}」已选中，跳过 tap（防 toggle 回退/零进展空转，第 ${round} 轮）`);
-          skippedCheckedThisRound++;
-          continue;
-        }
-        // 护栏④：本轮已点过下拉触发，同轮再点同一触发=toggle 收起（S4 实测开↔关振荡：
-        // 每轮「触发+选项」双动作，选项被拦后下一轮又点触发把展开的列表关掉）。
-        if (action.op === 'tap' && triggerTappedThisRound && isDropdownTrigger(resolved.node, action.target)) {
-          log(`下拉开合时序：本轮已点过触发，跳过重复 tap「${action.target}」（防 toggle 收起，第 ${round} 轮）`);
-          continue;
-        }
-        // 护栏⑥：跨轮重复 expand——上轮点过同一触发且**触发钮 expanded=true**（列表仍展开），
-        // 本轮又 tap 该触发=toggle 收起。确定性代选第一个未选中选项（不依赖模型换目标）。
-        // 选项须是触发展开的弹层内节点（bounds 在触发下方邻近区域）——防跨题误点恒在树的 radio。
-        // expanded 是 playwright aria-expanded 的确定性采集（web.tree 非枚举挂载）；
-        // 无 expanded 字段（安卓/旧树）退回「选项在树」启发式。
-        if (action.op === 'tap' && expandedTriggerKey === action.target && isDropdownTrigger(resolved.node, action.target)) {
-          const trigBounds = resolved.node?.bounds ?? resolved.bounds;
-          const nearbyOption = currentFlat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && n.clickable
-            && !isZeroAreaBounds(n) && n.enabled !== false && n.checked !== 'true'
-            && (!size || inScreen(n.bounds, size, currentFlat))
-            && n.bounds[1] >= trigBounds[3] - 2 && n.bounds[1] <= trigBounds[3] + 400);
-          const stillExpanded = resolved.node?.expanded === true || (resolved.node?.expanded == null && !!nearbyOption);
-          if (stillExpanded && nearbyOption) {
-            log(`「${action.target}」已展开，代选第一个选项「${nearbyOption.text}」（第 ${round} 轮）`);
-            try {
-              const r = await device.tap(nearbyOption.bounds);
-              if (r?.ok !== false) {
-                actedThisRound++;
-                if (onAction) { try { await onAction({ op: 'tap', target: nearbyOption.text, ok: true }); } catch { /* ignore */ } }
-              }
-            } catch (e) { log(`代选 tap 失败: ${e?.message ?? e}`); }
-            expandedTriggerKey = null;
-            await sleep(effectiveSettleMs);
-            try {
-              const refreshed = await device.dumpTree({ fresh: true });
-              currentFlat = flattenNodes(refreshed.nodes);
-              lastKnownHash = refreshed.hash;
-              currentError = findValidationError(currentFlat);
-            } catch { /* 保持旧树 */ }
-            continue;
-          }
-          // 选项不在树（已收起）：放行本次 tap 重新展开（合法操作）
-        }
-        try {
-          const r = action.op === 'input'
-            ? await device.inputText(resolved.bounds, action.value, { clear: true })
-            : await device.tap(resolved.bounds);
-          if (r?.ok !== false) {
-            actedThisRound++;
-            if (onAction) { try { await onAction({ op: action.op, target: action.target, ok: true }); } catch { /* 取证失败不阻断 */ } }
-          }
-        } catch (e) { log(`${action.op} 失败: ${e?.message ?? e}`); }
-        // 点到/输入到下拉触发类控件 → 标记本轮已点触发（input 聚焦 combobox 也会展开）
-        if ((action.op === 'tap' || action.op === 'input') && isDropdownTrigger(resolved.node, action.target)) {
-          expandedThisRound = true;
-          triggerTappedThisRound = true;
-          expandedTriggerKey = action.target;
-        } else if (action.op === 'tap' && resolved.node?.clickable) {
-          // 点了其它交互控件（选项/翻页等）→ 跨轮 expand 记忆清零
-          expandedTriggerKey = null;
-        }
-      }
-      // settle 等动画/转场完成，**然后**刷新树供后续动作解析与护栏重算
-      // （刷新在 settle 之前会漏掉动画窗口内的重排——评审发现；scroll/key 同样改屏须刷新）
-      await sleep(effectiveSettleMs);
-      try {
-        const refreshed = await device.dumpTree({ fresh: true });
-        currentFlat = flattenNodes(refreshed.nodes);
-        lastKnownHash = refreshed.hash;
-        currentError = findValidationError(currentFlat);
-      } catch { /* 转场中保持旧树 */ }
-    }
-    result.acted += actedThisRound;
-    nudged = actedThisRound === 0;
+    const hashBefore = tree?.hash ?? lastKnownHash; // 感知失败轮用最近已知 hash 基线（不得 null 误清 stall）
+    const st = await executeGenericActions({
+      device, actions: reply.actions, flat, treeHash: tree?.hash ?? null, lastKnownHash,
+      validationError, size, locator, settleMs: effectiveSettleMs, expandedTriggerKey, round, onAction, log,
+    });
+    lastKnownHash = st.lastKnownHash;
+    expandedTriggerKey = st.expandedTriggerKey;
+    result.acted += st.acted;
+    nudged = st.acted === 0;
     // 感知失明兜底：本轮全部动作都被「已选中」护栏跳过（模型恒 targeting 已答项）
     // → 连续 3 轮收束报错，不烧满预算（与 web 快路径 skippedChecked 同口径）。
-    if (actedThisRound === 0 && skippedCheckedThisRound > 0 && skippedCheckedThisRound === reply.actions.length) {
+    if (st.acted === 0 && st.skippedChecked > 0 && st.skippedChecked === reply.actions.length) {
       if (++skippedCheckedRounds >= GENERIC_MAX_STALL_ROUNDS) {
         result.error = `模型连续 ${skippedCheckedRounds} 轮 targeting 已选中项（感知失明），停止`;
         return result;
@@ -620,10 +698,7 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
     }
     // —— done 复核（动作执行后）：自报完成不作数，确定性终态确认 ——
     if (reply.done) {
-      const confirmed = until
-        ? await waitUntilMarker(device, until, { timeoutMs: terminalTimeoutMs })
-        : !!(await detectTerminal(device, { stopWhen: null, terminalTexts, timeoutMs: terminalTimeoutMs }));
-      if (confirmed) { result.done = true; result.ok = true; return result; }
+      if (await confirmGenericTerminal(device, terminalOpts)) { result.done = true; result.ok = true; return result; }
       log(`模型自报 done 但终态未见（第 ${round} 轮），催促继续`);
       nudged = true;
       // 独立收束计数（与 web_form_flow doneWithoutTerminal 对称）：页面 hash 自变噪声
@@ -636,31 +711,14 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
       doneWithoutTerminal = 0;
     }
     // —— 无进展检测（任务语义优先，hash 兜底）——
-    // web 勾选态已入 treeHash（checked 段），有效勾选即 hash 变化；Android 原生树
-    // 选中态仍不进 hash，有效作答 hash 可能不变。
-    // 进展信号（任一即算）：
-    //   a. 报错消失/减少（补全生效的确定性证据——S4 P3 矩阵连点 err-q7 消失）；
-    //   b. hash 变化且非「同一目标集合往返」（toggle 开↔关每轮 hash 交替但无任务进展）。
-    // 页面自变噪声+动作全 MISS 不算进展（actedThisRound>0 前提）。
-    let hashAfter = hashBefore;
-    let errorAfter = currentError;
-    try {
-      const afterTree = await device.dumpTree({ fresh: true });
-      hashAfter = afterTree?.hash ?? hashBefore;
-      lastKnownHash = hashAfter;
-      errorAfter = findValidationError(flattenNodes(afterTree.nodes));
-    } catch (e) { log(`进展检测 dumpTree 失败（${e?.message ?? e}），按未变计`); }
-    const errorCleared = validationError && !errorAfter;
-    const hashChanged = hashAfter !== hashBefore;
-    // 同一目标集合往返：本轮动作目标集合（排序去重）与上轮相同且 hash 回到上上轮值
-    // → 开↔关振荡，无任务进展。按**集合**比对而非仅单动作轮——双动作轮
-    // （tap checkbox + tap 前进钮被拦）同样会振荡（S4 实测：roundTargetKey=null 逃逸）。
-    const roundTargetKey = [...new Set(reply.actions.map((a) => `${a.op}:${a.target}`))].sort().join('|') || null;
-    const oscillating = hashChanged && roundTargetKey && roundTargetKey === lastRoundTargetKey && hashAfter === prevPrevHash;
-    const progressed = actedThisRound > 0 && (errorCleared || (hashChanged && !oscillating));
-    prevPrevHash = hashBefore;
-    lastRoundTargetKey = roundTargetKey;
-    if (!progressed) {
+    const progress = await assessGenericProgress({
+      device, actions: reply.actions, acted: st.acted, hashBefore,
+      validationError, currentError: st.currentError, prevPrevHash, lastRoundTargetKey, log,
+    });
+    lastKnownHash = progress.hashAfter;
+    prevPrevHash = progress.prevPrevHash;
+    lastRoundTargetKey = progress.lastRoundTargetKey;
+    if (!progress.progressed) {
       if (++stallRounds >= GENERIC_MAX_STALL_ROUNDS) {
         result.error = `连续 ${stallRounds} 轮无进展（画面未变化或动作未生效），停止`;
         return result;
@@ -670,11 +728,23 @@ export async function runGenericLoop({ device, chat, goal, profile, until = null
     }
   }
   // 轮数耗尽：终态最后复核一次
-  const finalHit = until
-    ? await waitUntilMarker(device, until, { timeoutMs: terminalTimeoutMs })
-    : !!(await detectTerminal(device, { stopWhen: null, terminalTexts, timeoutMs: terminalTimeoutMs }));
-  if (finalHit) { result.done = true; result.ok = true; return result; }
+  if (await confirmGenericTerminal(device, terminalOpts)) { result.done = true; result.ok = true; return result; }
   result.error = `maxRounds=${maxRounds} 轮耗尽仍未达终态`;
+  return result;
+}
+
+/** 快路径失败后回退通用循环（web/android 两分支共用收束逻辑）。
+ * 已耗轮数计入总预算（防两条路径各烧满 maxRounds）；预算烧尽仍给 1 轮复核机会。 */
+async function fallbackToGeneric(result, { fastError, fastLabel, budget, genericDeps }) {
+  const remaining = Math.max(1, budget - result.rounds);
+  const generic = await runGenericLoop({ ...genericDeps, maxRounds: remaining });
+  result.rounds += generic.rounds;
+  result.path = 'generic';
+  result.ok = generic.ok; result.done = generic.done;
+  result.summary = generic.done
+    ? `${fastLabel} 快路径未成，通用循环完成（共 ${result.rounds} 轮，动作 ${generic.acted} 次）`
+    : `${fastLabel} 快路径与通用循环均未达终态`;
+  if (!generic.ok) result.error = generic.error ?? fastError;
   return result;
 }
 
@@ -724,16 +794,7 @@ export async function runAutoFlow({ ctx, goal, scenario = null, until = null, ma
       return result;
     }
     log(`web 快路径未达终态（${fast.error ?? '未完成'}），回退通用循环`);
-    const remaining = Math.max(1, budget - fast.rounds);
-    const generic = await runGenericLoop({ ...genericDeps, maxRounds: remaining });
-    result.rounds += generic.rounds;
-    result.path = 'generic';
-    result.ok = generic.ok; result.done = generic.done;
-    result.summary = generic.done
-      ? `web 快路径未成，通用循环完成（共 ${result.rounds} 轮，动作 ${generic.acted} 次）`
-      : `web 快路径与通用循环均未达终态`;
-    if (!generic.ok) result.error = generic.error ?? fast.error;
-    return result;
+    return fallbackToGeneric(result, { fastError: fast.error, fastLabel: 'web', budget, genericDeps });
   }
   if (scenarioName && platformSupported && platformName === 'android' && typeof ctx.chat === 'function') {
     result.path = 'android';
@@ -770,16 +831,7 @@ export async function runAutoFlow({ ctx, goal, scenario = null, until = null, ma
       return result;
     }
     log(`android 快路径未达终态（${fast.error ?? '终态未出现'}），回退通用循环`);
-    const remaining = Math.max(1, budget - result.rounds);
-    const generic = await runGenericLoop({ ...genericDeps, maxRounds: remaining });
-    result.rounds += generic.rounds;
-    result.path = 'generic';
-    result.ok = generic.ok; result.done = generic.done;
-    result.summary = generic.done
-      ? `android 快路径未成，通用循环完成（共 ${result.rounds} 轮，动作 ${generic.acted} 次）`
-      : `android 快路径与通用循环均未达终态`;
-    if (!generic.ok) result.error = generic.error ?? fast.error;
-    return result;
+    return fallbackToGeneric(result, { fastError: fast.error, fastLabel: 'android', budget, genericDeps });
   }
   // —— 无场景/其它端（iOS/桌面预留）：直接通用循环 ——
   const generic = await runGenericLoop({ ...genericDeps, maxRounds: budget });
@@ -790,6 +842,305 @@ export async function runAutoFlow({ ctx, goal, scenario = null, until = null, ma
     : `通用循环未达终态`;
   if (!generic.ok) result.error = generic.error;
   return result;
+}
+
+// —— web 快路径：职责拆分段（编排见 runWebFormFlow；每段只做一件事，评审复杂度债清理）——
+
+/** 轮首感知：fresh 树 + 压缩截图。dump 失败重试一次（SPA 慢转场），仍失败宽容
+ * 走截图决策（与 generic 同口径，不硬失败误杀——评审发现）。 */
+async function perceiveWebRound(device, settleMs, log) {
+  let tree = null;
+  try { tree = await device.dumpTree({ fresh: true }); } catch (e) {
+    log(`轮首感知 dumpTree 失败（${e?.message ?? e}），settle 后重试`);
+    await sleep(settleMs);
+    try { tree = await device.dumpTree({ fresh: true }); } catch (e2) { log(`感知重试仍失败（${e2?.message ?? e2}），走截图决策`); }
+  }
+  const size = await device.screenSize?.().catch(() => null) ?? null;
+  const flat = tree ? flattenNodes(tree.nodes) : [];
+  const shot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+  return {
+    tree, size, flat,
+    treeText: tree ? treeToText(tree.nodes, { size }) : '',
+    validationError: findValidationError(flat),
+    images: shot ? [{ data: shot.data, mimeType: shot.mimeType }] : [],
+  };
+}
+
+/** 护栏⑤：expand 目标已展开（justExpanded 且同目标，或触发钮 expanded=true）→ 再点是 toggle 收起。
+ * S4 实测：模型恒回 expand 同一触发把列表关掉，开↔关振荡烧满预算。改为确定性代选：
+ * 刷新树里触发下方邻近区域第一个在屏未选中选项（防跨题误点恒在树的 radio）。
+ * 位置在护栏①之前：代选转 select 后须经过护栏①的 optionVisible 校验（用刷新后的 flat）。
+ * @returns {Promise<{skip:boolean, flat}>} skip=true 时本轮 continue；decision 可能被原地改写为 select。 */
+async function autoPickExpandedOption({ device, decision, flat, size, justExpanded, lastExpandTarget, round, log }) {
+  if (decision.action !== 'expand') return { skip: false, flat };
+  const expandTriggerNode = flat.find((n) => isDropdownTrigger(n, decision.target)
+    && (String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target)));
+  if (!((justExpanded && decision.target === lastExpandTarget) || expandTriggerNode?.expanded === true)) {
+    return { skip: false, flat };
+  }
+  const refreshed = await device.dumpTree({ fresh: true }).catch(() => null);
+  const nextFlat = refreshed ? flattenNodes(refreshed.nodes) : flat;
+  const trigNode = nextFlat.find((n) => String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target));
+  const trigBottom = trigNode?.bounds?.[3] ?? 0;
+  const firstOption = nextFlat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && n.clickable
+    && !isZeroAreaBounds(n) && n.enabled !== false && n.checked !== 'true'
+    && (!size || inScreen(n.bounds, size, nextFlat))
+    && n.bounds[1] >= trigBottom - 2 && n.bounds[1] <= trigBottom + 400);
+  if (firstOption) {
+    log(`「${decision.target}」已展开，代选第一个选项「${firstOption.text}」（第 ${round} 轮）`);
+    decision.action = 'select';
+    decision.target = firstOption.text;
+    return { skip: false, flat: nextFlat, tree: refreshed ?? undefined, picked: true };
+  }
+  log(`「${decision.target}」已展开但无在屏选项，跳过重复 expand（防 toggle 收起，第 ${round} 轮）`);
+  return { skip: true, flat: nextFlat, tree: refreshed ?? undefined };
+}
+
+/** 护栏①：select 只认已展开且在屏的选项（收起态选项不进树；屏外选项不可点）。
+ * justExpanded=true 时仍校验目标是选项类控件——防 expand 后 select 任意在屏控件绕过护栏②。
+ * @returns {{reject:boolean, redirected:boolean}} reject=本轮 continue；redirected=decision 已改写为 expand(trigger)。 */
+function guardSelectVisibility({ decision, flat, size, round, log }) {
+  if (decision.action !== 'select') return { reject: false, redirected: false };
+  const optionVisible = flat.some((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && !isZeroAreaBounds(n)
+    && n.enabled !== false
+    && (!size || inScreen(n.bounds, size, flat))
+    && (String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target)));
+  if (optionVisible) return { reject: false, redirected: false };
+  if (!decision.trigger) {
+    log(`select 被拒：选项「${decision.target}」不在当前树且未提供 trigger，要求先 expand（第 ${round} 轮）`);
+    return { reject: true, redirected: false };
+  }
+  log(`select 被拒：选项「${decision.target}」不在当前树（下拉未展开），改点触发「${decision.trigger}」（第 ${round} 轮）`);
+  decision.action = 'expand';
+  decision.target = decision.trigger;
+  return { reject: false, redirected: true };
+}
+
+/** advance 后段：settle 等新页渲染/校验报错。慢转场（动画>settleMs）多次重试：
+ * 最多 3 次、间隔 settleMs——仅重试 1 次会把合法推进误杀为空点翻页（评审发现）。
+ * 成功翻页判定：hash 变化且无报错且非"仅新增报错"形态（报错出现/按钮下移也改 hash）。
+ * tap 本体在编排层共用执行段（advance 与 answer/select 同一次 tap，不得重复点击）。
+ * @returns {Promise<{advanced:boolean, error:string|null, emptyAdvances?:number}>} error 非空=收束报错。 */
+async function assessWebAdvance({ device, hashBefore, validationError, settleMs, emptyAdvances, log }) {
+  let after = null;
+  for (let attempt = 0; attempt < 3 && !after; attempt++) {
+    await sleep(settleMs);
+    try { after = await device.dumpTree({ fresh: true }); } catch (e) { log(`advance 后 dumpTree 失败（第 ${attempt + 1} 次：${e?.message ?? e}）`); }
+    // dump 成功但 hash 未变：可能转场动画未完成，再等一轮再判
+    if (after && after.hash === hashBefore && attempt < 2) after = null;
+  }
+  const newError = after ? findValidationError(flattenNodes(after.nodes)) : null;
+  const errorAppeared = newError && !validationError;
+  const advanced = !!(after && after.hash !== hashBefore && !errorAppeared);
+  if (advanced && !newError) return { advanced: true, error: null };
+  const next = emptyAdvances + 1;
+  if (next >= MAX_EMPTY_PAGE_ADVANCES) {
+    return { advanced: false, error: newError
+      ? `翻页被校验拦回 ${next} 次（报错「${newError}」），停止空点翻页`
+      : `连续 ${next} 次翻页页面未变化，停止空点翻页` };
+  }
+  return { advanced: false, error: null, emptyAdvances: next };
+}
+
+/** 画面级无进展收束（任务语义优先）：报错消失=补全生效算进展；hash 恒定且报错无变化才计 frozen
+ * （web 勾选态已入 hash；Android 原生树选中态不进 hash，有效作答不误杀）。
+ * @returns {Promise<{frozen:boolean}>} */
+async function assessWebFrozen({ device, hashBefore, validationError }) {
+  if (hashBefore == null) return { frozen: false };
+  let hashNow = hashBefore;
+  let errorNow = validationError;
+  try {
+    const nowTree = await device.dumpTree({ fresh: true });
+    hashNow = nowTree?.hash ?? hashBefore;
+    errorNow = findValidationError(flattenNodes(nowTree.nodes));
+  } catch { /* 保持旧值 */ }
+  const errorCleared = validationError && !errorNow;
+  return { frozen: hashNow === hashBefore && !errorCleared };
+}
+
+/** web 快路径跨轮收束状态（主循环只编排，计数与判定集中在 advanceWebCounters）。 */
+function makeWebFlowState() {
+  return {
+    lastTargetKey: '',
+    sameTargetRepeats: 0,
+    invalidReplies: 0,
+    emptyAdvances: 0,
+    justExpanded: false,
+    doneWithoutTerminal: 0,
+    selectRejected: 0,
+    frozenRounds: 0, // 画面级无进展计数（模型轮换目标绕过 sameTargetRepeats 的兜底）
+    skippedChecked: 0, // 连续跳过已选中项计数（模型感知失明兜底，不烧满预算）
+    lastExpandTarget: '', // 上轮 expand 的触发目标（同目标重复 expand=toggle 收起，须拦）
+  };
+}
+
+/** 护栏②：校验报错在场时禁止翻页/提交/前进——按**目标行为文本**判定，
+ * 不绑模型自报的动作名（answer/select 指向翻页钮同样拦，与 generic 同口径）。
+ * @returns {string|null} 非空=收束报错；null 且 blocked=true 时本轮 continue。 */
+function guardWebAdvanceBlocked({ decision, validationError, st, round, log }) {
+  const isAdvanceTarget = ADVANCE_TEXT_PATTERN.test(decision.target);
+  if (!(validationError && (decision.action === 'advance' || ((decision.action === 'answer' || decision.action === 'select') && isAdvanceTarget)))) {
+    return { blocked: false, error: null };
+  }
+  log(`校验拦回：页面有报错「${validationError}」，拒绝前进「${decision.target}」，要求先补全（第 ${round} 轮）`);
+  st.justExpanded = false;
+  if (++st.emptyAdvances >= MAX_EMPTY_PAGE_ADVANCES) {
+    return { blocked: true, error: `翻页被校验拦回 ${st.emptyAdvances} 次（报错「${validationError}」），停止空点翻页` };
+  }
+  return { blocked: true, error: null };
+}
+
+/** 目标 MISS / 护栏③已选中 / 同目标重复 三段收束计数（执行前共用）。
+ * @returns {{skip:boolean, error:string|null}} skip=true 本轮 continue。 */
+function trackWebTarget({ decision, resolved, st, round, log }) {
+  if (!resolved) {
+    // 目标 MISS：不空点。连续同目标 MISS 计数兜底挂死
+    const key = `miss:${decision.target}`;
+    if (key === st.lastTargetKey && ++st.sameTargetRepeats >= MAX_SAME_TARGET_REPEATS) {
+      return { skip: true, error: `目标「${decision.target}」连续 ${st.sameTargetRepeats} 轮无法定位` };
+    }
+    st.lastTargetKey = key;
+    st.justExpanded = false;
+    return { skip: true, error: null };
+  }
+  // 护栏③：可勾选控件已选中时跳过 answer/select——checkbox/switch 再点会取消勾选
+  // （S4 知情同意页振荡根因）；radio/option 幂等但重复点是零进展空转。
+  // 跳过不计 sameTargetRepeats（不是渲染挂死），但计 skippedChecked——连续多轮
+  // 模型仍 targeting 已选中项 = 感知失明，收束报错（与 stall 同口径）。
+  if ((decision.action === 'answer' || decision.action === 'select')
+    && CHECKABLE_ROLE_PATTERN.test(resolved.node?.cls ?? '') && resolved.node?.checked === 'true') {
+    log(`「${decision.target}」已选中，跳过 ${decision.action}（防 toggle 回退/零进展空转，第 ${round} 轮）`);
+    st.justExpanded = false;
+    if (++st.skippedChecked >= MAX_SAME_TARGET_REPEATS) {
+      return { skip: true, error: `模型连续 ${st.skippedChecked} 轮 targeting 已选中项「${decision.target}」（感知失明），停止` };
+    }
+    return { skip: true, error: null };
+  }
+  st.skippedChecked = 0;
+  const targetKey = `${decision.action}:${decision.target}`;
+  if (targetKey === st.lastTargetKey) {
+    if (++st.sameTargetRepeats >= MAX_SAME_TARGET_REPEATS) {
+      return { skip: false, error: `同一目标「${decision.target}」连续 ${st.sameTargetRepeats} 轮操作未生效（疑似渲染挂死/误点）` };
+    }
+  } else {
+    st.sameTargetRepeats = 0;
+    st.lastTargetKey = targetKey;
+  }
+  return { skip: false, error: null };
+}
+
+/** 单动作执行 outcome 统一形状：error 非空=整步收束报错；next=本轮 continue；
+ * answered/pages=计数增量；frozenCheck=需要画面级无进展复核（input 成功/answer/select 路径）。 */
+const WEB_OUTCOME = { error: null, next: false, answered: 0, pages: 0, frozenCheck: false };
+
+/** input 执行段：缺 value 报错；回读不一致宽容（页面脚本规范化输入值常见，
+ * 给模型换策略机会，与 runGenericLoop 口径一致）；成功计作答。 */
+async function executeWebInput({ device, decision, resolved, st, settleMs, onAction, log }) {
+  if (!decision.value) return { ...WEB_OUTCOME, error: `input 动作缺 value（目标「${decision.target}」）` };
+  let ir;
+  try { ir = await device.inputText(resolved.bounds, decision.value, { clear: true }); } catch (e) { return { ...WEB_OUTCOME, error: `inputText 失败: ${e?.message ?? e}` }; }
+  if (ir?.ok === false) {
+    log(`input 回读不一致（「${decision.target}」：${ir.error ?? '未知'}），继续下一轮复核`);
+    st.justExpanded = false;
+    await sleep(settleMs);
+    return { ...WEB_OUTCOME, next: true };
+  }
+  if (onAction) { try { await onAction({ op: 'input', target: decision.target, value: decision.value, ok: true }); } catch { /* 取证失败不阻断 */ } }
+  st.justExpanded = false;
+  return { ...WEB_OUTCOME, answered: 1, frozenCheck: true };
+}
+
+/** tap 家族执行段（answer/select/expand/advance 共用一次 tap）。
+ * answer/select：answered 生效复核——目标须是交互控件（clickable），点中静态题干不计作答
+ * （tap ok:true 只表示坐标送达，与安卓视觉模式像素校验同语义的最低确定性口径）；
+ * 不清 emptyAdvances——tap 送达≠补全生效，只有 advance 确认推进且无报错才清零。
+ * expand：settle 等展开动画，下一轮 fresh 树里才有选项——绝不本轮追点选项（护栏①核心）。
+ * advance：tap 后交 assessWebAdvance 判推进（慢转场重试/报错形态判别）。 */
+async function executeWebTapAction({ device, decision, resolved, st, hashBefore, validationError, settleMs, onAction, log }) {
+  let tr;
+  try { tr = await device.tap(resolved.bounds); } catch (e) { return { ...WEB_OUTCOME, error: `tap 失败: ${e?.message ?? e}` }; }
+  if (tr?.ok === false) return { ...WEB_OUTCOME, error: `tap 失败: ${tr.error ?? '未知'}` };
+  if (decision.action === 'answer' || decision.action === 'select') {
+    let answered = 0;
+    if (resolved.node?.clickable) {
+      answered = 1;
+      if (onAction) { try { await onAction({ op: decision.action, target: decision.target, ok: true }); } catch { /* 取证失败不阻断 */ } }
+    } else {
+      log(`answer/select 目标「${decision.target}」非交互控件，不计作答`);
+    }
+    st.justExpanded = false;
+    st.lastExpandTarget = '';
+    return { ...WEB_OUTCOME, answered, frozenCheck: true };
+  }
+  if (decision.action === 'expand') {
+    st.justExpanded = true;
+    st.lastExpandTarget = decision.target;
+    await sleep(settleMs);
+    return { ...WEB_OUTCOME, next: true };
+  }
+  st.justExpanded = false;
+  st.lastExpandTarget = '';
+  if (decision.action === 'advance') {
+    const adv = await assessWebAdvance({ device, hashBefore, validationError, settleMs, emptyAdvances: st.emptyAdvances, log });
+    if (adv.error) return { ...WEB_OUTCOME, error: adv.error };
+    if (adv.advanced) {
+      st.emptyAdvances = 0; // 唯一恢复路径：确认页面推进且无报错
+      st.lastTargetKey = '';
+      st.sameTargetRepeats = 0;
+      return { ...WEB_OUTCOME, pages: 1, next: true };
+    }
+    st.emptyAdvances = adv.emptyAdvances ?? st.emptyAdvances;
+    return { ...WEB_OUTCOME, next: true };
+  }
+  return { ...WEB_OUTCOME, frozenCheck: true };
+}
+
+/** scroll 执行段：到底/到顶仍无可处理项再给一轮决策机会；连续两轮边界无动作 → 收束报错（不假完成）。 */
+async function executeWebScroll({ device, decision, st }) {
+  st.justExpanded = false;
+  let sr;
+  const dir = decision.direction === 'up' ? 'up' : 'down';
+  try { sr = await device.scroll(dir, { max: 1, stopWhenNoChange: true }); } catch (e) { return { ...WEB_OUTCOME, error: `scroll 失败: ${e?.message ?? e}` }; }
+  if (!sr?.changed) {
+    const boundaryKey = `__boundary_${dir}__`;
+    if (st.lastTargetKey === boundaryKey) return { ...WEB_OUTCOME, error: `已滚到页面${dir === 'up' ? '顶部' : '底部'}但任务未完成（终态未出现）` };
+    st.lastTargetKey = boundaryKey;
+  } else {
+    st.lastTargetKey = '';
+    st.sameTargetRepeats = 0;
+  }
+  return { ...WEB_OUTCOME, next: true };
+}
+
+/** done 自报复核段：自报完成不作数——必须过确定性终态检测（防长篇散文 incidental
+ * 完成误判，与马拉松同口径）；连续自报 done 而终态永不可见 → 收束（不烧满预算）。
+ * @returns {Promise<{confirmed:boolean, error:string|null}>} */
+async function confirmWebSelfDone({ device, stopWhen, terminalTexts, timeoutMs, st, round, log }) {
+  const hit = await detectTerminal(device, { stopWhen, terminalTexts, timeoutMs });
+  if (hit) return { confirmed: true, error: null };
+  log(`模型自报 done 但终态未见（第 ${round} 轮），继续`);
+  if (++st.doneWithoutTerminal >= GENERIC_MAX_STALL_ROUNDS) {
+    return { confirmed: false, error: `模型连续 ${st.doneWithoutTerminal} 轮自报完成但终态未出现，停止` };
+  }
+  return { confirmed: false, error: null };
+}
+
+/** 护栏⑤①编排段：expand 已展开代选 + select 可见性校验（含 selectRejected 收束计数）。
+ * @returns {Promise<{skip:boolean, error:string|null, flat, tree}>} tree undefined=未刷新。 */
+async function applyWebOptionGuards({ device, decision, flat, size, st, round, log }) {
+  const picked = await autoPickExpandedOption({ device, decision, flat, size, justExpanded: st.justExpanded, lastExpandTarget: st.lastExpandTarget, round, log });
+  if (picked.picked) st.justExpanded = false; // 代选转 select，展开记忆清零
+  if (picked.skip) { st.justExpanded = false; return { skip: true, error: null, flat: picked.flat, tree: picked.tree }; }
+  const vis = guardSelectVisibility({ decision, flat: picked.flat, size, round, log });
+  if (vis.reject) {
+    st.justExpanded = false;
+    if (++st.selectRejected >= MAX_SAME_TARGET_REPEATS) {
+      return { skip: true, error: `select 连续 ${st.selectRejected} 轮被拒（选项「${decision.target}」不在树且无 trigger），停止`, flat: picked.flat, tree: picked.tree };
+    }
+    return { skip: true, error: null, flat: picked.flat, tree: picked.tree };
+  }
+  if (decision.action === 'select') st.selectRejected = 0; // 原口径：仅 select 路径清零计数
+  return { skip: false, error: null, flat: picked.flat, tree: picked.tree };
 }
 
 /**
@@ -806,16 +1157,7 @@ export async function runWebFormFlow({ device, chat, goal, profile, stopWhen = n
   const strategy = profile?.strategy ?? [];
   if (!stopWhen && !terminalTexts.length) log('预设无 terminal.text 且未传 stopWhen：终态只能靠模型自报收束，建议补 terminal 配置');
   await waitReady(device, profile?.readyTimeoutMs ?? 0, log, deadline);
-  let lastTargetKey = '';
-  let sameTargetRepeats = 0;
-  let invalidReplies = 0;
-  let emptyAdvances = 0;
-  let justExpanded = false;
-  let doneWithoutTerminal = 0;
-  let selectRejected = 0;
-  let frozenRounds = 0; // 画面级无进展计数（模型轮换目标绕过 sameTargetRepeats 的兜底）
-  let skippedChecked = 0; // 连续跳过已选中项计数（模型感知失明兜底，不烧满预算）
-  let lastExpandTarget = ''; // 上轮 expand 的触发目标（同目标重复 expand=toggle 收起，须拦）
+  const st = makeWebFlowState();
 
   for (let round = 1; round <= maxRounds; round++) {
     result.rounds = round;
@@ -828,251 +1170,71 @@ export async function runWebFormFlow({ device, chat, goal, profile, stopWhen = n
       log(`终态命中「${terminalHit}」（第 ${round} 轮）`);
       return result;
     }
-    // —— 感知：fresh 树 + 压缩截图。dump 失败重试一次（SPA 慢转场），仍失败宽容
-    //    走截图决策（与 generic 同口径，不硬失败误杀——评审发现）——
-    let tree = null;
-    try { tree = await device.dumpTree({ fresh: true }); } catch (e) {
-      log(`轮首感知 dumpTree 失败（${e?.message ?? e}），settle 后重试`);
-      await sleep(effectiveSettleMs);
-      try { tree = await device.dumpTree({ fresh: true }); } catch (e2) { log(`感知重试仍失败（${e2?.message ?? e2}），走截图决策`); }
-    }
-    const size = await device.screenSize?.().catch(() => null) ?? null;
-    let flat = tree ? flattenNodes(tree.nodes) : []; // 护栏⑤代选时刷新重赋值
-    const treeText = tree ? treeToText(tree.nodes, { size }) : '';
-    const validationError = findValidationError(flat);
-    const shot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-    const images = shot ? [{ data: shot.data, mimeType: shot.mimeType }] : [];
+    // —— 感知：fresh 树 + 压缩截图（失败重试+宽容口径见 perceiveWebRound）——
+    const perceived = await perceiveWebRound(device, effectiveSettleMs, log);
+    let tree = perceived.tree;
+    const size = perceived.size;
+    let flat = perceived.flat; // 护栏⑤代选时刷新重赋值
+    const treeText = perceived.treeText;
+    const validationError = perceived.validationError;
+    const images = perceived.images;
     // —— 决策：VLM 单动作 ——
     let raw;
     try {
-      raw = await chat(buildDecisionPrompt({ goal, strategy, treeText, validationError, expanded: justExpanded }), { images });
+      raw = await chat(buildDecisionPrompt({ goal, strategy, treeText, validationError, expanded: st.justExpanded }), { images });
     } catch (e) { result.error = `VLM 调用失败: ${e?.message ?? e}`; return result; }
     const decision = parseFlowReply(raw);
     if (decision.action === 'invalid') {
-      if (++invalidReplies > MAX_INVALID_REPLIES) { result.error = `VLM 回复无法解析: ${String(raw).slice(0, INVALID_REPLY_LOG_CHARS)}`; return result; }
+      if (++st.invalidReplies > MAX_INVALID_REPLIES) { result.error = `VLM 回复无法解析: ${String(raw).slice(0, INVALID_REPLY_LOG_CHARS)}`; return result; }
       continue;
     }
-    invalidReplies = 0;
+    st.invalidReplies = 0;
     if (decision.action === 'done') {
-      // 模型自报完成不作数——必须过确定性终态检测（防长篇散文 incidental 完成误判，与马拉松同口径）
-      const confirmHit = await detectTerminal(device, { stopWhen, terminalTexts, timeoutMs: terminalTimeoutMs });
-      if (confirmHit) { result.done = true; result.ok = true; return result; }
-      log(`模型自报 done 但终态未见（第 ${round} 轮），继续`);
-      // 连续自报 done 而终态永不可见 → 收束（不烧满预算，评审发现）
-      if (++doneWithoutTerminal >= GENERIC_MAX_STALL_ROUNDS) {
-        result.error = `模型连续 ${doneWithoutTerminal} 轮自报完成但终态未出现，停止`;
-        return result;
-      }
+      const selfDone = await confirmWebSelfDone({ device, stopWhen, terminalTexts, timeoutMs: terminalTimeoutMs, st, round, log });
+      if (selfDone.confirmed) { result.done = true; result.ok = true; return result; }
+      if (selfDone.error) { result.error = selfDone.error; return result; }
       continue;
     }
-    doneWithoutTerminal = 0;
-    // —— 护栏②：校验报错在场时禁止翻页/提交/前进——按**目标行为文本**判定，
-    //    不绑模型自报的动作名（answer/select 指向翻页钮同样拦，与 generic 同口径）——
-    const isAdvanceTarget = ADVANCE_TEXT_PATTERN.test(decision.target);
-    if (validationError && (decision.action === 'advance' || ((decision.action === 'answer' || decision.action === 'select') && isAdvanceTarget))) {
-      log(`校验拦回：页面有报错「${validationError}」，拒绝前进「${decision.target}」，要求先补全（第 ${round} 轮）`);
-      if (++emptyAdvances >= MAX_EMPTY_PAGE_ADVANCES) {
-        result.error = `翻页被校验拦回 ${emptyAdvances} 次（报错「${validationError}」），停止空点翻页`;
-        return result;
-      }
-      justExpanded = false;
-      continue;
-    }
-    // —— 护栏⑤：expand 目标已展开（justExpanded 且同目标，或触发钮 expanded=true）→ 再点是 toggle 收起。
-    //    S4 实测：模型恒回 expand「使用频率下拉选择」，展开后下一轮又 expand 同一触发
-    //    把列表关掉，开↔关振荡烧满预算。改为确定性代选：刷新树里第一个在屏未选中选项。
-    //    位置在护栏①之前：代选转 select 后须经过护栏①的 optionVisible 校验（用刷新后的 flat）。
-    const expandTriggerNode = decision.action === 'expand'
-      ? flat.find((n) => isDropdownTrigger(n, decision.target) && (String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target)))
-      : null;
-    if (decision.action === 'expand' && ((justExpanded && decision.target === lastExpandTarget) || expandTriggerNode?.expanded === true)) {
-      const refreshed = await device.dumpTree({ fresh: true }).catch(() => null);
-      if (refreshed) { tree = refreshed; flat = flattenNodes(refreshed.nodes); }
-      // 代选范围限定触发展开的弹层（bounds 在触发下方邻近）——防跨题误点恒在树的 radio
-      const trigNode = flat.find((n) => String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target));
-      const trigBottom = trigNode?.bounds?.[3] ?? 0;
-      const firstOption = flat.find((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && n.clickable
-        && !isZeroAreaBounds(n) && n.enabled !== false && n.checked !== 'true'
-        && (!size || inScreen(n.bounds, size, flat))
-        && n.bounds[1] >= trigBottom - 2 && n.bounds[1] <= trigBottom + 400);
-      if (firstOption) {
-        log(`「${decision.target}」已展开，代选第一个选项「${firstOption.text}」（第 ${round} 轮）`);
-        decision.action = 'select';
-        decision.target = firstOption.text;
-        justExpanded = false;
-      } else {
-        log(`「${decision.target}」已展开但无在屏选项，跳过重复 expand（防 toggle 收起，第 ${round} 轮）`);
-        continue;
-      }
-    }
-    // —— 护栏①：select 只认已展开且在屏的选项（收起态选项不进树；屏外选项不可点）。
-    //    justExpanded=true 时仍校验目标是选项类控件——防 expand 后 select 任意在屏控件（如翻页钮）绕过护栏②——
-    if (decision.action === 'select') {
-      const optionVisible = flat.some((n) => OPTION_ROLE_PATTERN.test(String(n.cls)) && !isZeroAreaBounds(n)
-        && n.enabled !== false
-        && (!size || inScreen(n.bounds, size, flat))
-        && (String(n.text || '').includes(decision.target) || String(n.contentDesc || '').includes(decision.target)));
-      if (!optionVisible) {
-        if (!decision.trigger) {
-          log(`select 被拒：选项「${decision.target}」不在当前树且未提供 trigger，要求先 expand（第 ${round} 轮）`);
-          justExpanded = false;
-          if (++selectRejected >= MAX_SAME_TARGET_REPEATS) {
-            result.error = `select 连续 ${selectRejected} 轮被拒（选项「${decision.target}」不在树且无 trigger），停止`;
-            return result;
-          }
-          continue;
-        }
-        selectRejected = 0;
-        log(`select 被拒：选项「${decision.target}」不在当前树（下拉未展开），改点触发「${decision.trigger}」（第 ${round} 轮）`);
-        decision.action = 'expand';
-        decision.target = decision.trigger;
-      } else {
-        selectRejected = 0;
-      }
-    }
+    st.doneWithoutTerminal = 0;
+    // —— 护栏②：报错在场禁前进（见 guardWebAdvanceBlocked）——
+    const blocked = guardWebAdvanceBlocked({ decision, validationError, st, round, log });
+    if (blocked.error) { result.error = blocked.error; return result; }
+    if (blocked.blocked) continue;
+    // —— 护栏⑤①：expand 代选 + select 可见性（见 applyWebOptionGuards）——
+    const guarded = await applyWebOptionGuards({ device, decision, flat, size, st, round, log });
+    flat = guarded.flat;
+    if (guarded.tree !== undefined) tree = guarded.tree; // 刷新成功才更新 hash 基线（失败保持旧树，与原行为一致）
+    if (guarded.error) { result.error = guarded.error; return result; }
+    if (guarded.skip) continue;
     if (decision.action === 'scroll') {
-      justExpanded = false;
-      let sr;
-      const dir = decision.direction === 'up' ? 'up' : 'down';
-      try { sr = await device.scroll(dir, { max: 1, stopWhenNoChange: true }); } catch (e) { result.error = `scroll 失败: ${e?.message ?? e}`; return result; }
-      if (!sr?.changed) {
-        // 到底/到顶仍无可处理项：再给一轮决策机会；连续两轮边界无动作 → 收束报错（不假完成）
-        const boundaryKey = `__boundary_${dir}__`;
-        if (lastTargetKey === boundaryKey) { result.error = `已滚到页面${dir === 'up' ? '顶部' : '底部'}但任务未完成（终态未出现）`; return result; }
-        lastTargetKey = boundaryKey;
-      } else {
-        lastTargetKey = '';
-        sameTargetRepeats = 0;
-      }
+      const so = await executeWebScroll({ device, decision, st });
+      if (so.error) { result.error = so.error; return result; }
       continue;
     }
-    // —— 目标解析与执行（answer/input/expand/select/advance 共用）——
+    // —— 目标解析 + MISS/已选中/同目标重复收束（见 trackWebTarget）——
     const resolved = await resolveTargetNode(device, flat, decision.target, { ...locator, size });
-    if (!resolved) {
-      // 目标 MISS：不空点。连续同目标 MISS 计数兜底挂死
-      const key = `miss:${decision.target}`;
-      if (key === lastTargetKey && ++sameTargetRepeats >= MAX_SAME_TARGET_REPEATS) {
-        result.error = `目标「${decision.target}」连续 ${sameTargetRepeats} 轮无法定位`; return result;
-      }
-      lastTargetKey = key;
-      justExpanded = false;
-      continue;
-    }
-    // —— 护栏③：可勾选控件已选中时跳过 answer/select——
-    //    checkbox/switch 再点会取消勾选（S4 知情同意页振荡根因）；radio/option 虽幂等，
-    //    重复点选是零进展空转（S4 实测模型反复 answer 已选中的「26-35岁」触发挂死误判）。
-    //    跳过不计 sameTargetRepeats（不是渲染挂死），但计 skippedChecked——连续多轮
-    //    模型仍 targeting 已选中项 = 感知失明，收束报错（不烧满预算，与 stall 同口径）。
-    if ((decision.action === 'answer' || decision.action === 'select')
-      && CHECKABLE_ROLE_PATTERN.test(resolved.node?.cls ?? '') && resolved.node?.checked === 'true') {
-      log(`「${decision.target}」已选中，跳过 ${decision.action}（防 toggle 回退/零进展空转，第 ${round} 轮）`);
-      justExpanded = false;
-      if (++skippedChecked >= MAX_SAME_TARGET_REPEATS) {
-        result.error = `模型连续 ${skippedChecked} 轮 targeting 已选中项「${decision.target}」（感知失明），停止`;
-        return result;
-      }
-      continue;
-    }
-    skippedChecked = 0;
-    const targetKey = `${decision.action}:${decision.target}`;
-    if (targetKey === lastTargetKey) {
-      if (++sameTargetRepeats >= MAX_SAME_TARGET_REPEATS) {
-        result.error = `同一目标「${decision.target}」连续 ${sameTargetRepeats} 轮操作未生效（疑似渲染挂死/误点）`; return result;
-      }
-    } else {
-      sameTargetRepeats = 0;
-      lastTargetKey = targetKey;
-    }
+    const tracked = trackWebTarget({ decision, resolved, st, round, log });
+    if (tracked.error) { result.error = tracked.error; return result; }
+    if (tracked.skip) continue;
     const hashBefore = tree?.hash ?? null;
-    if (decision.action === 'input') {
-      if (!decision.value) { result.error = `input 动作缺 value（目标「${decision.target}」）`; return result; }
-      let ir;
-      try { ir = await device.inputText(resolved.bounds, decision.value, { clear: true }); } catch (e) { result.error = `inputText 失败: ${e?.message ?? e}`; return result; }
-      if (ir?.ok === false) {
-        // 回读不一致不硬失败：页面脚本规范化输入值（trim/格式化/掩码）常见，
-        // 给模型换策略机会（与 runGenericLoop 宽容口径一致）。
-        log(`input 回读不一致（「${decision.target}」：${ir.error ?? '未知'}），继续下一轮复核`);
-        justExpanded = false;
-        await sleep(effectiveSettleMs);
-        continue;
-      }
-      result.answered++;
-      if (onAction) { try { await onAction({ op: 'input', target: decision.target, value: decision.value, ok: true }); } catch { /* 取证失败不阻断 */ } }
-      justExpanded = false;
-    } else {
-      let tr;
-      try { tr = await device.tap(resolved.bounds); } catch (e) { result.error = `tap 失败: ${e?.message ?? e}`; return result; }
-      if (tr?.ok === false) { result.error = `tap 失败: ${tr.error ?? '未知'}`; return result; }
-      if (decision.action === 'answer' || decision.action === 'select') {
-        // answered 生效复核：目标须是交互控件（clickable）——点中静态题干文本不计作答
-        // （tap ok:true 只表示坐标送达，与安卓视觉模式像素校验同语义的最低确定性口径）
-        if (resolved.node?.clickable) {
-          result.answered++;
-          if (onAction) { try { await onAction({ op: decision.action, target: decision.target, ok: true }); } catch { /* 取证失败不阻断 */ } }
-        } else {
-          log(`answer/select 目标「${decision.target}」非交互控件，不计作答`);
-        }
-        // 注意：不清 emptyAdvances——tap 送达≠补全生效（报错可能仍在场）。
-        // 只有 advance 后确认"页面推进且无报错"才清零（防交替 answer 绕过空点翻页上限）。
-      }
-      if (decision.action === 'expand') {
-        // 护栏①核心：点触发后 settle 等展开动画，下一轮 fresh 树里才有选项——绝不本轮追点选项
-        justExpanded = true;
-        lastExpandTarget = decision.target;
-        await sleep(effectiveSettleMs);
-        continue;
-      }
-      justExpanded = false;
-      lastExpandTarget = '';
-      if (decision.action === 'advance') {
-        // 翻页/提交后 settle 等新页渲染/校验报错出现。慢转场（动画>settleMs）多次重试：
-        // 最多 3 次、间隔 settleMs——仅重试 1 次会把合法推进误杀为空点翻页（评审发现）
-        let after = null;
-        for (let attempt = 0; attempt < 3 && !after; attempt++) {
-          await sleep(effectiveSettleMs);
-          try { after = await device.dumpTree({ fresh: true }); } catch (e) { log(`advance 后 dumpTree 失败（第 ${attempt + 1} 次：${e?.message ?? e}）`); }
-          // dump 成功但 hash 未变：可能转场动画未完成，再等一轮再判
-          if (after && after.hash === hashBefore && attempt < 2) after = null;
-        }
-        const newError = after ? findValidationError(flattenNodes(after.nodes)) : null;
-        // 成功翻页判定：hash 变化且无报错且非"仅新增报错"形态（报错出现/按钮下移也改 hash）
-        const errorAppeared = newError && !validationError;
-        const advanced = after && after.hash !== hashBefore && !errorAppeared;
-        if (advanced && !newError) {
-          result.pages++;
-          emptyAdvances = 0; // 唯一恢复路径：确认页面推进且无报错
-          lastTargetKey = '';
-          sameTargetRepeats = 0;
-        } else {
-          if (++emptyAdvances >= MAX_EMPTY_PAGE_ADVANCES) {
-            result.error = newError
-              ? `翻页被校验拦回 ${emptyAdvances} 次（报错「${newError}」），停止空点翻页`
-              : `连续 ${emptyAdvances} 次翻页页面未变化，停止空点翻页`;
-            return result;
-          }
-        }
-        continue;
-      }
-    }
-    // —— 画面级无进展收束（任务语义优先）：报错消失=补全生效算进展；
-    //    hash 恒定且报错无变化才计 frozen（web 勾选态已入 hash；Android 原生树
-    //    选中态仍不进 hash，有效作答不误杀）——
-    if (hashBefore != null) {
-      let hashNow = hashBefore;
-      let errorNow = validationError;
-      try {
-        const nowTree = await device.dumpTree({ fresh: true });
-        hashNow = nowTree?.hash ?? hashBefore;
-        errorNow = findValidationError(flattenNodes(nowTree.nodes));
-      } catch { /* 保持旧值 */ }
-      const errorCleared = validationError && !errorNow;
-      if (hashNow === hashBefore && !errorCleared) {
-        if (++frozenRounds >= GENERIC_MAX_STALL_ROUNDS * 2) {
-          result.error = `连续 ${frozenRounds} 轮画面无变化（渲染挂死或动作未生效），停止`;
+    // —— 执行段分发（input / tap 家族），outcome 统一收束 ——
+    const outcome = decision.action === 'input'
+      ? await executeWebInput({ device, decision, resolved, st, settleMs: effectiveSettleMs, onAction, log })
+      : await executeWebTapAction({ device, decision, resolved, st, hashBefore, validationError, settleMs: effectiveSettleMs, onAction, log });
+    if (outcome.error) { result.error = outcome.error; return result; }
+    result.answered += outcome.answered;
+    result.pages += outcome.pages;
+    if (outcome.next) continue;
+    // —— 画面级无进展收束（见 assessWebFrozen：任务语义优先，报错消失算进展）——
+    if (outcome.frozenCheck) {
+      const frozen = await assessWebFrozen({ device, hashBefore, validationError });
+      if (frozen.frozen) {
+        if (++st.frozenRounds >= GENERIC_MAX_STALL_ROUNDS * 2) {
+          result.error = `连续 ${st.frozenRounds} 轮画面无变化（渲染挂死或动作未生效），停止`;
           return result;
         }
       } else {
-        frozenRounds = 0;
+        st.frozenRounds = 0;
       }
     }
     await sleep(effectiveSettleMs);
