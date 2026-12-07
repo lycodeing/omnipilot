@@ -14,6 +14,9 @@ export const REDACTED_PREFIX = '[REDACTED';
 
 const SECRET_TASK_TYPES = new Set(['secret_get', 'sms_read']);
 
+// 版本单一来源：package.json（启动路径一次性同步读，与 src/mcp/client.js 同口径）
+const PKG_VERSION = JSON.parse(fsSync.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 const DUMP_TAG_RE = /<script type="ask-dump"([^>]*)>([\s\S]*?)<\/script>/g;
 const IMAGE_TAG_RE = /<script type="ask-image"([^>]*)>([\s\S]*?)<\/script>/g;
 
@@ -64,7 +67,7 @@ function insertBeforeBody(html, tag) {
 // JSON 写入前转义 < 防止进入 HTML 的 script-data 状态机。
 // 只转义 </ 不够：`<!--<script>` 会让 HTML 解析器进入 "script data double escaped"，
 // 此后的 </script> 不再闭合标签，后续全部内容被吞进 script 元素——整份报告损坏。
-// 转义 < 为 < 是合法 JSON 转义（JSON.parse 后原样还原），且不进入任何 tokenizer 状态。
+// 转义 < 为 \u003c 是合法 JSON 转义（JSON.parse 后原样还原），且不进入任何 tokenizer 状态。
 export function escapeJsonForScript(json) {
   return json.replace(/</g, '\\u003c');
 }
@@ -108,26 +111,47 @@ function redactStrings(node, token) {
   return node;
 }
 
-// 凡 secret_get/sms_read 任务：thought/param（含 result/errorMessage）字符串值整体替换；
-// 存在秘密任务时 assertions.reason 同样替换（reason 是模型自由文本，无法模式匹配）
+// 凡 secret_get/sms_read 任务：thought/param（含 result/errorMessage）字符串值整体替换。
+// assertions.reason 按值脱敏：reason 是模型自由文本，只把其中确实出现的敏感值
+// 替换成对应 token，保留解释上下文——曾因"存在 secret 步就整体抹掉全部 reason"
+// 导致登录类用例所有断言解释丢失。拿不到原值时不做猜测性替换：
+// recorder 生产路径写 run.json 前已全文扫描（buildRedactor），CLI build 路径由
+// writeReport 的 secrets 参数兜底（report/cli.js 对缺 --secrets 显式告警）。
 export function redactDump(dump) {
   if (!dump || !Array.isArray(dump.executions)) return dump;
-  let firstToken = null;
+  // 收集本 run 的敏感值 → token 映射。值来源按可靠性排序：
+  // ① result 原文（工具返回值，最可靠）；② thought/errorMessage 原文（模型自由文本，
+  //    可能整段是解释而非纯值——同值冲突时不覆盖 ①，且只有整段出现在 reason 里才替换）。
+  const byValue = new Map();
+  const noteValue = (raw, token, reliable) => {
+    if (typeof raw !== 'string' || !raw || raw.startsWith(REDACTED_PREFIX)) return;
+    const prev = byValue.get(raw);
+    if (!prev || (reliable && !prev.reliable)) byValue.set(raw, { token, reliable });
+  };
   for (const exec of dump.executions) {
     for (const task of exec?.tasks ?? []) {
       if (!task || !SECRET_TASK_TYPES.has(task.type)) continue;
       const p = task.param ?? {};
       const token = redactValue(task.type, p.key ?? p.provider ?? 'secret');
-      if (!firstToken) firstToken = token;
+      noteValue(task.result, token, true);
+      noteValue(task.thought, token, false);
+      noteValue(task.errorMessage, token, false);
       if (typeof task.thought === 'string') task.thought = token;
       if (task.param !== undefined) task.param = redactStrings(task.param, token);
       if (typeof task.result === 'string') task.result = token;
       if (typeof task.errorMessage === 'string') task.errorMessage = token;
     }
   }
-  if (firstToken && Array.isArray(dump.assertions)) {
+  if (byValue.size && Array.isArray(dump.assertions)) {
+    // 长值优先：短值是长值子串时（p@ss / p@ssw0rd），先匹配长值避免留下半截明文。
+    // 与 src/recorder/index.js buildRedactor 同口径：K 个值合成单个交替正则一次扫描。
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const values = [...byValue.keys()].sort((a, b) => b.length - a.length);
+    const re = new RegExp(values.map(esc).join('|'), 'g');
     for (const a of dump.assertions) {
-      if (a && typeof a.reason === 'string') a.reason = firstToken;
+      if (a && typeof a.reason === 'string') {
+        a.reason = a.reason.replace(re, (m) => byValue.get(m)?.token ?? m);
+      }
     }
   }
   return dump;
@@ -135,61 +159,74 @@ export function redactDump(dump) {
 
 // ---------- buildDump（§19.5 映射表） ----------
 
+// result 词表收敛：写侧有 'ok'|'failed'|'cancelled'|'error' 四种（withRecording），
+// fixture/旧数据还有 'fail' 拼写；cancelled 与 error 需各自成态，报告语义才无损。
+// 脱敏标记 [REDACTED:provider:key] 也必须识别为成功：recorder 对 secret 类步骤会把
+// result 覆写成脱敏标记（防密钥落盘），若按"未知值→failed"处理，一次**成功**的
+// secret_get 会在报告里显示为 failed——状态信号被脱敏机制毁掉。
+const RESULT_STATUS = { ok: 'finished', cancelled: 'cancelled', error: 'error' };
+function taskStatusOf(rawResult) {
+  if (rawResult.startsWith(REDACTED_PREFIX)) return 'finished';
+  return RESULT_STATUS[rawResult] ?? 'failed'; // failed / 旧拼写 fail / 未知值一律按失败显示
+}
+
+// assert 步 param 为 { text }，其余为 { target }；无 target 的步骤不产出 param。
+function paramOf(step) {
+  if (step.target == null) return null;
+  return step.type === 'assert' ? { text: step.target } : { target: step.target };
+}
+
+// 从脱敏标记反解 provider/key 回填 param（CONTRACT §5.1 写读双向契约）：
+// redactDump 按 param.key ?? param.provider ?? 'secret' 生成 token，缺了就退化成
+// 通用 'secret'，报告里丢失"脱敏的是哪个凭据"这一信息。空段回填 undefined。
+function secretParamFromRedacted(rawResult, param) {
+  const m = /^\[REDACTED:([^:\]]+):([^\]]*)\]$/.exec(rawResult);
+  if (!m) return;
+  param.key = m[2] || undefined;
+  param.provider = m[1] || undefined;
+}
+
+// 单步 → task 映射（§19.5）；preset 为 stepIndex→uuid 预置表（测试/复现用），
+// screenshots 收集 single-html 占位（真实数据在 ask-image 标签）。
+function mapStepToTask(step, { preset, screenshots }) {
+  const rawResult = String(step.result ?? '');
+  const task = {
+    taskId: String(step.index),
+    type: step.type,
+    status: taskStatusOf(rawResult),
+    thought: step.thought ?? '',
+    errorMessage: step.error ?? null,
+    timing: {
+      start: step.startedAt ?? 0,
+      end: (step.startedAt ?? 0) + (step.durationMs ?? 0),
+      durationMs: step.durationMs ?? 0,
+    },
+  };
+  const param = paramOf(step);
+  if (param) {
+    task.param = param;
+    secretParamFromRedacted(rawResult, param);
+  }
+  if (step.locate) task.locate = { ...step.locate };
+  if (step.screenshot) {
+    const id = (preset && (preset[step.index] ?? preset[String(step.index)])) || crypto.randomUUID();
+    task.screenshotId = id;
+    if (task.locate) task.locate.screenshotId = id;
+    screenshots[id] = '';
+  }
+  return task;
+}
+
 // opts: { groupName?, runId?, screenshotIds? }；screenshotIds 为 stepIndex→uuid 预置表（测试/复现用）
 export function buildDump(runJson, opts = {}) {
   const run = runJson ?? {};
   const groupName = opts.groupName ?? run.case ?? 'default';
   const preset = opts.screenshotIds ?? null;
   const screenshots = {};
-  const tasks = (run.steps ?? []).map((step) => {
-    // result 词表收敛：写侧有 'ok'|'failed'|'cancelled'|'error' 四种
-    // （withRecording），fixture/旧数据还有 'fail' 拼写；cancelled 与 error 需各自成态，
-    // 报告语义才无损。映射为四态 + 未知拼写兜底 failed。
-    //
-    // 脱敏标记 [REDACTED:provider:key] 也必须识别为成功：recorder 对 secret 类步骤
-    // 会把 result 覆写成脱敏标记（防密钥落盘），若按"未知值→failed"处理，
-    // 一次**成功**的 secret_get 会在报告里显示为 failed——状态信号被脱敏机制毁掉。
-    const rawResult = String(step.result ?? '');
-    const redactedOk = rawResult.startsWith('[REDACTED');
-    const status = rawResult === 'ok' || redactedOk ? 'finished'
-      : rawResult === 'cancelled' ? 'cancelled'
-      : rawResult === 'error' ? 'error'
-      : 'failed'; // failed / 旧拼写 fail / 未知值一律按失败显示
-    const task = {
-      taskId: String(step.index),
-      type: step.type,
-      status,
-      thought: step.thought ?? '',
-      errorMessage: step.error ?? null,
-      timing: {
-        start: step.startedAt ?? 0,
-        end: (step.startedAt ?? 0) + (step.durationMs ?? 0),
-        durationMs: step.durationMs ?? 0,
-      },
-    };
-    if (step.target != null) {
-      task.param = step.type === 'assert' ? { text: step.target } : { target: step.target };
-      // secret_get/sms_read 的 provider/key 必须保留：redactDump 按
-      // param.key ?? param.provider ?? 'secret' 生成脱敏 token，缺了就退化成
-      // 通用 'secret'，报告里丢失"脱敏的是哪个凭据"这一信息（CONTRACT §5.1）。
-      const m = /^\[REDACTED:([^:\]]+):([^\]]*)\]$/.exec(rawResult);
-      if (m) {
-        task.param.key = m[2] || undefined;
-        task.param.provider = m[1] || undefined;
-      }
-    }
-    if (step.locate) task.locate = { ...step.locate };
-    if (step.screenshot) {
-      const id = (preset && (preset[step.index] ?? preset[String(step.index)])) || crypto.randomUUID();
-      task.screenshotId = id;
-      if (task.locate) task.locate.screenshotId = id;
-      screenshots[id] = ''; // single-html 占位，真实数据在 ask-image 标签
-    }
-    return task;
-  });
+  const tasks = (run.steps ?? []).map((step) => mapStepToTask(step, { preset, screenshots }));
 
   const dump = {
-    sdkVersion: 'ask-0.1.0',
+    sdkVersion: `ask-${PKG_VERSION}`,
     groupName,
     groupDescription: '',
     // deviceType 从 run.json device.platform 取（recorder snapshotDevice 写入）；
@@ -453,7 +490,7 @@ export async function writeReport(runJson, { outPath, mode = 'single-html', shel
     if (step?.screenshot) screenshotIds[step.index] = crypto.randomUUID();
   }
   const dump = redactDump(buildDump(run, { groupName, screenshotIds }));
-  // 断言判定输入截图（Task 14）：有 screenshotId 的断言生成独立 uuid、读原文件嵌进报告，
+  // 断言判定输入截图：有 screenshotId 的断言生成独立 uuid、读原文件嵌进报告，
   // screenshots map 加该 uuid，assertion.screenshotId 由文件路径替换为 uuid（与 step 截图同口径）。
   // 传 Buffer 让 toDataURL 按文件魔数判 MIME——判定输入可能是 JPEG，硬编码 png 会让浏览器拒绝解码。
   // 读 + 嵌图全程用 try/catch 兜底：uuid/占位/回填只在两者都成功后才落，避免读文件失败
@@ -483,9 +520,11 @@ export async function writeReport(runJson, { outPath, mode = 'single-html', shel
       a.screenshotId = id;
     }
   }
-  // 全文兜底：secret 值出现在任何字符串里都替换（不止本任务自己的 thought/param）
+  // 全文兜底：secret 值出现在任何字符串里都替换（不止本任务自己的 thought/param）。
+  // 直接引公共模块 redact.js（零依赖），不经 src/recorder/index.js——
+  // 避免 index.js ⇄ report/recorder.js 形成循环 import。
   if (Array.isArray(secrets) && secrets.length) {
-    const { buildRedactor, redactDeep } = await import('../src/recorder/index.js');
+    const { buildRedactor, redactDeep } = await import('../src/recorder/redact.js');
     const redact = buildRedactor(secrets);
     if (redact) redactDeep(dump, redact);
   }

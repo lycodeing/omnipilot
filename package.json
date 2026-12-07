@@ -1,6 +1,6 @@
 {
   "name": "omnipilot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Natural-language driven cross-platform UI testing agent: Pi agent loop + pluggable device layer + MCP bridge",
   "keywords": [
@@ -35,7 +35,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test",
+    "test": "node --test \"test/*.test.js\" \"report/test/*.test.js\" \"report/viewer/test/*.test.js\"",
     "docs:check": "node scripts/check-mermaid.mjs",
     "docs:drift": "node scripts/check-doc-drift.mjs",
     "skills:sync": "node scripts/sync-skills.mjs"

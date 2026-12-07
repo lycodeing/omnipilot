@@ -1,0 +1,21 @@
+# Web S4 用例：auto_flow 单条引擎步自主完成多页面问卷（对照 S3 的 36 步硬编码）
+# 场景知识已沉淀工具层（设计 docs/superpowers/specs/2026-12-07-scenario-loop-tools-design.md）：
+#   下拉先展开再选、翻页前必填校验护栏、逐个处理时序等共性策略不再写进用例指令，
+#   由 auto_flow 识别 questionnaire 场景后从 profile.strategy 注入；终态「全部完成」
+#   由 until 确定性检测即停。用例只说"做什么"，不再说"怎么做"。
+# 被测页：test/fixtures/web-survey.html，scripts/serve-survey.mjs 伺服（端口 8791）。
+# 跑法：node scripts/serve-survey.mjs 8791 && omnipilot run cases/web-s4-survey-auto.yaml --yes
+name: Web-S4-问卷AI自主作答探针
+platform: web
+targetPackage: http://127.0.0.1:8791/
+steps:
+  - launch: http://127.0.0.1:8791/
+  - aiWaitFor: 等「产品体验问卷调查」出现 15s
+
+  # —— 单条引擎步：auto_flow 自主完成整份问卷直到「全部完成」页 ——
+  - autoFlow: 完成这份产品体验问卷
+    until: text=全部完成
+    maxRounds: 30
+
+  # —— 终态断言 ——
+  - aiAssert: 当前屏幕显示「全部完成」页，含「+50 积分」与参与编号，说明问卷已自主完整作答并提交

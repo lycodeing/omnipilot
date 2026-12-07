@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runCaseLoop } from '../src/session/run-loop.js';
-import { encodePng } from '../src/image/png.js';
+import { makeAttachStepShot } from '../src/session/run-loop-helpers.js';
+import { encodePng, decodePng } from '../src/image/png.js';
 import { createRunContext } from '../src/session/create.js';
 import { RunRecorder } from '../src/recorder/index.js';
 import { buildTools, buildEngineTools } from '../src/tools/index.js';
@@ -54,7 +55,9 @@ function fakeSession({ answers = [] } = {}) {
 function fakeDevice(over = {}) {
   return {
     serial: 'fake-001',
-    screencap: async () => ({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), size: { w: 720, h: 1280 } }),
+    // 真可解码 PNG：captureCompressedScreen 需要 decodePng 成功，4 字节假魔数会让
+    // 视觉确认走「截图失败→直接放行」分支，测不到模型判定路径
+    screencap: async () => ({ buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } }),
     dumpTree: async () => ({ nodes: [], hash: 'h1', dumpMs: 1, fromCache: false }),
     locate: async () => ({ ok: true, bounds: [0, 0, 100, 100], center: [50, 50], strategy: 'exact_text', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: null }),
     tap: async () => ({ ok: true, latencyMs: 10, error: null }),
@@ -202,4 +205,501 @@ test('runCaseLoop：locateCode=TREE_UNAVAILABLE 时跳过 batchGround（不多�
   ctx.chat = async () => '';
   await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
   assert.equal(dumpCalls, 3, `应为弹窗检测固有的 3 次 dump，多出说明 batchGround 被触发（实际 ${dumpCalls}）`);
+});
+
+// —— S1 回归：引擎直记账步（aiWaitFor/net）失败必须反映到终态 ——
+// 评审 repro-04：单步 aiWaitFor 超时只写记账 failed、不置 engineFailed → run 假通过（exit 0）。
+
+test('S1：单步 aiWaitFor 树等待超时 → 终态 fail（不再假通过）', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: false, dumps: 1 }) });
+  const caseObj = { name: 'wait-fail', steps: [{ type: 'aiWaitFor', text: '等待「结果页」出现', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+});
+
+test('S1：aiWaitFor 超时 + stopOnFailure 缺省 → fail-fast 终止后续步骤', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: false, dumps: 1 }) });
+  const caseObj = { name: 'wait-fail-fast', steps: [
+    { type: 'aiWaitFor', text: '等待「结果页」出现', timeout: 300 },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  const doc = await recorder.finish(status);
+  assert.ok(!doc.steps.some((s) => s.type === 'tap'), 'fail-fast 后不应执行后续 aiTap');
+});
+
+test('S1：stopOnFailure:false 时 aiWaitFor 失败继续执行但终态仍 fail', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: false, dumps: 1 }) });
+  const caseObj = { name: 'wait-continue', stopOnFailure: false, steps: [
+    { type: 'aiWaitFor', text: '等待「结果页」出现', timeout: 300 },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '显式允许继续 ≠ 允许假通过');
+  const doc = await recorder.finish(status);
+  assert.ok(doc.steps.some((s) => s.type === 'tap'), 'stopOnFailure:false 应继续执行后续步骤');
+});
+
+test('S1：web 平台无 selector aiWaitFor 树未稳定 → 终态 fail', async (t) => {
+  const device = fakeDevice({ waitIdle: async () => ({ stable: false, dumps: 1 }) });
+  const caseObj = { name: 'wait-web', steps: [{ type: 'aiWaitFor', text: '页面加载完毕', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web' };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+});
+
+test('S1：net 步切网失败 → 终态 fail', async (t) => {
+  const device = fakeDevice({ netSetProfile: async () => ({ ok: false, error: '设备不支持档位切换' }) });
+  const caseObj = { name: 'net-fail', steps: [{ type: 'net', profile: 'weak-2g' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+});
+
+test('S1 对照：aiWaitFor 成功 / net 成功不影响 pass 终态', async (t) => {
+  const caseObj = { name: 'wait-ok', steps: [
+    { type: 'aiWaitFor', text: '等待「结果页」出现', timeout: 300 },
+    { type: 'net', profile: 'off' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+});
+
+test('S1：坐标步被拒（未开 allowCoords）→ 终态 fail（不再假通过）', async (t) => {
+  const caseObj = { name: 'coord-rejected', steps: [{ type: 'tap', x: 100, y: 200 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '被拒绝执行 = 本步未完成，零断言也不能判 pass');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.steps[0].result, 'failed');
+});
+
+// —— S3 回归：视觉确认空响应不得判「可见」 ——
+// 评审 repro-04：WebView 命中后模型两次回空文本/只调工具 → answerText 空 → !explicitNo → confirmed=true。
+
+test('S3：视觉确认模型两次回空文本 → aiWaitFor 记 failed 且终态 fail', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: true, dumps: 1, inWebView: true }) });
+  const caseObj = { name: 'visual-empty', steps: [{ type: 'aiWaitFor', text: '等待「支付确认页」出现', timeout: 5000 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: [''] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '空响应不是「可见」的证据');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.steps[0].result, 'failed');
+});
+
+test('S3：视觉确认模型只回工具调用（无文本）→ 终态 fail', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: true, dumps: 1, inWebView: true }) });
+  const caseObj = { name: 'visual-toolonly', steps: [{ type: 'aiWaitFor', text: '等待「支付确认页」出现', timeout: 5000 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  // 覆写 prompt：assistant 消息只含 toolCall，无 text part
+  session.prompt = async (text) => {
+    session.prompts.push(text);
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'screen', arguments: {} }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+});
+
+test('S3：视觉确认 NOT_VISIBLE 耗尽预算 → 终态 fail（叠加 S1 的对照）', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: true, dumps: 1, inWebView: true }) });
+  const caseObj = { name: 'visual-no', steps: [{ type: 'aiWaitFor', text: '等待「支付确认页」出现', timeout: 800 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['NOT_VISIBLE'] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+});
+
+test('S3 对照：视觉确认回 VISIBLE → pass；非 WebView 命中不做视觉确认', async (t) => {
+  const caseObj = { name: 'visual-yes', steps: [{ type: 'aiWaitFor', text: '等待「支付确认页」出现', timeout: 5000 }] };
+  const webHit = fakeDevice({ waitForElement: async () => ({ appeared: true, dumps: 1, inWebView: true }) });
+  const a = setup(t, { device: webHit, caseObj, answers: ['VISIBLE'] });
+  const ra = await runCaseLoop({ ctx: a.ctx, session: a.session, recorder: a.recorder, toolMap: a.toolMap, gov: a.gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(ra.status, 'pass');
+  const nativeHit = fakeDevice({ waitForElement: async () => ({ appeared: true, dumps: 1, inWebView: false }) });
+  const b = setup(t, { device: nativeHit, caseObj, answers: [''] });
+  const rb = await runCaseLoop({ ctx: b.ctx, session: b.session, recorder: b.recorder, toolMap: b.toolMap, gov: b.gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(rb.status, 'pass');
+  assert.equal(b.session.prompts.length, 0, '非 WebView 元素树命中即放行，零模型往返');
+});
+
+// —— S7 回归：计划缓存回放中工具抛错必须删缓存条目 ——
+// withRecording 会把工具异常转成结构化失败，但 instrumentToolCalls 包装层/自定义工具
+// 仍可能直接抛错；不删条目则中毒计划永久回放失败。
+
+test('S7：回放中 tool.execute 抛错 → 删除缓存条目并回退模型路径', async (t) => {
+  const caseObj = { name: 'replay-throw', steps: [{ type: 'ai', text: '点击热榜' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['完成'] });
+  const tapTool = toolMap.get('tap');
+  tapTool.execute = async () => { throw new Error('设备断连'); };
+  const deleted = [];
+  const planCache = {
+    get: () => ({ tool: 'tap', params: { target: '热榜' }, plan: [{ tool: 'tap', params: { target: '热榜' } }] }),
+    put() {},
+    delete(key) { deleted.push(key); },
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache });
+  assert.equal(deleted.length, 1, '抛错必须删除中毒缓存条目');
+  assert.ok(session.prompts.length >= 1, '删条目后应回退模型规划路径');
+  assert.notEqual(status, 'error', '回放抛错不应把整 run 打成 error');
+});
+
+// —— R3 回归：makeAttachStepShot（aiWaitFor/sleep/net 直记账步截图）必须与工具步同款脱敏 ——
+
+test('R3：makeAttachStepShot 按缓存树 password 节点遮罩后入档', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact' });
+  recorder.startStep('aiWaitFor', '等密码页').end({ result: 'ok' });
+  // 10x10 全红 RGBA PNG，password 节点覆盖 [2,2,5,5]
+  const png = encodePng(10, 10, Buffer.alloc(10 * 10 * 4).fill(0).map((_, i) => (i % 4 === 3 ? 255 : 220)), 6);
+  const device = {
+    screencap: async () => ({ buffer: png, size: { w: 10, h: 10 } }),
+    cachePeek: () => ({ nodes: [{ password: true, bounds: [2, 2, 5, 5] }] }),
+  };
+  const attach = makeAttachStepShot(device, recorder);
+  attach(0);
+  await recorder.finish('pass'); // finish 前排空后台写盘
+  const saved = decodePng(fs.readFileSync(path.join(dir, 'runs', recorder.runId, 'step-0.png')));
+  const center = (3 * 10 + 3) * saved.bpp;
+  assert.equal(saved.pixels[center], 128, '密码区应填灰（与工具步 redactShot 同口径）');
+  const outside = (0 * 10 + 0) * saved.bpp;
+  assert.equal(saved.pixels[outside], 220, '非密码区不变');
+});
+
+test('R3：无缓存树时 makeAttachStepShot 原图入档（尽力而为不阻断）', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-none-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact-none' });
+  recorder.startStep('sleep', '1s').end({ result: 'ok' });
+  const png = encodePng(4, 4, Buffer.alloc(4 * 4 * 4, 200), 6);
+  const device = { screencap: async () => ({ buffer: png, size: { w: 4, h: 4 } }) };
+  makeAttachStepShot(device, recorder)(0);
+  await recorder.finish('pass');
+  const saved = fs.readFileSync(path.join(dir, 'runs', recorder.runId, 'step-0.png'));
+  assert.deepEqual(saved, png, '无 cachePeek 时用原图');
+});
+
+// —— 特征测试：空轮重试（retryEmptyRound）与 VLM 降级动作分派（attemptVlmFallback）——
+// 这两条路径此前零行为覆盖，重构（话术查表 / performGroundedAction 抽取）前先锁住现行为。
+// 均经 runCaseLoop 间接触达：fake session 记录每轮 prompt 的文本与 images。
+
+// 带 images 记录的 fake session：answers 按轮消费，耗尽后回 ''（模拟持续空响应）
+function recordingSession({ answers = [] } = {}) {
+  let i = 0;
+  const messages = [];
+  const calls = [];
+  return {
+    calls,
+    agent: { state: { messages } },
+    async prompt(text, opts) {
+      calls.push({ text, images: opts?.images ?? [] });
+      messages.push({ role: 'user', content: [{ type: 'text', text }] });
+      const ans = i < answers.length ? answers[i++] : '';
+      messages.push({ role: 'assistant', content: [{ type: 'text', text: ans }] });
+    },
+    dispose() {},
+  };
+}
+
+test('特征：ai 步空轮重试三轮——首轮附屏、次轮去图、第三轮换措辞重发任务文本', async (t) => {
+  const caseObj = { name: 'empty-retry', steps: [{ type: 'ai', text: '点击热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] }); // 全程空响应
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass', 'ai 步无文本属正常（工具调用即交付），空轮不改终态');
+  assert.equal(session.calls.length, 4, '1 次初始 prompt + 3 次空轮重试');
+  assert.equal(session.calls[0].text, '点击热榜');
+  assert.ok(session.calls[0].images.length > 0, '初始 prompt 附当前屏压缩图');
+  assert.ok(session.calls[1].text.includes('（随附当前屏幕截图；直接调用工具执行，不要只描述意图）'), '第 1 次重试话术');
+  assert.ok(session.calls[1].images.length > 0, '第 1 次重试附屏');
+  assert.ok(session.calls[2].text.includes('（第二次重试。你必须现在调用至少一个工具执行上述任务；若确实无法执行，回复一行：BLOCKED: <原因>）'), '第 2 次重试话术');
+  assert.equal(session.calls[2].images.length, 0, '第 2 次重试去图');
+  assert.ok(session.calls[3].text.includes('（第三次重试，换一种说法）请执行：点击热榜。直接调用工具；无法执行则回复 BLOCKED: 原因'), '第 3 次重试换措辞并重发任务文本');
+  assert.equal(session.calls[3].images.length, 0, '第 3 次重试去图');
+});
+
+test('特征：空轮重试拿到回答即停（不多催）', async (t) => {
+  const caseObj = { name: 'empty-retry-stop', steps: [{ type: 'ai', text: '点击热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['', '已完成操作'] });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(session.calls.length, 2, '初始空轮 + 1 次重试拿到回答即停');
+  assert.equal(ctx.lastThought, '已完成操作');
+});
+
+test('特征：aiAssert 空响应不走空轮重试，走专用催答（话术为 JSON 判定）', async (t) => {
+  const caseObj = { name: 'assert-nudge', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '断言无输出判 failed');
+  assert.equal(session.calls.length, 4, '1 次判定 prompt + 3 轮会话催答（无 chat 兜底）');
+  for (const call of session.calls.slice(1)) {
+    assert.ok(call.text.includes('不要再调用工具。直接输出一行 JSON'), 'aiAssert 用专用催答话术而非空轮重试话术');
+  }
+  assert.equal(session.calls[1].images.length, 0, '催答第 1 轮不附图');
+  assert.ok(session.calls[2].images.length > 0, '催答第 2 轮起附当前屏图');
+});
+
+// VLM 降级动作分派：long_press 走 device.longPress（durationMs 缺省 800），tap 走 device.tap。
+// locate 首次 MISS（引擎步）、二次命中（VLM 降级），与既有 verified 用例同构。
+function vlmFallbackDevice(over = {}) {
+  let n = 0;
+  const longPressCalls = [];
+  const tapCalls = [];
+  const device = fakeDevice({
+    locate: async () => (++n === 1
+      ? { ok: false, bounds: null, center: null, strategy: 'none', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: 'LOCATE_MISS' }
+      : { ok: true, bounds: [100, 100, 200, 200], center: [150, 150], strategy: 'vlm', identity: null }),
+    longPress: async (bounds, durationMs) => { longPressCalls.push({ bounds, durationMs }); return { ok: true, latencyMs: 10, error: null }; },
+    tap: async (bounds) => { tapCalls.push({ bounds }); return { ok: true, latencyMs: 10, error: null }; },
+    ...over,
+  });
+  return { device, longPressCalls, tapCalls };
+}
+
+test('特征：aiLongPress 引擎 MISS → VLM 降级调 longPress，durationMs 缺省 800', async (t) => {
+  const { device, longPressCalls, tapCalls } = vlmFallbackDevice();
+  const caseObj = { name: 'lp-default', steps: [{ type: 'aiLongPress', text: '确认' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['未找到'] });
+  ctx.vlm = async () => ({ raw: '150 150', family: 'deepseek' });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(longPressCalls.length, 1, 'VLM 降级应调 device.longPress');
+  assert.deepEqual(longPressCalls[0].bounds, [100, 100, 200, 200]);
+  assert.equal(longPressCalls[0].durationMs, 800, '未声明 durationMs 时缺省 800');
+  assert.equal(tapCalls.length, 0, 'long_press 不得走 tap');
+  const log = ctx.engineLog.find((e) => String(e.type).includes('vlm-fallback'));
+  assert.equal(log.tool, 'long_press');
+  assert.equal(log.ok, true);
+});
+
+test('特征：aiLongPress 显式 durationMs 透传给 VLM 降级长按', async (t) => {
+  const { device, longPressCalls } = vlmFallbackDevice();
+  const caseObj = { name: 'lp-explicit', steps: [{ type: 'aiLongPress', text: '确认', durationMs: 1500 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['未找到'] });
+  ctx.vlm = async () => ({ raw: '150 150', family: 'deepseek' });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(longPressCalls.length, 1);
+  assert.equal(longPressCalls[0].durationMs, 1500);
+});
+
+test('特征：aiTap 引擎 MISS → VLM 降级调 tap（不触 longPress）', async (t) => {
+  const { device, longPressCalls, tapCalls } = vlmFallbackDevice();
+  const caseObj = { name: 'tap-fallback', steps: [{ type: 'aiTap', text: '确认' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['未找到'] });
+  ctx.vlm = async () => ({ raw: '150 150', family: 'deepseek' });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(tapCalls.length, 1, 'VLM 降级应调 device.tap');
+  assert.deepEqual(tapCalls[0].bounds, [100, 100, 200, 200]);
+  assert.equal(longPressCalls.length, 0);
+});
+
+test('特征：VLM 降级动作失败 → engineFailed 保留，终态 fail', async (t) => {
+  const { device } = vlmFallbackDevice({ tap: async () => ({ ok: false, error: '注入失败' }) });
+  const caseObj = { name: 'tap-fallback-fail', steps: [{ type: 'aiTap', text: '确认' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['未找到'] });
+  ctx.vlm = async () => ({ raw: '150 150', family: 'deepseek' });
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  assert.equal(engineFailed, true);
+  const log = ctx.engineLog.find((e) => String(e.type).includes('vlm-fallback'));
+  assert.equal(log.ok, false);
+  assert.equal(log.error, '注入失败');
+});
+
+// —— 特征测试：runCaseLoop 主循环调度（finally 三职责拆分前锁行为）——
+
+test('特征：sleep/net 直记账步也产生消息 delta 记账（finally 全路径覆盖）', async (t) => {
+  const caseObj = { name: 'delta-direct', steps: [{ type: 'sleep', seconds: 0 }, { type: 'net', profile: 'off' }, { type: 'ai', text: '随便说点什么' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['好的'] });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.deepEqual(ctx.stepMsgCounts, [0, 0, 2], 'sleep/net 无会话消息记 0；ai 步 user+assistant 记 2');
+});
+
+test('特征：断言失败优先于引擎失败归因，fail-fast 终止后续步骤', async (t) => {
+  const caseObj = { name: 'assert-first', steps: [
+    { type: 'aiAssert', text: '页面显示热榜' },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['{"passed": false, "reason": "未见热榜"}'] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  assert.equal(ctx.assertions.length, 1);
+  assert.equal(ctx.assertions[0].passed, false);
+  const doc = await recorder.finish(status);
+  assert.ok(!doc.steps.some((s) => s.type === 'tap'), '断言失败后 fail-fast 不执行后续 aiTap');
+});
+
+test('特征：stopOnFailure:false 时断言失败继续执行但终态仍 fail', async (t) => {
+  const caseObj = { name: 'assert-continue', stopOnFailure: false, steps: [
+    { type: 'aiAssert', text: '页面显示热榜' },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['{"passed": false, "reason": "未见热榜"}'] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  const doc = await recorder.finish(status);
+  assert.ok(doc.steps.some((s) => s.type === 'tap'), 'stopOnFailure:false 应继续执行后续步骤');
+});
+
+test('特征：步骤异常 → 终态 error 且终止后续步骤', async (t) => {
+  const caseObj = { name: 'step-error', steps: [{ type: 'aiTap', text: '热榜' }, { type: 'aiTap', text: '推荐' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  // startStep 抛错发生在 executeEngineStep 之前/之中，穿透到步骤级 catch
+  const origStartStep = recorder.startStep.bind(recorder);
+  let n = 0;
+  recorder.startStep = (...args) => { if (++n === 1) throw new Error('记账故障'); return origStartStep(...args); };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'error');
+  assert.equal(session.prompts.length, 0, '异常后不执行后续步骤');
+});
+
+test('特征：aiQuery 带 name 时 prompt 追加落库提示；无工具无文本走空轮重试而非催报', async (t) => {
+  const caseObj = { name: 'query-store', steps: [{ type: 'aiQuery', text: '提取热榜标题', name: 'hotlist' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.ok(session.calls[0].text.includes('（把结果用 data_extract 或 data_store 落到数据集「hotlist」）'), 'aiQuery 落库提示');
+  assert.ok(session.calls[1].text.includes('（随附当前屏幕截图；直接调用工具执行，不要只描述意图）'), '无工具调用的空轮走重试话术');
+});
+
+test('特征：ai/aiAct 计划缓存写入——全部调用成功才 put，含非幂等工具不 put', async (t) => {
+  const caseObj = { name: 'plan-write', steps: [{ type: 'ai', text: '点击热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['完成'] });
+  const puts = [];
+  const planCache = { get: () => null, put(key, value) { puts.push({ key, value }); }, delete() {} };
+  // 模型路径真实调一次 tap 工具：必须在 runCaseLoop 启动后取 execute——
+  // instrumentToolCalls 在循环入口就地包装 toolMap，提前捕获会绕过记账层。
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    await toolMap.get('tap').execute('c1', { target: '热榜' });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '完成' }] });
+  };
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache });
+  assert.equal(puts.length, 1, '全部调用成功的 ai 步应写计划缓存');
+  assert.equal(puts[0].value.tool, 'tap');
+  assert.deepEqual(puts[0].value.plan, [{ tool: 'tap', params: { target: '热榜' } }]);
+});
+
+// —— 特征测试：三级催答分派与输入装配（settleAgentAnswer / buildStepInputs 拆分前锁行为）——
+
+test('特征：aiQuery 已调工具但无收尾文本 → 催报话术（非落库形态）', async (t) => {
+  const caseObj = { name: 'query-report', steps: [{ type: 'aiQuery', text: '查询当前网络档位' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (++round === 1) {
+      // 首轮：真实调一次只读工具（产生记账）但无文本 → 触发催报而非空轮重试
+      await toolMap.get('net_status').execute('c1', {});
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'net_status', arguments: {} }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '当前档位 off' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 2, '初始 prompt + 1 轮催报');
+  assert.equal(session.calls[1].text, '不要再调用工具。用一句话报告你刚才查询/提取到的结果。');
+  assert.equal(ctx.lastThought, '当前档位 off');
+});
+
+test('特征：aiQuery 带 name 且未落库 → 催报先放行落库再汇报', async (t) => {
+  const caseObj = { name: 'query-store-nudge', steps: [{ type: 'aiQuery', text: '提取热榜标题', name: 'hotlist' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (++round === 1) {
+      await toolMap.get('net_status').execute('c1', {}); // 有工具步但不是 data_extract/data_store
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'net_status', arguments: {} }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已落库 3 条' }] });
+    }
+  };
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(session.calls.length, 2);
+  assert.equal(session.calls[1].text, '还没把结果落到数据集「hotlist」。现在就调用一次 data_extract（或 data_store）完成落库，然后用一句话报告结果。');
+});
+
+test('特征：aiAssert 会话催答耗尽仍空 → 无状态 chat 兜底判定，nudges 计 4', async (t) => {
+  const caseObj = { name: 'assert-chat', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  const chatCalls = [];
+  ctx.chat = async (text, opts) => { chatCalls.push({ text, images: opts?.images ?? [] }); return '{"passed": true, "reason": "热榜可见"}'; };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass', 'chat 兜底判定 passed:true');
+  assert.equal(session.calls.length, 4, '1 次判定 + 3 轮会话催答');
+  assert.equal(chatCalls.length, 1, '催答耗尽后单发 chat 兜底');
+  assert.ok(chatCalls[0].text.includes('【断言】页面显示热榜'));
+  const doc = await recorder.finish(status);
+  assert.equal(doc.assertions[0].nudges, 4, '3 轮会话催答 + 1 次 chat 兜底');
+  assert.equal(doc.assertions[0].passed, true);
+});
+
+test('特征：ai 步续作循环——短回复含「完成」即停，催促话术按 batch 分流', async (t) => {
+  const caseObj = { name: 'marathon', steps: [{ type: 'ai', text: '逐题作答直到全部完成', maxRounds: 3, batch: true }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['继续中', '完成'] });
+  const puts = [];
+  const planCache = { get: () => null, put(k, v) { puts.push(v); }, delete() {} };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 2, '初始 prompt + 1 轮催促；第 2 轮回复「完成」即停');
+  assert.ok(session.calls[1].text.includes('一轮并行 tap'), 'batch:true 用并行话术');
+  assert.ok(session.calls[1].text.includes('继续执行：逐题作答直到全部完成'), '催促重发任务文本');
+  assert.ok(session.calls[1].text.includes('先点开触发、待选项展开后再选'), 'batch 话术含状态控件时序护栏（防下拉触发与选项并行点空）');
+  assert.ok(session.calls[1].text.includes('不要重复空点翻页'), 'batch 话术含翻页前校验护栏（防必填漏答反复空点翻页）');
+  assert.equal(puts.length, 0, '发生过续作催促的步不写计划缓存');
+});
+
+test('特征：ai 步续作循环——batch 缺省（显式 maxRounds）用逐个处理话术', async (t) => {
+  const caseObj = { name: 'marathon-seq', steps: [{ type: 'ai', text: '处理待办', maxRounds: 2 }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['继续中', 'BLOCKED: 无法继续'] });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(session.calls.length, 2, 'BLOCKED 同义结束');
+  assert.ok(session.calls[1].text.includes('逐个处理：每轮只处理**一个**待办项'), '显式声明 batch 缺省 = 逐个处理');
+  assert.ok(session.calls[1].text.includes('先点开触发、待选项展开后再选'), '逐个话术含状态控件时序护栏');
+  assert.ok(session.calls[1].text.includes('不要重复空点翻页'), '逐个话术含翻页前校验护栏');
+});
+
+test('特征：${var} 逐步插值——运行期写入的变量对后续步骤生效', async (t) => {
+  const caseObj = { name: 'interp', steps: [{ type: 'ai', text: '第一步' }, { type: 'ai', text: '点击${target}' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['好的', '完成'] });
+  const origPrompt = session.prompt.bind(session);
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    if (++round === 1) ctx.vars.set('target', '热榜'); // 模拟 data_extract 运行期写变量
+    return origPrompt(text, opts);
+  };
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(session.calls[1].text, '点击热榜', '第二步 prompt 应取到运行期变量');
+});
+
+test('特征：引擎步 ${var} 插值——rows/tap 等字符串字段同样生效', async (t) => {
+  const caseObj = { name: 'engine-interp', steps: [{ type: 'aiTap', text: '点击${target}' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  ctx.vars.set('target', '热榜');
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.steps[0].target, '点击热榜', '引擎步定位目标应已插值（target 取整段 step.text）');
 });

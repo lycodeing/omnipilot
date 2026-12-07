@@ -175,6 +175,85 @@ test('governor C1：截断+折叠组合重复执行幂等（残留仍 0、消息
   assert.equal(s2, 2, '恰好两条摘要');
 });
 
+// —— S5 回归：投影混有 custom 注入（折叠摘要）时 keepFrom 不得错位 ——
+// stepCounts 按 state.messages 的步内 delta 记账，治理注入的 ask-folded-tool-result
+// 摘要不在其中（注入发生在步尾治理/refreshContext 之后）。旧实现只剔除 digest、
+// 不剔除折叠摘要 → keepFrom = 投影总数 - tail 偏大，多删保留段头部原文。
+
+// 模拟生产时序：步尾 foldToolHistory 注入摘要后，下一步的真实消息追加在摘要之后
+// （state.messages 经 refreshContext 同步投影，含摘要；delta 只计真实消息）。
+test('governor S5：历史含折叠摘要时，pruneStepHistory 只删最旧段、保留段完整', () => {
+  const sm = makeSession();
+  // 步1：u + atc + tr（3 条真实消息），步尾治理折叠 → tr 删除 + 注入 1 条摘要
+  sm.appendMessage(u('s1'));
+  sm.appendMessage(atcN('c1', 'uitree'));
+  sm.appendMessage(trN('c1', 'uitree', BIG));
+  const gov = createContextGovernor({ sessionManager: sm });
+  gov.foldToolHistory();
+  // 步2/3/4：各 2 条真实消息（追加在摘要之后，与生产 refreshContext 后时序一致）
+  sm.appendMessage(u('s2')); sm.appendMessage(a('r2'));
+  sm.appendMessage(u('s3')); sm.appendMessage(a('r3'));
+  sm.appendMessage(u('s4')); sm.appendMessage(a('r4'));
+  // stepCounts 按真实步消息 delta 记账：步1=3，步2/3/4 各 2（摘要不计）
+  const r = gov.pruneStepHistory([3, 2, 2, 2], { keepSteps: 3, digest: 'DIGEST-S5' });
+  assert.equal(r.changed, true);
+  assert.equal(r.removed, 2, '只删步1 残留的 2 条原文（tr 已被折叠删除，摘要不算步消息）');
+  const texts = sm.buildSessionProjection().messages
+    .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
+  assert.ok(!texts.includes('s1'), '最旧段已删除');
+  for (const t of ['s2', 'r2', 's3', 'r3', 's4', 'r4']) {
+    assert.ok(texts.includes(t), `保留段消息 ${t} 不得被误删`);
+  }
+  assert.ok(texts.some((t) => t.includes('DIGEST-S5')), 'digest 已注入');
+});
+
+test('governor S5：多条折叠摘要累积时同样不多删（马拉松长 run 形态）', () => {
+  const sm = makeSession();
+  const gov = createContextGovernor({ sessionManager: sm });
+  // 步1/步2 各带一轮工具调用并在步尾折叠 → 各注入 1 条摘要（增量保留）
+  sm.appendMessage(u('s1'));
+  sm.appendMessage(atcN('c1', 'read'));
+  sm.appendMessage(trN('c1', 'read', '答案A'));
+  gov.foldToolHistory();
+  sm.appendMessage(u('s2'));
+  sm.appendMessage(atcN('c2', 'read'));
+  sm.appendMessage(trN('c2', 'read', '答案B'));
+  gov.foldToolHistory();
+  // 步3/4/5：各 2 条真实消息
+  sm.appendMessage(u('s3')); sm.appendMessage(a('r3'));
+  sm.appendMessage(u('s4')); sm.appendMessage(a('r4'));
+  sm.appendMessage(u('s5')); sm.appendMessage(a('r5'));
+  const r = gov.pruneStepHistory([3, 3, 2, 2, 2], { keepSteps: 3, digest: 'D2' });
+  assert.equal(r.removed, 4, '只删步1/步2 残留原文（各 2 条），两条摘要不得计入 keepFrom');
+  const texts = sm.buildSessionProjection().messages
+    .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
+  for (const t of ['s3', 'r3', 's4', 'r4', 's5', 'r5']) {
+    assert.ok(texts.includes(t), `保留段消息 ${t} 不得被误删`);
+  }
+});
+
+test('governor S5：带摘要场景重复执行幂等（消息数稳定、保留段不抖动）', () => {
+  const sm = makeSession();
+  sm.appendMessage(u('s1'));
+  sm.appendMessage(atcN('c1', 'uitree'));
+  sm.appendMessage(trN('c1', 'uitree', BIG));
+  const gov = createContextGovernor({ sessionManager: sm });
+  gov.foldToolHistory();
+  sm.appendMessage(u('s2')); sm.appendMessage(a('r2'));
+  sm.appendMessage(u('s3')); sm.appendMessage(a('r3'));
+  sm.appendMessage(u('s4')); sm.appendMessage(a('r4'));
+  const counts = [3, 2, 2, 2];
+  gov.pruneStepHistory(counts, { keepSteps: 3, digest: 'D3' });
+  const n1 = sm.buildSessionProjection().messages.length;
+  const r2 = gov.pruneStepHistory(counts, { keepSteps: 3, digest: 'D3' });
+  const n2 = sm.buildSessionProjection().messages.length;
+  assert.equal(n1, n2, '重复执行消息数不变');
+  assert.equal(r2.removed, 0, '第二次无原文可删');
+  const texts = sm.buildSessionProjection().messages
+    .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
+  for (const t of ['s2', 's3', 's4']) assert.ok(texts.includes(t), `保留段 ${t} 稳定`);
+});
+
 test('governor I1：跨步折叠早期摘要保留（步1 A 折叠 → 步3 B 折叠，A/B 都在投影）', () => {
   const sm = makeSession();
   const gov = createContextGovernor({ sessionManager: sm });

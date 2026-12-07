@@ -115,3 +115,14 @@ test('diffByRun：取最近两个 distinct run 对比', () => {
   assert.equal(d.previousRows, 1);
   assert.equal(d.previous[0].v, 'mid');
 });
+
+// —— R2 回归：两侧样本取相同位置（都前 5），不得一头一尾 ——
+test('diffByRun：current/previous 样本对称，都取各自 run 的前 5 行', () => {
+  const rows = [
+    ...Array.from({ length: 8 }, (_, i) => ({ _run: 'prev', _ts: 100 + i, id: `P${i + 1}` })),
+    ...Array.from({ length: 8 }, (_, i) => ({ _run: 'cur', _ts: 200 + i, id: `C${i + 1}` })),
+  ];
+  const d = diffByRun(rows);
+  assert.deepEqual(d.current.map((r) => r.id), ['C1', 'C2', 'C3', 'C4', 'C5']);
+  assert.deepEqual(d.previous.map((r) => r.id), ['P1', 'P2', 'P3', 'P4', 'P5'], 'previous 也取头部，与 current 可比');
+});

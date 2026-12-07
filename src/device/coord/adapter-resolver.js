@@ -1,12 +1,9 @@
 // 声明式适配器 → 运行时解析器（设计文档 §3.3-3.4，声明式 resolve 模式）。
 // ModelAdapterDefinition 只写与默认不同的槽位；ResolvedModelAdapter 逐项 ?? 填默认实现。
 // 目标：新增一个 family ≤ 30 行配置。
-//
-// 依赖说明：CoordinateCodec / CoordinateSpec 由 strategy.js 提供（Phase 1.1）。
-// 若运行环境中 CoordinateCodec 尚未导出（并行开发窗口期），本模块内置同构占位实现兜底，
-// 接口约定与 strategy.js 完全一致（spec/describeForPrompt/toPixels），后续无缝对接。
+// CoordinateCodec / CoordinateSpec 由 strategy.js 静态导出（坐标编解码的单一真源）。
 
-import * as strategyModule from './strategy.js';
+import { CoordinateCodec } from './strategy.js';
 import {
   buildSystemPrompt,
   buildUserPrompt,
@@ -41,94 +38,6 @@ import {
  * @type {string[]}
  */
 const DEFAULT_REASONING_CONTENT_KEYS = ['reasoning_content', 'reasoning', 'thinking'];
-
-/**
- * CoordinateCodec 占位实现：仅在 strategy.js 尚未导出 CoordinateCodec 时启用。
- * 接口与 Phase 1.1 的正式实现约定一致：spec 属性 + describeForPrompt() + toPixels(coords, size)。
- * 正式实现就位后自动让位（resolveCodecClass 优先取 strategy.js 导出）。
- */
-class FallbackCoordinateCodec {
-  /**
-   * @param {import('./strategy.js').CoordinateSpec} spec - 坐标元数据
-   */
-  constructor(spec) {
-    this.spec = { ...spec };
-    this.shape = spec.shape ?? 'bbox';
-    this.order = spec.order ?? 'xy';
-    this.normalizedBy = spec.normalizedBy ?? null;
-    this.normalizationBasis = spec.normalizationBasis ?? 'image-size';
-    this.rounding = spec.rounding ?? 'round';
-    this.boundsType = spec.boundsType ?? 'closed';
-    this.resultKey = spec.resultKey ?? 'bbox';
-    this.resultKeyAliases = spec.resultKeyAliases ?? [];
-  }
-
-  /**
-   * 生成提示词中的坐标制式描述（与解析共用同一份 spec）。
-   * @returns {string} 坐标制式英文描述
-   */
-  describeForPrompt() {
-    const shapeDescription = this.shape === 'bbox'
-      ? `a bounding box [${this.order === 'yx' ? 'y1, x1, y2, x2' : 'x1, y1, x2, y2'}]`
-      : `a point [${this.order === 'yx' ? 'y, x' : 'x, y'}]`;
-    const scaleDescription = this.normalizedBy != null
-      ? `normalized to 0-${this.normalizedBy} relative to the screenshot. Do NOT use pixel coordinates.`
-      : 'in actual pixel coordinates relative to the screenshot. Do NOT normalize.';
-    const orderNote = this.order === 'yx' ? ' Note: y comes first.' : '';
-    return `Return the target as ${shapeDescription} ${scaleDescription}${orderNote}`;
-  }
-
-  /**
-   * 坐标数字数组 → 设备像素（归一化换算 + yx 换轴 + 取整 + 越界判定）。
-   * @param {number[]} coords - 原始值域坐标数组
-   * @param {{w: number, h: number}} size - 屏幕/图像尺寸
-   * @returns {{bounds: number[]|null, center: number[]|null, inScreen: boolean}} 像素结果
-   */
-  toPixels(coords, size) {
-    if (!Array.isArray(coords) || coords.length < 2) return { bounds: null, center: null, inScreen: false };
-    const basisWidth = this.normalizationBasis === 'last-pixel' ? size.w - 1 : size.w;
-    const basisHeight = this.normalizationBasis === 'last-pixel' ? size.h - 1 : size.h;
-    const scaleX = this.normalizedBy != null ? basisWidth / this.normalizedBy : 1;
-    const scaleY = this.normalizedBy != null ? basisHeight / this.normalizedBy : 1;
-    let pixelCoords;
-    if (this.order === 'yx') {
-      pixelCoords = coords.length >= 4
-        ? [coords[1] * scaleX, coords[0] * scaleY, coords[3] * scaleX, coords[2] * scaleY]
-        : [coords[1] * scaleX, coords[0] * scaleY];
-    } else {
-      pixelCoords = coords.map((value, index) => value * (index % 2 === 0 ? scaleX : scaleY));
-    }
-    const roundFunction = this.rounding === 'trunc' ? Math.trunc : this.rounding === 'none' ? (value) => value : Math.round;
-    pixelCoords = pixelCoords.map(roundFunction);
-    if (pixelCoords.length >= 4 && this.shape === 'bbox') {
-      const [left, top, right, bottom] = pixelCoords;
-      const normalizedLeft = Math.min(left, right);
-      const normalizedTop = Math.min(top, bottom);
-      const normalizedRight = Math.max(left, right);
-      const normalizedBottom = Math.max(top, bottom);
-      const inScreen = normalizedLeft >= -1 && normalizedTop >= -1
-        && normalizedRight <= size.w + 1 && normalizedBottom <= size.h + 1;
-      return {
-        bounds: [Math.round(normalizedLeft), Math.round(normalizedTop), Math.round(normalizedRight), Math.round(normalizedBottom)],
-        center: [Math.floor((normalizedLeft + normalizedRight) / 2), Math.floor((normalizedTop + normalizedBottom) / 2)],
-        inScreen,
-      };
-    }
-    const [pointX, pointY] = pixelCoords;
-    const inScreen = pointX >= -1 && pointY >= -1 && pointX <= size.w + 1 && pointY <= size.h + 1;
-    return { bounds: null, center: [Math.round(pointX), Math.round(pointY)], inScreen };
-  }
-}
-
-/**
- * 选定 CoordinateCodec 实现：优先 strategy.js 正式导出，缺席时用占位实现。
- * @returns {typeof FallbackCoordinateCodec} Codec 构造器
- */
-function resolveCodecClass() {
-  return typeof strategyModule.CoordinateCodec === 'function'
-    ? strategyModule.CoordinateCodec
-    : FallbackCoordinateCodec;
-}
 
 /**
  * 默认请求参数构建：无额外参数（OpenAI 兼容基线）。
@@ -216,9 +125,8 @@ export class ResolvedModelAdapter {
     if (!definition || typeof definition.coordinates !== 'object' || definition.coordinates === null) {
       throw new TypeError('ModelAdapterDefinition.coordinates 必填：坐标元数据是提示词/解析/换算的单一真源');
     }
-    const CodecClass = resolveCodecClass();
-    /** @type {import('./strategy.js').CoordinateCodec} 坐标编解码器（spec 驱动） */
-    this.codec = new CodecClass(definition.coordinates);
+    /** @type {CoordinateCodec} 坐标编解码器（spec 驱动，strategy.js 单一真源） */
+    this.codec = new CoordinateCodec(definition.coordinates);
     /** @type {Object} 协议运行时对象（提示词组装 + 响应解析） */
     this.protocol = resolveProtocol(definition);
     /** @type {Object} 思考控制运行时对象（defaults + buildParams） */

@@ -69,31 +69,11 @@ function pickModel(model) {
   };
 }
 
-// 全文兜底：深遍历所有字符串，替换已登记 secret 值。
-// 性能：secrets 为空直接短路（绝大多数 run 无 secret）；非空时把 K 个值合成单个交替
-// 正则一次扫描，避免 O(字符串数 × secret 数) 的重复 replaceAll。
-// 导出供 report 侧复用：CLI 的 build 路径也要有同一份全文兜底，保证报告不残留明文 secret。
-export function buildRedactor(secrets) {
-  const usable = (secrets ?? []).filter((s) => s && s.value);
-  if (!usable.length) return null;
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(usable.map((s) => esc(String(s.value))).join('|'), 'g');
-  const byValue = new Map(usable.map((s) => [String(s.value), `[REDACTED:${s.provider}:${s.key}]`]));
-  return (s) => s.replace(re, (m) => byValue.get(m) ?? m);
-}
-
-export function redactDeep(node, redact) {
-  if (typeof node === 'string') return redact(node);
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) node[i] = redactDeep(node[i], redact);
-    return node;
-  }
-  if (node && typeof node === 'object') {
-    for (const k of Object.keys(node)) node[k] = redactDeep(node[k], redact);
-    return node;
-  }
-  return node;
-}
+// 全文兜底脱敏已抽到公共模块 ./redact.js（零依赖），解开与 report/recorder.js 的
+// 双向动态 import 环（评审循环 import 硬伤）。此处 re-export 保持旧路径兼容，
+// 外部消费方可继续从本模块或公共模块拿同一份 buildRedactor/redactDeep。
+import { buildRedactor, redactDeep } from './redact.js';
+export { buildRedactor, redactDeep } from './redact.js';
 
 export class RunRecorder {
   // reportDir：HTML 报告的落点（工作区布局下的 <instance>/report/）。

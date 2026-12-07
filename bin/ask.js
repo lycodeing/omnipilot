@@ -22,6 +22,13 @@ import { buildVlmLocate } from '../src/vlm/locate-factory.js';
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, '..');
 
+// B3：版本单一真源 package.json（此前硬编码 'ask 0.1.0'，与包版本 0.2.0 漂移）。
+// 启动路径一次性同步读（AGENTS.md：sync I/O 只许出现在启动/收尾路径）。
+const PKG_VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8')).version; }
+  catch { return 'unknown'; }
+})();
+
 // —— 命名常量（消除魔法数字）——
 /** 退出码：通过 */
 const EXIT_PASS = 0;
@@ -207,7 +214,7 @@ const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android�
   --vlm-locate         视觉定位兜底（run 默认启用；ask 需显式开启）
   --yes --timeout <sec> --fresh-locate --json --quiet --pregrant --clean-data
                       （--timeout：整 run 时间预算秒数；--clean-data：初始化时清空应用数据）
-  --allow-coords      放行坐标步骤（tap: { x, y }）。默认禁止把坐标写进用例（2026-09-24 裁定）；
+  --allow-coords      放行坐标步骤（tap: { x, y }）。默认禁止把坐标写进用例（项目裁定）；
                       用例顶层 allowCoords: true 等效，CLI 优先级更高
   --keep-images <n>   会话历史保留最近 n 张截图（默认 3；断言密集用例可设 2 省 token）
   --context-steps <n|all> 步骤上下文窗口：保留最近 n 步原文 + 整体描述（默认 3；all=全部保留；
@@ -295,16 +302,7 @@ async function makeConfirm(message) {
   }
 }
 
-// 取会话里最近一条**含文本**的 assistant 消息：已下沉到 src/session/run-loop-helpers.js
-// （runCaseLoop 与 cmdAsk 共用，cmdAsk 直接 import 复用）。
-
-// 步内/轮内追加 prompt 前的网关防护（同步）：把历史里的 role:'tool' 轮全折叠为纯文本。
-// 网关对含 role:tool 的历史返回 400；每步 finally 的步间折叠覆盖不到
-// "同一步/同一问答内第 2 轮 prompt"，催答/续作/视觉确认轮必须自带本折叠。
-// 折叠经 governor 落 appendContextEdit（对实际请求生效）；SDK 每次请求前重建投影，
-// 原地改写不会到达模型。
-
-// —— 设备事实采集见 src/cli/device-facts.js（已抽出以便单测） ——
+// —— 设备事实采集见 src/cli/device-facts.js ——
 
 // —— 子命令实现 ——
 
@@ -337,7 +335,7 @@ async function loadCases(targets, flags) {
 
 /**
  * 设备分组（§13.2.1）：round-robin 分配用例到设备，组内串行、组间并发；同设备靠锁互斥。
- * aborted 按组隔离（Task 10）：环境错误（exitCode 2）/取锁失败只终止本组后续用例，不跨组传播。
+ * aborted 按组隔离：环境错误（exitCode 2）/取锁失败只终止本组后续用例，不跨组传播。
  * @param {object[]} cases 已装载的用例
  * @param {string[]} serials 在线设备序列号清单
  * @returns {{serial: string, cases: object[], aborted: boolean}[]} 有用例的设备组（空组已滤除）
@@ -374,6 +372,8 @@ async function createSharedMcpBridge(flags) {
 /**
  * 执行单个设备组内的用例序列（组内串行）：逐条取独占锁 → runOne → 释放锁。
  * 取锁失败或环境错误（exitCode 2）置 aborted，本组后续用例标记 skipped。
+ * S6：runOne 抛出的未捕获异常在本组内捕获记 error 结果（不外抛——外抛会让
+ * Promise.all 立即 reject，杀其它在跑设备组且不清理）；锁释放由 finally 保证。
  * @param {{serial: string, cases: object[], aborted: boolean}} group 设备组
  * @param {object} flags CLI flags
  * @param {object|null} sharedBridge cmdRun 级共享 MCP 桥
@@ -394,6 +394,12 @@ async function runDeviceGroup(group, flags, sharedBridge) {
       const exitCode = await runOne(caseObj, { flags, serial: group.serial, bridge: sharedBridge });
       groupResults.push({ case: caseObj.name, exitCode });
       if (exitCode === EXIT_ENV_ERROR) group.aborted = true; // 环境/预算错误只终止本组后续用例
+    } catch (error) {
+      // S6：单用例装配/执行异常 → 本组记环境错误并终止后续（与 exitCode 2 同口径），
+      // 异常不外抛，其它设备组继续执行；runOne 的 finally 已做设备还原，这里锁必释放。
+      console.error(`[run] 用例 ${caseObj.name}（${group.serial}）执行异常：${error?.message ?? error}`);
+      groupResults.push({ case: caseObj.name, exitCode: EXIT_ENV_ERROR, error: String(error?.message ?? error) });
+      group.aborted = true;
     } finally {
       releaseLock(WORKSPACE.lockRoot, group.serial);
     }
@@ -402,7 +408,8 @@ async function runDeviceGroup(group, flags, sharedBridge) {
 }
 
 /**
- * run/do 子命令：装载用例 → 设备分组 → 共享 MCP 桥 → 组间并发执行 → 汇总退出码。
+ * run/do 子命令：装载用例 → 设备解析（合并用例 platform）→ 设备分组 → 共享 MCP 桥
+ * → 组间按 --parallel N 限流并发执行 → 汇总退出码。
  * @param {{positional: string[], flags: object}} args 解析后的 CLI 参数
  * @returns {Promise<number>} 退出码（任一环境错误 2 > 任一断言失败 1 > 全通过 0）
  */
@@ -411,18 +418,8 @@ async function cmdRun({ positional, flags }) {
   if (!targets.length) fail('run 需要至少一个用例文件或任务文本');
   const parallelCount = Number(flags.parallel || 1);
 
-  // web 平台首期单实例（设计 §3.1/§7）：多 context 并发未实现，响亮报错不静默起多浏览器。
-  if (String(flags.platform || '').toLowerCase() === 'web' && parallelCount > 1) {
-    fail(`web 平台暂不支持 --parallel ${parallelCount}（首期单浏览器实例；多 context 并发二期交付）`);
-  }
-
-  // 设备清单与 --parallel 校验（§13.2.1）
-  const serials = await resolveSerials(flags);
-  if (!serials.length) fail('未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定');
-  if (parallelCount > serials.length) {
-    fail(`--parallel ${parallelCount} 需要 ${parallelCount} 台设备，当前仅 ${serials.length} 台在线`);
-  }
-
+  // B1：先装载用例再解析设备——YAML 顶层 platform: web 须参与设备解析
+  // （旧顺序先 resolveSerials 只认 CLI flag，web 用例不传 --platform 且无安卓设备时误 exit 2）。
   const cases = await loadCases(targets, flags);
   // 平台早校验：未知平台在取设备锁/连接之前响亮失败（退出码 2），
   // 不浪费真机时间跑到 assembleDevice 才报错。CLI --platform 覆盖 YAML。
@@ -431,22 +428,74 @@ async function cmdRun({ positional, flags }) {
     try { resolvePlatform(flags.platform || caseObj.platform || 'android'); }
     catch (error) { fail(error.message); }
   }
+  // 合并 platform（与 buildRunOptions/assembleDevice 同口径）：CLI > 首条用例 YAML > android。
+  // 混合平台用例以首条为准做设备解析；逐用例平台仍由 assembleDevice 按各自 caseObj.platform 装配。
+  const mergedPlatform = flags.platform || cases[0]?.platform || 'android';
+
+  // web 平台首期单实例（设计 §3.1/§7）：多 context 并发未实现，响亮报错不静默起多浏览器。
+  if (String(mergedPlatform).toLowerCase() === 'web' && parallelCount > 1) {
+    fail(`web 平台暂不支持 --parallel ${parallelCount}（首期单浏览器实例；多 context 并发二期交付）`);
+  }
+
+  // 设备清单与 --parallel 校验（§13.2.1）
+  const serials = await resolveSerials({ ...flags, platform: mergedPlatform });
+  if (!serials.length) fail('未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定');
+  if (parallelCount > serials.length) {
+    fail(`--parallel ${parallelCount} 需要 ${parallelCount} 台设备，当前仅 ${serials.length} 台在线`);
+  }
+
   const activeGroups = distributeCasesToDevices(cases, serials);
   const sharedBridge = await createSharedMcpBridge(flags);
 
   let results = [];
   try {
-    const settledGroups = await Promise.all(activeGroups.map((group) => runDeviceGroup(group, flags, sharedBridge)));
-    results = settledGroups.flat();
+    // B4：按 parallelCount 限流并发组数（旧 Promise.all 全量 map：N<设备数时仍全并发）。
+    // S6：每组独立 catch——单组异常记 error 结果，不中断其它在跑组（Promise.all 立即
+    // reject 会跳过 finally 之外的组清理，杀其它组且锁泄漏）。
+    results = await runGroupsWithLimit(activeGroups, parallelCount, flags, sharedBridge);
   } finally {
     try { await sharedBridge?.close?.(); } catch { /* ignore */ }
   }
-  if (!flags.quiet && parallelCount > 1) {
+  if (!flags.quiet && !flags.json && parallelCount > 1) {
     for (const result of results) console.log(`run ${result.case} → exit ${result.exitCode}${result.skipped ? '（已跳过）' : ''}`);
   }
   if (results.some((result) => result.exitCode === EXIT_ENV_ERROR)) return EXIT_ENV_ERROR;
   const hasCaseFailure = results.some((result) => result.exitCode === EXIT_CASE_FAIL);
   return hasCaseFailure ? EXIT_CASE_FAIL : EXIT_PASS;
+}
+
+/**
+ * 组间限流并发调度（B4）：最多 limit 个 worker 同时从游标取组执行，组内仍串行。
+ * S6：每组包 catch——runDeviceGroup 外抛的异常转为本组全部用例的 error 结果，
+ * 不影响其它组继续执行；所有组跑完后统一返回扁平结果（顺序按组序稳定）。
+ * @param {{serial: string, cases: object[], aborted: boolean}[]} groups 设备组
+ * @param {number} limit 最大并发组数（--parallel N）
+ * @param {object} flags CLI flags
+ * @param {object|null} sharedBridge cmdRun 级共享 MCP 桥
+ * @returns {Promise<object[]>} 全部组的用例结果（扁平）
+ */
+async function runGroupsWithLimit(groups, limit, flags, sharedBridge) {
+  const resultsByGroup = new Array(groups.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < groups.length) {
+      const index = nextIndex++;
+      const group = groups[index];
+      try {
+        resultsByGroup[index] = await runDeviceGroup(group, flags, sharedBridge);
+      } catch (error) {
+        // S6：单组未捕获异常不外抛（否则 Promise.all 立即 reject 杀其它在跑组）。
+        // 本组全部用例记环境错误；锁释放由 runDeviceGroup 的 finally 保证。
+        console.error(`[run] 设备组 ${group.serial} 执行异常：${error?.message ?? error}`);
+        resultsByGroup[index] = group.cases.map((caseObj) => ({
+          case: caseObj.name, exitCode: EXIT_ENV_ERROR, error: String(error?.message ?? error),
+        }));
+      }
+    }
+  };
+  const workerCount = Math.max(1, Math.min(limit, groups.length));
+  await Promise.all(Array.from({ length: workerCount }, worker));
+  return resultsByGroup.flat();
 }
 
 /**
@@ -714,9 +763,9 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
       subscribeAgentTranscript(session, ctx._transcriptWriter, ctx);
     } catch { /* 订阅失败不阻断用例 */ }
   }
-  // 上下文治理执行后端（评审 C-A1）：四道治理经 appendContextEdit 对实际请求生效，
-  // 持久化历史保留原文（append-only）。旧原地改写 state.messages 的版本被 SDK
-  // 请求前投影重建覆盖，治理从未到达模型——governor 是唯一执行路径。
+  // 上下文治理执行后端：四道治理经 appendContextEdit 对实际请求生效，
+  // 持久化历史保留原文（append-only）。原地改写 state.messages 会被 SDK
+  // 请求前投影重建覆盖，治理到不了模型——governor 是唯一执行路径。
   const governor = createContextGovernor({ sessionManager });
 
   // 引擎直执行步骤用：工具名 → 工具。契约工具与引擎专用工具（point_tap）合并，
@@ -748,7 +797,8 @@ async function finalizeRun({ ctx, session, recorder, persist, status, caseObj, f
   recorder.setEngineLog(ctx.engineLog); // 引擎步记录落 run.json（失败排查依据）
   await recorder.finish(status === 'pass' ? 'pass' : status, { exitCode: status === 'pass' ? EXIT_PASS : status === 'fail' ? EXIT_CASE_FAIL : EXIT_ENV_ERROR });
   session.dispose?.();
-  if (!flags.quiet) {
+  // --json 时 stdout 只输出下方结构化 JSON，人读终态行不得混入。
+  if (!flags.quiet && !flags.json) {
     const htmlPath = recorder.htmlPath;
     console.log(
       `run ${caseObj.name} → ${status}（报告: ${htmlPath ?? recorder.jsonPath}${htmlPath ? '；数据: ' + recorder.jsonPath : ''}）`,
@@ -793,7 +843,7 @@ async function cleanupRun({ device, ctx, runHandle }) {
 // 单条用例执行：锁 → createDevice → RunRecorder → createAskSession → 逐步 prompt → finish
 /**
  * 单条用例执行的装配编排：设备/记录器/上下文/MCP/预授权/会话策略/模型/提示词逐项装配后，
- * 把循环编排交给 runCaseLoop（Task 8 下沉）；本函数只保留收尾（finalizeRun）与
+ * 把循环编排交给 runCaseLoop；本函数只保留收尾（finalizeRun）与
  * finally 的设备还原（cleanupRun）。status 由 runCaseLoop 判定（断言失败 > 引擎失败 > timeout/error）。
  * @param {object} caseObj 用例对象
  * @param {{flags: object, serial: string, bridge?: object|null}} params 执行参数
@@ -852,7 +902,8 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
       });
       if (!initResult.ok) {
         console.warn(`[app-init] 初始化失败: ${initResult.error}（继续执行用例）`);
-      } else if (!flags.quiet) {
+      } else if (!flags.quiet && !flags.json) {
+        // --json 时人读初始化完成行不得混入 stdout。
         console.log(`[app-init] ${initPackageName} 初始化完成 (${initResult.steps.join(' → ')})`);
       }
     }
@@ -862,13 +913,16 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
     const { persist, sessionManager } = await assembleSessionPersistence(caseObj, flags);
     const { model, modelRuntime } = await assembleModelClient(ctx, modelConfig);
     const deviceFacts = await collectFactsAndSelfCheck(device, serial, ctx.platform);
-    // P1-4：targetPackage 注入 L2 设备事实，模型可用 {{TARGET_PACKAGE}} 获知被测包名
+    // targetPackage 注入 L2 设备事实，模型可用 {{TARGET_PACKAGE}} 获知被测包名
     if (deviceFacts && caseObj) deviceFacts.targetPackage = resolveTargetPackage(caseObj) || null;
     const { session, toolMap, governor, planCache } = await assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, model, modelRuntime });
 
-    // —— 逐步执行编排（Task 8 下沉）——
+    // —— 逐步执行编排（runCaseLoop）——
+    // run-loop 的逐步进度日志（console.log）只认 flags.quiet；--json 时合并 quiet
+    // 等效抑制其人读 stdout（在调用点注入，不改 run-loop 本身）。
+    const loopFlags = flags.json ? { ...flags, quiet: true } : flags;
     const { status } = await runCaseLoop({
-      ctx, session, recorder, toolMap, planCache, gov: governor, flags, caseObj, runDeadline, modelCfg: modelConfig,
+      ctx, session, recorder, toolMap, planCache, gov: governor, flags: loopFlags, caseObj, runDeadline, modelCfg: modelConfig,
     });
 
     return await finalizeRun({ ctx, session, recorder, persist, status, caseObj, flags });
@@ -911,8 +965,8 @@ async function assembleAskModel(ctx, flags) {
 
 /**
  * 装配 ask 的只读会话：replace 模式提示词（跳过 L1 引擎层、保留 L2 平台层（按 ctx.platform 选 android/web），并把只读约束
- * 作为 L3 用户层注入；之前用 none 会把这段约束整个丢掉——评审发现 L3 在 none 模式下被跳过）
- * + 白名单过滤后的工具 + fresh 会话管理器 + 治理执行后端（评审 C-A1，与 runOne 同款）。
+ * 作为 L3 用户层注入；不能用 none——none 模式下 L3 也被跳过，只读约束会整个丢掉）
+ * + 白名单过滤后的工具 + fresh 会话管理器 + 治理执行后端（与 runOne 同款）。
  * @param {object} params 装配所需上下文（ctx/device/serial/model/modelRuntime）
  * @returns {Promise<{session: object, governor: object}>}
  */
@@ -1053,7 +1107,8 @@ async function exportDataset(store, datasetName, flags) {
   } else {
     fs.writeFileSync(destPath, rowsToCsv(rows));
   }
-  if (!flags.quiet) console.log(`exported ${datasetName} → ${destPath}`);
+  // --json 时人读导出提示不得混入 stdout（本命令无结构化输出，stdout 保持空）。
+  if (!flags.quiet && !flags.json) console.log(`exported ${datasetName} → ${destPath}`);
   return EXIT_PASS;
 }
 
@@ -1090,7 +1145,8 @@ async function cmdData({ positional, flags }) {
   }
   if (subCommand === 'clear') {
     await store.clear(datasetName);
-    if (!flags.quiet) console.log(`cleared ${datasetName}`);
+    // --json 时人读清除提示不得混入 stdout。
+    if (!flags.quiet && !flags.json) console.log(`cleared ${datasetName}`);
     return EXIT_PASS;
   }
   if (subCommand === 'diff') {
@@ -1121,7 +1177,8 @@ async function cmdLint({ positional, flags }) {
   }
   const strict = !!flags.strict;
   const errors = findings.filter((finding) => finding.level === 'error' || (strict && finding.level === 'warn'));
-  if (!flags.quiet) {
+  // --json 时 stdout 只输出结构化 JSON，人读 finding 行/汇总行不得混入。
+  if (!flags.quiet && !flags.json) {
     for (const finding of findings) console.log(`${finding.file}:${finding.line}  [${finding.level}] ${finding.rule}: ${finding.message}`);
     console.log(`\n${findings.length} finding(s), ${errors.length} error(s)${strict ? '（strict：warn 计入 error）' : ''}`);
   }
@@ -1404,7 +1461,7 @@ async function cmdMcp({ positional, flags }) {
  */
 async function main() {
   const { cmd: command, positional, flags } = parseArgv(process.argv.slice(2));
-  if (flags.version) { console.log('ask 0.1.0'); return EXIT_PASS; }
+  if (flags.version) { console.log(`omnipilot ${PKG_VERSION}`); return EXIT_PASS; }
   if (command === 'help' || flags.help) { console.log(usage); return EXIT_PASS; }
   // 需要落盘的子命令先确保工作区目录存在（lint 只读，跳过）
   if (command !== 'lint') {

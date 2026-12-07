@@ -677,19 +677,42 @@ async function runVlmFallback({ vlm, screencap, vlmCache, probeFile, missDumpDir
   }
   let raw = null;
   let family = null;
+  let imageSize = null;
+  let modelIdentifier = null;
   try {
     const output = await vlm({ png, size, target: String(target), instruction: '' });
     raw = output?.raw ?? output;
     family = output?.family ?? null;
+    imageSize = output?.imageSize ?? null;
+    modelIdentifier = output?.modelIdentifier ?? null;
   } catch (error) {
     return vlmFail(`VLM 定位失败: ${error?.message ?? error}`);
   }
-  family = family ?? loadProbeFamily(probeFile);
+  // D14：probe 缓存按模型标识校验——换模型/换端点后不得沿用旧 family
+  family = family ?? loadProbeFamily(probeFile, modelIdentifier ?? undefined);
   const coordStrategy = family ? resolveStrategy(family) : null;
   if (!coordStrategy) {
     return vlmFail('无法确定坐标策略：请设置 ASK_MODEL_FAMILY 或运行 omnipilot doctor --probe-family');
   }
-  const converted = coordStrategy.toPixels(raw, size);
+  // D1：模型看到的是压缩图（vlm 工厂 maxWidth=720），绝对像素族返回的是压缩图坐标——
+  // 先在压缩图值域换算，再按 设备/压缩图 比例还原；归一化族（0-1000/0-1）与图尺寸无关，
+  // 直接按设备尺寸换算（两条路径数学等价，但先压缩图后还原可保住 inScreen 判定的值域语义）。
+  const preparedSize = imageSize && imageSize.w > 0 && imageSize.h > 0 ? imageSize : size;
+  const converted = coordStrategy.toPixels(raw, preparedSize);
+  if (converted.bounds || converted.center) {
+    const rescaleX = size.w / preparedSize.w;
+    const rescaleY = size.h / preparedSize.h;
+    if (rescaleX !== 1 || rescaleY !== 1) {
+      if (converted.bounds) {
+        converted.bounds = converted.bounds.map((value, index) => Math.round(value * (index % 2 === 0 ? rescaleX : rescaleY)));
+      }
+      if (converted.center) {
+        converted.center = [Math.round(converted.center[0] * rescaleX), Math.round(converted.center[1] * rescaleY)];
+      }
+      const [cx, cy] = converted.center ?? [];
+      converted.inScreen = cx != null && cx >= -1 && cy >= -1 && cx <= size.w + 1 && cy <= size.h + 1;
+    }
+  }
   if (!converted.bounds && !converted.center) {
     return vlmFail(`VLM 返回无法解析: ${JSON.stringify(raw)?.slice(0, VLM_RAW_ERROR_SNIPPET_LEN)}`);
   }

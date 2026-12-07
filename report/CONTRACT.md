@@ -73,7 +73,7 @@ report/
 
 ```jsonc
 {
-  "sdkVersion": "ask-0.1.0",
+  "sdkVersion": "ask-0.2.0",              // ask-<package.json version>，单一真源（B3），示例值随包版本演进
   "groupName": "巡检-20261026",
   "groupDescription": "",
   "deviceType": "android",
@@ -305,7 +305,9 @@ export function buildDump(runJson, opts = {});
 export function redactValue(provider, key);   // → `[REDACTED:${provider}:${key}]`
 export function redactDump(dump);
 // 安全边界：遍历 tasks，凡 task.type ∈ {'secret_get','sms_read'}，其 thought/param/result 全部字符串值
-// 替换为 redactValue(type, param.key ?? param.provider ?? 'secret')；assertions.reason 同样扫描。
+// 替换为 redactValue(type, param.key ?? param.provider ?? 'secret')；assertions.reason **按值脱敏**（R4）：
+// 只把 reason 中确实出现的敏感值（来源：secret 步 result/thought/errorMessage 原文）替换为对应 token，
+// 保留解释上下文——不整体抹掉（曾因"存在 secret 步就替换全部 reason"丢失无关断言解释）。
 export function makeDumpTag(groupId, dump);        // → '<script type="ask-dump" data-group-id="...">…</script>'（含转义）
 export function makeImageTag(id, src);             // dataURL 或路径均可
 export class ReportWriter {
@@ -393,5 +395,7 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 | 17 | 动作后截图入档前按缓存树 password 节点遮罩（门面 `cachePeek`） | `src/device/index.js` |
 | 11 | rollout 状态机删除，失败回退由 run-loop 降级链承担（CONTRACT-CORE §2.1 / DESIGN §5.0.6 同步） | `src/device/rollout.js` 删除 |
 | 24 | 新增 `docs:drift` 守护：文档承诺（工具数/lint 规则数/底座版本/契约文件路径）对账代码消费者 | `scripts/check-doc-drift.mjs` |
+| 2026-12-06 评审修复 | §2 `sdkVersion` 由硬编码 `ask-0.1.0` 改为 `ask-<package.json version>`（B3）；§5.1 `redactDump` 的 assertions.reason 由「整体替换」改为**按值脱敏**（R4），契约文本已同步 | 版本单一真源消除三处漂移（bin/ask.js、src/mcp/client.js、report/recorder.js）；整体抹掉 reason 会丢失与密钥无关的断言解释（repro-05 复现）。run.json/dump 形状未变，仅字段值与脱敏粒度变化。回归：report/test/recorder.test.js、test/integration-fix-regression.test.js |
+| 2026-12-06 评审修复 | §5.1 `writeReport` 全文兜底脱敏改引公共模块 `src/recorder/redact.js`（不再经 `src/recorder/index.js` re-export） | 解开 index.js ⇄ report/recorder.js 双向动态 import 环（评审循环 import 硬伤）；同一绑定，行为不变。回归：test/recorder-redact-module.test.js、test/integration-fix-regression.test.js |
 
 > 登记原则：只登记**已实现且已验证**的偏差；登记项须给出可复核的理由。

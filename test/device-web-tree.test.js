@@ -364,3 +364,167 @@ test('textbox：无 DOM 锚点时 text 为空（value 不可知），name 仍归
   assert.equal(node.text, '');
   assert.equal(node.contentDesc, '孤框');
 });
+
+// —— 评审修复回归（W2）：password 框明文不得进树（uitree/ui_dump/readText 泄露面）——
+// 口径对齐 android/input.js:93：等长 • 掩码；掩码长度入 hash，输入前后变化判定不丢。
+
+test('password 节点：text 为等长 • 掩码，不落 DOM 明文（W2）', () => {
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const anchors = [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: 'S3cret!Pwd#2026', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const node = mapAriaTree(aria, anchors)[0];
+  assert.equal(node.password, true);
+  assert.equal(node.text, '•'.repeat('S3cret!Pwd#2026'.length), 'password 节点 text 须是等长掩码');
+  assert.ok(!JSON.stringify(node).includes('S3cret'), '序列化产物（ui_dump/uitree 同源）不得含明文');
+});
+
+test('password 节点：a11y children 携带明文 value 时同样掩码（playwright 把 input.value 放进 children）', () => {
+  // coreBundle：HTMLInputElement → children=[element.value]；无 DOM 锚点对齐时明文会经
+  // 裸字符串归并/行内拼接进父 text——password 节点的文本子片段必须一并掩码。
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 }, children: ['明文密码XYZ'] }];
+  const anchors = [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value: '明文密码XYZ', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const nodes = mapAriaTree(aria, anchors);
+  assert.ok(!JSON.stringify(nodes).includes('明文密码XYZ'), '整棵树序列化不得含明文');
+  assert.equal(nodes[0].text, '•'.repeat('明文密码XYZ'.length));
+});
+
+test('password 节点：锚点未对齐（box 漂移）时按 role+name 启发式识别，children 明文片段仍掩码', () => {
+  // SPA 重渲染瞬间 a11y box 与 DOM 锚点 box 可能错位 → password 标记丢失；
+  // playwright coreBundle：input[type=password] 无专用 role 映射 → 兜底 textbox，
+  // 且 children=[element.value]（明文）。无名 textbox 的文本子片段即输入值——
+  // 无法区分密码框与普通框时保守掩码（宁可多掩码，不可漏明文）。
+  const aria = [{ role: 'textbox', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 }, children: ['孤儿明文ABC'] }];
+  const nodes = mapAriaTree(aria, []);
+  assert.ok(!JSON.stringify(nodes).includes('孤儿明文ABC'), '无锚点时明文片段须丢弃或掩码，不得原样进树');
+});
+
+test('password 掩码长度入 hash：输入前后（长度变化）hash 必变，等长换值 hash 不变（不泄长度外信息）', () => {
+  const aria = [{ role: 'textbox', name: '密码', ref: 'e1', box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const mk = (value) => [{ id: 'pwd', testid: '', ariaLabel: '密码', password: true, value, box: { x: 10, y: 10, width: 150, height: 20 } }];
+  const empty = treeHash(mapAriaTree(aria, mk('')));
+  const short = treeHash(mapAriaTree(aria, mk('abc')));
+  const long = treeHash(mapAriaTree(aria, mk('abcdef')));
+  const sameLenOther = treeHash(mapAriaTree(aria, mk('xyz')));
+  assert.notEqual(short, empty, '空→有输入 hash 必变（waitIdle/screen_diff 基础）');
+  assert.notEqual(long, short, '长度变化 hash 必变');
+  assert.equal(sameLenOther, short, '等长掩码串相同 → hash 相同（明文不入 hash）');
+});
+
+test('非 password 值型控件不受影响：text 仍是 DOM 明文 value（只脱敏密码框）', () => {
+  const aria = [{ role: 'textbox', name: '搜索', ref: 'e1', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  const anchors = [{ id: 'kw', testid: '', ariaLabel: '搜索', password: false, value: '普通关键词', box: { x: 8, y: 10, width: 153, height: 21 } }];
+  assert.equal(mapAriaTree(aria, anchors)[0].text, '普通关键词');
+});
+
+// collectDomAnchorsInPage 是 page.evaluate 注入函数（自包含），用最小假 DOM 直接执行验证采集侧。
+function withFakeDom(elements, fn) {
+  const previous = globalThis.document;
+  globalThis.document = { querySelectorAll: () => elements };
+  try { return fn(); } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
+
+function fakeInput({ id = '', type = 'text', value = '', rect = { x: 10, y: 10, width: 150, height: 20 } } = {}) {
+  return {
+    tagName: 'INPUT', id, type, value,
+    getAttribute: () => null,
+    getBoundingClientRect: () => rect,
+    textContent: '',
+  };
+}
+
+test('collectDomAnchorsInPage：password 输入框采集侧即掩码，明文不出页面（W2 源头脱敏）', async () => {
+  const { collectDomAnchorsInPage } = await import('../src/device/web/tree.js');
+  const anchors = withFakeDom([
+    fakeInput({ id: 'pwd', type: 'password', value: 'S3cret!Pwd#2026' }),
+    fakeInput({ id: 'user', type: 'text', value: 'alice' }),
+  ], () => collectDomAnchorsInPage());
+  const pwd = anchors.find((a) => a.id === 'pwd');
+  const user = anchors.find((a) => a.id === 'user');
+  assert.equal(pwd.password, true);
+  assert.equal(pwd.value, '•'.repeat('S3cret!Pwd#2026'.length), '采集侧 value 须是等长掩码（evaluate 返回值即跨进程边界）');
+  assert.ok(!JSON.stringify(anchors).includes('S3cret'), '锚点表整体不得含明文');
+  assert.equal(user.password, false);
+  assert.equal(user.value, 'alice', '非密码框不受影响');
+});
+
+test('collectDomAnchorsInPage：type 大小写不敏感（PASSWORD/Password 同样掩码）', async () => {
+  const { collectDomAnchorsInPage } = await import('../src/device/web/tree.js');
+  const anchors = withFakeDom([
+    fakeInput({ id: 'p1', type: 'PASSWORD', value: '秘密甲' }),
+    fakeInput({ id: 'p2', type: 'Password', value: '秘密乙' }),
+  ], () => collectDomAnchorsInPage());
+  for (const a of anchors) {
+    assert.equal(a.password, true);
+    assert.equal(a.value, '•'.repeat(3));
+  }
+});
+// —— 勾选态采集（S4 知情同意页 checkbox toggle 振荡根因修复）——
+// fixture 形状按 playwright-core 1.65.1 renderAriaTreeAsJSON 源码核实：
+// checked 只在 ===true 或 'mixed' 时输出（false 被省略），布尔 true 非字符串。
+
+test('mapAriaNode：checkbox 未勾选（playwright 省略 checked 字段）→ checked="false"', () => {
+  const node = mapAriaNode({ role: 'checkbox', name: '我已阅读并同意', box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(node.checked, 'false');
+  assert.equal(node.clickable, true);
+});
+
+test('mapAriaNode：checkbox 已勾选（checked:true 布尔）→ checked="true"；mixed → "mixed"', () => {
+  const on = mapAriaNode({ role: 'checkbox', name: '我已阅读并同意', checked: true, box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(on.checked, 'true');
+  const mixed = mapAriaNode({ role: 'checkbox', name: '全选', checked: 'mixed', box: { x: 10, y: 10, width: 20, height: 20 } }, new Map(), 0);
+  assert.equal(mixed.checked, 'mixed');
+});
+
+test('mapAriaNode：radio/switch/menuitemcheckbox 同样采集；非勾选 role（button/textbox）不带 checked 键', () => {
+  for (const role of ['radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']) {
+    const node = mapAriaNode({ role, name: '选项甲', box: { x: 0, y: 0, width: 10, height: 10 } }, new Map(), 0);
+    assert.equal(node.checked, 'false', `${role} 缺省未勾选`);
+  }
+  const btn = mapAriaNode({ role: 'button', name: '进入问卷', disabled: true, box: { x: 0, y: 0, width: 80, height: 30 } }, new Map(), 0);
+  assert.ok(!('checked' in btn), 'button 不得带 checked（哈希向后兼容前提）');
+  const tb = mapAriaNode({ role: 'textbox', name: '日期', box: { x: 0, y: 0, width: 100, height: 24 } }, new Map(), 0);
+  assert.ok(!('checked' in tb));
+});
+
+test('treeHash：勾选生效（checked false→true）hash 必变——有效勾选算进展的确定性信号', () => {
+  // S4 知情同意页真实形态：checkbox「我已阅读并同意」+ 前进钮「进入问卷」（disabled 随勾选切换）。
+  // 即使按钮 disabled 标记不变（纯 checkbox 场景），勾选本身也必须改 hash。
+  const mkConsent = (checked) => [{
+    role: 'generic', box: { x: 0, y: 0, width: 800, height: 600 },
+    children: [
+      { role: 'checkbox', name: '我已阅读并同意', ...(checked ? { checked: true } : {}), box: { x: 20, y: 100, width: 20, height: 20 } },
+      { role: 'button', name: '进入问卷', box: { x: 20, y: 160, width: 100, height: 36 } },
+    ],
+  }];
+  const off = treeHash(mapAriaTree(mkConsent(false), []));
+  const on = treeHash(mapAriaTree(mkConsent(true), []));
+  assert.notEqual(on, off, '勾选前后树文本相同但 hash 必须不同（checked 段入 hash）');
+});
+
+test('treeHash：无 checked 节点的树哈希逐字节不变（Android/旧 web 树向后兼容）', async () => {
+  const { createHash } = await import('node:crypto');
+  // 手工构造与旧五元组同形的节点，验证追加段只在 checked!=null 时出现
+  const legacyNodes = [{ index: 0, text: '登录', resourceId: 'login-btn', cls: 'web.button', clickable: true, enabled: true, bounds: [1100, 70, 1160, 98], center: [1130, 84], children: [] }];
+  const h = treeHash(legacyNodes);
+  // 旧口径参照：sha1("text\u0001resourceId\u0001cls\u0001clickable\u0001bounds\u0002") 前 16 位
+  const legacyRef = createHash('sha1').update('登录\u0001login-btn\u0001web.button\u00011\u00011100,70,1160,98\u0002').digest('hex').slice(0, 16);
+  assert.equal(h, legacyRef, '无 checked 节点哈希须与旧五元组口径逐字节一致');
+});
+
+test('mapAriaNode：expanded=true 采集为非枚举属性（下拉触发开合确定性信号）；false/缺省不挂载', () => {
+  const open = mapAriaNode({ role: 'button', name: '使用频率下拉选择', expanded: true, box: { x: 0, y: 0, width: 100, height: 40 } }, new Map(), 0);
+  assert.equal(open.expanded, true);
+  assert.ok(!Object.keys(open).includes('expanded'), '非枚举（不入 hash/序列化，与 parent 同约定）');
+  const closed = mapAriaNode({ role: 'button', name: '使用频率下拉选择', box: { x: 0, y: 0, width: 100, height: 40 } }, new Map(), 0);
+  assert.equal(closed.expanded, undefined);
+});
+
+test('mapAriaNode：DOM 锚点 selected 兜底 checked（自定义控件无 aria-checked，S4 dd-opt 形态）', () => {
+  const anchors = [{ id: 'q2-opt-每天', testid: '', ariaLabel: '每天', password: false, value: null, selected: true, textContent: '每天', box: { x: 298, y: 444, width: 684, height: 41 } }];
+  const node = mapAriaNode({ role: 'option', name: '每天', box: { x: 298, y: 444, width: 684, height: 41 } }, indexDomAnchors(anchors), 0);
+  assert.equal(node.checked, 'true', 'class selected 兜底为已选中');
+  const unselected = mapAriaNode({ role: 'option', name: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }, indexDomAnchors([{ ...anchors[0], id: 'q2-opt-每周几次', ariaLabel: '每周几次', selected: false, textContent: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }]), 0);
+  assert.equal(unselected.checked, 'false');
+});

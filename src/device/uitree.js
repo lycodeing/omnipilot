@@ -101,11 +101,13 @@ export function flattenNodes(nodes) {
   return out;
 }
 
-// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds) 序列 sha1 前 16 位
+// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds[, checked]) 序列 sha1 前 16 位。
+// checked 段仅 web 可勾选 role 节点携带（'true'/'false'/'mixed'）；无 checked 的节点
+// （Android 全部、web 非勾选控件）不追加该段——既有树的哈希值逐字节不变（向后兼容）。
 export function treeHash(nodes) {
   const h = createHash('sha1');
   for (const n of flattenNodes(nodes)) {
-    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}\u0002`);
+    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}${n.checked != null ? `\u0001${n.checked}` : ''}\u0002`);
   }
   return h.digest('hex').slice(0, 16);
 }
@@ -123,8 +125,9 @@ export function nodeIdentity(node) {
 
 // ─── WebView 零面积 bounds 统一判定 ───────────────────────────────────────
 // uni-app / WebView 壳 App 的可见元素经常报 bounds=[0,0][0,0]（零面积），
-// 这是渲染器特性而非「隐藏节点」。全仓所有几何过滤点必须复用以下三个函数，
-// 避免各处自行实现导致行为不一致（waitFor 能等到、locate 却点不到）。
+// 这是渲染器特性而非「隐藏节点」。以下三个函数是零面积/WebView 判定的
+// 共享实现，几何过滤点应优先复用，避免各处口径漂移（waitFor 能等到、locate 却点不到）；
+// 个别热点路径（android matchOnScreen、tap-each-row isAreaValid）仍有同语义内联判定。
 //
 // 核心原则：
 //   - 纯原生树里零面积 = 隐藏节点 → 严格过滤（不放行）

@@ -225,6 +225,16 @@ function makeAnswerRecorder(ctx) {
     try {
       let screenshotBuffer = info.buffer;
       if (!screenshotBuffer) { const shot = await ctx.device.screencap(); screenshotBuffer = shot.buffer; }
+      // R3：与工具步 withRecording → redactShot 同口径——按缓存树 password 节点遮罩后入档；
+      // 无缓存树/遮罩失败用原图（尽力而为，不阻断作答取证）。
+      try {
+        const cached = ctx.device.cachePeek?.();
+        if (cached?.nodes) {
+          const { redactScreenshot } = await import('../device/screenshot-redact.js');
+          const { flattenNodes } = await import('../device/uitree.js');
+          screenshotBuffer = redactScreenshot(screenshotBuffer, flattenNodes(cached.nodes));
+        }
+      } catch { /* 遮罩失败用原图（尽力而为） */ }
       ctx.recorder.attachScreenshot(handle.index, screenshotBuffer);
       handle.end({ result: info.ok ? 'ok' : 'failed', error: info.ok ? null : '像素验证未确认（可能已滚动出屏）' });
     } catch { try { handle.end({ result: 'ok' }); } catch { /* ignore */ } }
@@ -249,8 +259,9 @@ async function runVisualAnswerMode(ctx, params) {
   const { resolveTiming } = await import('../device/profiles/index.js');
   const timing = resolveTiming({ maxRounds: params.maxRounds, verifyColor: params.verifyColor }, profile);
   const { runVisualAnswer } = await import('./visual-answer.js');
-  const { resolveStrategy } = await import('../device/coord/registry.js');
-  const strategy = resolveStrategy(ctx.modelCfg?.family);
+  const { resolveStrategyForModel } = await import('../device/coord/registry.js');
+  // D12：family 未配置时按模型名推断兜底（与 locate 主链 / batchGroundTargets 同口径）
+  const strategy = resolveStrategyForModel(ctx.modelCfg?.family, ctx.modelCfg?.name);
   return runVisualAnswer({
     device: ctx.device,
     chat: ctx.chat,
@@ -260,6 +271,8 @@ async function runVisualAnswerMode(ctx, params) {
     verifyColor: timing.verifyColor,
     settleMs: timing.settleMs,
     ...(profile?.doneTexts?.length ? { doneTexts: profile.doneTexts } : {}),
+    // 场景策略提示（设计 §5/§7 模块5）：profile.strategy 有则注入视觉定位 prompt，无则行为不变
+    ...(profile?.strategy?.length ? { scenarioStrategy: profile.strategy } : {}),
     onQuestion: makeAnswerRecorder(ctx),
     log: (message) => console.warn('[visual-answer] ' + message),
   });
@@ -503,11 +516,10 @@ export function buildActionTools(ctx) {
       // 不上抛（上抛会把整个 run 判 error）
       let answerResult;
       try {
-        // web 平台逐行作答整体不支持（设计 §7）：视觉模式只用通用门面方法，
-        // 不经过 device.tapEachRow 的响亮报错守卫——在工具入口统一拦截，
-        // 两种模式同口径，不做清单不留绕过路径。
+        // web 平台逐行作答由场景循环工具层承接（设计 §7 模块5）：视觉/selector 两模式
+        // 同口径在工具入口拦截，指引改用 web_form_flow（Web 快路径）或 auto_flow（通用引擎）。
         if (ctx.platform?.name === 'web') {
-          const message = 'web 平台暂不支持 tap_each_row（视觉/selector 模式均不支持；逐行作答引擎依赖 Android 列表控件语义，二期交付）';
+          const message = 'web 平台请使用 web_form_flow（表单/问卷自主作答快路径）或 auto_flow（通用跨端引擎）；tap_each_row 仅安卓可用（逐行作答引擎依赖 Android 列表控件语义）';
           return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: message }) }], details: { ok: false, error: message } };
         }
         if (!params.rows || !params.tap) {

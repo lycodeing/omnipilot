@@ -7,7 +7,7 @@
 //   - OpenHands：压缩是确定性系统组件，不是模型自觉 → 我们用**确定性摘要**（0 额外 LLM 轮次，
 //     结果可复现；UI 测试步骤语义窄，一行 "#12 tap_each_row ✓" 足够，不需要 LLM 总结）。
 //
-// 分段模型：调用方（bin/ask.js）每步结束时记录该步产生的消息数（delta），形成 stepCounts。
+// 分段模型：调用方（run-loop.js）每步结束时记录该步产生的消息数（delta），形成 stepCounts。
 //   段 k 的原文 = 倒数计 stepCounts 的尾部若干条消息。用 delta 而非绝对下标，跨多轮剪枝稳定。
 //   引擎步产生 0 条消息 → 空段（不出现在原文里，但出现在 digest 的一行结果里）。
 // 行为：段数 > keepSteps 时，删除最旧（段数-keepSteps）段的全部消息，
@@ -41,7 +41,7 @@ export function pruneStepHistory(messages, stepCounts, { keepSteps = 3, digest =
   return { removed, keptSteps: keepSteps, changed: true };
 }
 
-// 确定性"整体描述"构造（bin/ask.js 每步调一次）：进度 + 最近步骤行 + 断言计数。
+// 确定性"整体描述"构造（run-loop.js 每步调一次）：进度 + 最近步骤行 + 断言计数。
 // steps: recorder.stepsSince(0) 形状（{index,type,target,result,error}）；caseName/caseTotal 步数。
 export function buildStepDigest({ caseName, caseTotal, steps = [], assertions = [], vars = {}, datasets = null, keepLines = 8 } = {}) {
   const done = steps.length;
