@@ -17,7 +17,8 @@ test('questionnaire：identify/strategy/terminal/platforms/doneTexts 按设计 �
   assert.match(p.strategy[0], /先点开触发/);
   assert.match(p.strategy[1], /勿空点翻页/);
   assert.match(p.strategy[3], /已勾选.*勿再点/);
-  assert.deepEqual(p.terminal, { text: ['全部完成', '提交成功', '+50 积分'] });
+  // 终态只放完成页共性文案：中间页（提交成功后还有追评段）与 App 专有奖励文案不得入列
+  assert.deepEqual(p.terminal, { text: ['全部完成', '问卷已完成', '感谢参与'] });
   assert.deepEqual(p.platforms, ['web', 'android']);
   assert.deepEqual(p.doneTexts, ['提交', '下一部分', '完成']);
   // 既有时序字段不受影响（向后兼容）
