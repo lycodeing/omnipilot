@@ -357,6 +357,34 @@ describe('step DSL naming', () => {
     assert.equal(buildToolCall({ type: 'sleep' }), null);
   });
 
+  // —— autoFlow → auto_flow（场景循环工具层，设计 §4.1/§7；与 aiTapEach→tap_each_row 同模式）——
+  test('buildToolCall：autoFlow → auto_flow（goal 取步文本，until/maxRounds/scenario 透传）', () => {
+    assert.deepEqual(buildToolCall({ type: 'autoFlow', text: '完成这份产品体验问卷', until: 'text=全部完成', maxRounds: 30 }),
+      { tool: 'auto_flow', params: { goal: '完成这份产品体验问卷', until: 'text=全部完成', maxRounds: 30 } });
+    assert.deepEqual(buildToolCall({ type: 'autoFlow', text: '填表', scenario: 'form' }),
+      { tool: 'auto_flow', params: { goal: '填表', scenario: 'form' } });
+    // 缺省参数省略（compactParams）；maxRounds 钳制与 aiTapEach 同口径
+    assert.deepEqual(buildToolCall({ type: 'autoFlow', text: 'g' }), { tool: 'auto_flow', params: { goal: 'g' } });
+    assert.deepEqual(buildToolCall({ type: 'autoFlow', text: 'g', maxRounds: 0 }), { tool: 'auto_flow', params: { goal: 'g', maxRounds: 1 } });
+    assert.deepEqual(buildToolCall({ type: 'autoFlow', text: 'g', maxRounds: 7.9 }), { tool: 'auto_flow', params: { goal: 'g', maxRounds: 7 } });
+  });
+
+  test('autoFlow YAML 解析：参数行进 step 对象且无未知参数告警；ENGINE_TYPES 收录', async () => {
+    const c = parseCaseText('steps:\n  - autoFlow: 完成这份产品体验问卷\n    until: text=全部完成\n    maxRounds: 30\n');
+    assert.deepEqual(c.warnings, []);
+    assert.equal(c.steps[0].type, 'autoFlow');
+    assert.equal(c.steps[0].text, '完成这份产品体验问卷');
+    assert.equal(c.steps[0].until, 'text=全部完成');
+    // maxRounds 不在 NUMBER_KEYS（与 aiTapEach 同口径：原始字符串进 step，buildToolCall 负责 Number 化+钳制）
+    assert.equal(c.steps[0].maxRounds, '30');
+    assert.deepEqual(buildToolCall(c.steps[0]), { tool: 'auto_flow', params: { goal: '完成这份产品体验问卷', until: 'text=全部完成', maxRounds: 30 } });
+    const { ENGINE_TYPES } = await import('../src/session/case-steps.js');
+    assert.ok(ENGINE_TYPES.has('autoFlow'), 'autoFlow 必须是引擎直执行步（0 agent 往返）');
+    // 拼错参数行仍被 warnUnknownParams 守护
+    const bad = parseCaseText('steps:\n  - autoFlow: g\n    stopWhen: text=x\n');
+    assert.ok(bad.warnings.some((w) => w.includes('stopWhen')), 'autoFlow 不消费 stopWhen（那是 aiTapEach 的），应告警');
+  });
+
   test('aiWaitFor 解析为 wait 类型（带 timeout/text）', () => {
     const c = parseCaseText('steps:\n  - aiWaitFor: 页面显示加载完毕\n    timeout: 5000\n');
     assert.equal(c.steps[0].type, 'aiWaitFor');

@@ -29,10 +29,13 @@ import { planKey } from './plan-cache.js';
 import { ENGINE_TYPES, COORD_TYPES, buildToolCall } from './case-steps.js';
 import { waitSelectorFromText, resolveLoopPlan } from './case-loop.js';
 import { interpolate } from './case.js';
-import { LOCATE_DEGRADE_POLICY, MARATHON_MARKER_WAIT_MS } from '../device/locate-policy.js';
+import { LOCATE_DEGRADE_POLICY } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
 import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
+// 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
+// captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
+import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY } from './loop-primitives.js';
 
 // —— 命名常量 ——
 
@@ -67,9 +70,7 @@ const DEFAULT_LONG_PRESS_DURATION_MS = 800;
 // 批量接地截图压缩参数（一次看图为多目标预取坐标）
 const BATCH_GROUND_IMAGE_MAX_WIDTH = 720;
 const BATCH_GROUND_IMAGE_QUALITY = 70;
-// 随 prompt 附屏的通用压缩参数（降级/断言/续作/催答共用）
-const PROMPT_IMAGE_MAX_WIDTH = 540;
-const PROMPT_IMAGE_QUALITY = 70;
+// 随 prompt 附屏的通用压缩参数 PROMPT_IMAGE_MAX_WIDTH/QUALITY 已抽至 loop-primitives.js（顶部 import）
 // 批量接地回复无法解析时告警截取的字符数
 const UNPARSEABLE_REPLY_LOG_CHARS = 80;
 // 步骤标题在报告 steps[] 里的最大展示字符数
@@ -114,26 +115,7 @@ function makePlanKeyOf({ caseObj, device, ctx }) {
   });
 }
 
-/**
- * 截取当前屏幕并压缩为可随 prompt 附带的小图（省一轮模型调 screen 的往返）。
- * 任何失败（取图/压缩/模块加载）都返回 null，由调用方决定退回无图路径。
- * @param {object} device 设备句柄
- * @param {{ maxWidth: number, quality: number, preferPng?: boolean }} options 压缩参数
- *   （preferPng：判定输入图要落盘脱敏，强制 PNG——redactScreenshot 只解 PNG）
- * @returns {Promise<{ buffer: Buffer, data: string, mimeType: string, width: number, height: number } | null>}
- */
-async function captureCompressedScreen(device, { maxWidth, quality, preferPng = false }) {
-  try {
-    const { compressForContext } = await import('../image/png.js');
-    const screenshot = await device.screencap();
-    const compressed = await compressForContext(screenshot.buffer, { maxWidth, quality, preferPng });
-    // 压缩图尺寸随结果回传——绝对像素族模型回的是压缩图坐标，消费方须按
-    // 设备/压缩图 缩放比还原（与 locate-factory imageSize 同口径）。
-    return { buffer: compressed.buffer, data: compressed.buffer.toString('base64'), mimeType: compressed.mimeType, width: compressed.width, height: compressed.height };
-  } catch {
-    return null;
-  }
-}
+// captureCompressedScreen 已抽至 loop-primitives.js（顶部 import，行为不变）。
 
 /**
  * 同屏批量视觉接地（性能）：一次看图为"当前步 + 后续连续引擎 tap 步"预取多个目标坐标，
@@ -771,27 +753,17 @@ async function runMarathonLoop({ loopPlan, answer, promptText, device, session, 
     // 仅认"短回复含完成"（防长篇散文里 incidental 完成二字误判）；BLOCKED 同义结束。
     const selfDone = currentAnswer && currentAnswer.length <= SELF_DONE_MAX_ANSWER_LENGTH && /完成/i.test(currentAnswer);
     if (currentAnswer && (/BLOCKED/i.test(currentAnswer) || selfDone)) break;
-    // 确定性终止检测：终止标记元素已可见 → 任务完成，结束循环
-    if (marathonMarker) {
-      try {
-        const markerResult = await device.waitForElement(marathonMarker, { timeoutMs: MARATHON_MARKER_WAIT_MS });
-        if (markerResult?.appeared) break;
-      } catch { /* 检测失败继续催 */ }
-    }
+    // 确定性终止检测：终止标记元素已可见 → 任务完成，结束循环（原语见 loop-primitives.js）
+    if (marathonMarker && await waitUntilMarker(device, marathonMarker)) break;
     marathonRan = true;
     if (!flags.quiet) console.warn(`[warn] 马拉松步未完成（终止标记未满足），催促继续 ${resumeRound + 1}/${loopMaxRounds}`);
     // 每轮取新截图：题目推进后屏幕已变，步首旧图会误导模型
     const freshShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
     const freshImages = freshShot ? [{ type: 'image', data: freshShot.data, mimeType: freshShot.mimeType }] : [];
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
-    // 催促话术按形态分流：batch=true 用并行话术；false（显式缺省）= 逐个处理
-    // （避免把"依次逐个"类任务催成整屏并行点击）。
-    // 两形态共用护栏：① toggle 式下拉/弹层选项收起时不进 a11y 树，必须先展开再选，
-    //   并行点击触发与选项会点空（实测分页问卷 Q2 漏填绕路 ~55s）；② 翻页/提交前确认本页
-    //   必填已答完，被校验拦回（报错/停留原页）先补全再翻，勿重复空点翻页。
-    const nudgeText = loopBatch
-      ? `任务尚未完成（终止条件未满足）。继续执行：${promptText}\n（高效做法：一次 uitree 看清当前屏全部待处理项，然后**一轮并行 tap** 处理完本屏所有项，再滚动看下一屏；但下拉/弹层等状态控件须先点开触发、待选项展开后再选，切勿把触发与选项并行点击；翻页/提交前确认本页必填项均已作答，若出现必填报错或仍停留原页，先补全漏答题再翻页，不要重复空点翻页；若终止条件已满足回复”完成”，无法继续回复”BLOCKED: 原因”）`
-      : `任务尚未完成（终止条件未满足）。继续执行：${promptText}\n（逐个处理：每轮只处理**一个**待办项——先 uitree 看清当前屏，定位并操作下一项，完成即结束本轮回复；下拉/弹层先点开触发、待选项展开后再选下一项；翻页/提交前确认本页必填项均已作答，若出现必填报错或仍停留原页，先补全漏答题再翻页，不要重复空点翻页；需要看更多内容就滚动后下一轮再处理；若终止条件已满足回复”完成”，无法继续回复”BLOCKED: 原因”）`;
+    // 催促话术按形态分流（batch=true 并行 / false 逐个处理），文本与护栏见
+    // loop-primitives.js buildNudgeText（逐字节保持原实现，既有测试子串断言锁住）。
+    const nudgeText = buildNudgeText(loopBatch, promptText);
     await session.prompt(nudgeText, { images: freshImages });
     currentAnswer = lastAssistantText(session);
   }
