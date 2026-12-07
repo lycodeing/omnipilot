@@ -8,16 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProfile, PROFILE_NAMES } from '../src/device/profiles/index.js';
 
-test('内置 profile：questionnaire / form 可加载，只含时序参数', async () => {
+test('内置 profile：questionnaire / form 可加载，只含时序参数与场景知识字段', async () => {
   assert.ok(PROFILE_NAMES.includes('questionnaire'));
   assert.ok(PROFILE_NAMES.includes('form'));
   for (const name of PROFILE_NAMES) {
     const p = await loadProfile(name);
     assert.ok(Number.isFinite(p.settleMs), `${name}.settleMs 应为数字`);
     assert.ok(Number.isFinite(p.maxRounds), `${name}.maxRounds 应为数字`);
-    // 不得出现任何选择器类字段（rows/tap/stopWhen/selector…）
+    // 不得出现任何选择器类字段（rows/tap/stopWhen/selector…）；
+    // 场景知识字段（identify/strategy/terminal/platforms/doneTexts）为设计 §5 合法扩展。
     for (const k of Object.keys(p)) {
-      assert.ok(['settleMs', 'maxRounds', 'verifyColor', 'readyTimeoutMs'].includes(k), `profile 出现非法字段: ${k}`);
+      assert.ok(
+        ['settleMs', 'maxRounds', 'verifyColor', 'readyTimeoutMs', 'doneTexts', 'identify', 'strategy', 'terminal', 'platforms'].includes(k),
+        `profile 出现非法字段: ${k}`,
+      );
     }
   }
 });
