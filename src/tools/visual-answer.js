@@ -83,8 +83,8 @@ async function blueAt(device, pt, expect) {
   } catch { return true; } // 截图失败放行（不阻断作答）
 }
 
-function buildPrompt(coordHint, doneDesc) {
-  return [
+function buildPrompt(coordHint, doneDesc, scenarioStrategy = null) {
+  const lines = [
     '你是问卷自动作答引擎的视觉定位器。这是一张问卷页面截图。',
     '任务：找出第一道【未作答】的题目——它的选项组中没有任何被选中/高亮/变色的选项。',
     '若找到：只输出一个 JSON 对象 {"done":false,"scroll":false,"row":"<题干前20字>","option":"<你选定的选项文字>","bbox":[x1,y1,x2,y2]}，',
@@ -92,14 +92,22 @@ function buildPrompt(coordHint, doneDesc) {
     `若屏幕上所有题目都已作答、且能看到${doneDesc}：{"done":true,"scroll":false,"row":"","option":"","bbox":null}`,
     '若所有题目都已作答但没看到提交按钮、或屏幕上没有题目（需要滚动加载）：{"done":false,"scroll":true,"row":"","option":"","bbox":null}',
     '判定"未作答"看选项外观（无高亮/无填充色）；不要把题号"1/27"当成进度条。只输出 JSON，不要解释。',
-  ].join('\n');
+  ];
+  // 场景策略提示（profile.strategy，设计 §5）：有则附加在末尾，无则 prompt 逐字节不变。
+  // 共性知识走预设数据（下拉先展开再选/翻页前校验护栏等），不焊死在引擎话术里。
+  if (scenarioStrategy?.length) {
+    lines.push('场景策略（必须遵守）：\n' + scenarioStrategy.map((s) => '- ' + s).join('\n'));
+  }
+  return lines.join('\n');
 }
 
-// 主循环。deps: { device, chat, strategy, maxRounds, verify, verifyColor, settleMs, onQuestion, log }
+// 主循环。deps: { device, chat, strategy, maxRounds, verify, verifyColor, settleMs, onQuestion, log, scenarioStrategy, deadline }
 // strategy：coord registry 的 resolveStrategyForModel(modelCfg.family, modelCfg.name) 结果（toPixels/describeForPrompt）。
+// scenarioStrategy：profile.strategy 字符串数组（场景共性策略提示，可选；与坐标策略 strategy 是两回事）。
+// deadline：总时长闸绝对毫秒（0=不限；auto_flow 透传 --timeout 口径，步内也中断）。
 // 返回与 device.tapEachRow 同构：{ rounds, taps, verified, unverified, done, bottom, error, answers }
 export async function runVisualAnswer(deps) {
-  const { device, chat, strategy, maxRounds = 60, verify = true, verifyColor = 'auto', settleMs = 700, doneTexts = null, onQuestion = null, log = () => {} } = deps;
+  const { device, chat, strategy, maxRounds = 60, verify = true, verifyColor = 'auto', settleMs = 700, doneTexts = null, onQuestion = null, log = () => {}, scenarioStrategy = null, deadline = 0 } = deps;
   const result = { rounds: 0, taps: 0, verified: 0, unverified: 0, done: false, bottom: false, error: null, skipped: [], answers: [] };
   if (!chat) { result.error = '视觉模式需要模型配置（ASK_MODEL_*）'; return result; }
   if (!strategy) { result.error = '坐标策略缺失（modelCfg.family 无法识别），无法视觉定位'; return result; }
@@ -130,13 +138,14 @@ export async function runVisualAnswer(deps) {
   // 完成判定参考按钮：profile.doneTexts 可注入（如英文问卷 Submit/Next），
   // 缺省维持内置中文措辞——场景类型知识走 profile 数据，不焊死在 prompt 里
   const doneDesc = doneTexts?.length ? `完成判定参考按钮：${doneTexts.join('、')}` : '提交/下一页按钮（如"立即提交"）';
-  const prompt = buildPrompt(coordHint, doneDesc);
+  const prompt = buildPrompt(coordHint, doneDesc, scenarioStrategy);
   const size = await device.screenSize().catch(() => null);
   if (!size) { result.error = 'screenSize 获取失败，无法视觉定位'; return result; }
   let lastRow = '';
   let repeats = 0;
   for (let round = 1; round <= maxRounds; round++) {
     result.rounds = round;
+    if (deadline && Date.now() > deadline) { result.error = '超时间预算（deadline），提前收束'; return result; }
     let shot;
     try { shot = await device.screencap(); } catch (e) { result.error = `截屏失败: ${e?.message ?? e}`; return result; }
     let c;
