@@ -215,7 +215,7 @@ omnipilot run cases/s1-hotlist.yaml --yes
 bin/ask.js              CLI 入口
 src/device/             平台工厂 + 共享层（uitree/locate/cache/coord/profiles）+ android/ 实现
 src/session/            三层提示词装配、模型解析、会话持久化、用例装载
-src/tools/              26 个 agent 工具（感知/操作/环境/数据/MCP）
+src/tools/              28 个 agent 工具（感知/操作/环境/数据/场景/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器
 src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能

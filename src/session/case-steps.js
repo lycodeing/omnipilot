@@ -18,7 +18,7 @@ export const AGENT_TYPES = new Set(['ai', 'aiAct']);
 export const ASSERT_TYPES = new Set(['aiAssert']);
 export const QUERY_TYPES = new Set(['aiQuery']);
 export const WAIT_TYPES = new Set(['aiWaitFor']);
-export const ENGINE_TYPES = new Set(['aiTap', 'aiInput', 'aiLongPress', 'aiKeyboardPress', 'aiScroll', 'aiTapEach', 'launch', 'terminate', 'uiDump']);
+export const ENGINE_TYPES = new Set(['aiTap', 'aiInput', 'aiLongPress', 'aiKeyboardPress', 'aiScroll', 'aiTapEach', 'autoFlow', 'launch', 'terminate', 'uiDump']);
 // 坐标步（tap 带 {x,y}）：**默认禁用**，需用例顶层 allowCoords: true 或 CLI --allow-coords。
 // 依据 docs/DESIGN.md「禁止把坐标写进用例文件」——allowCoords 逃生口是**显式、可审计**的开关。
 // 未开启时坐标步报解析错（静默降级成 ai 任务会把坐标当自然语言喂给模型，导致点击未命中且无告警）。
@@ -83,6 +83,17 @@ const buildTapEachParams = (step) => compactParams({
   profile: step.profile ? String(step.profile) : undefined,
 });
 
+// autoFlow → auto_flow（场景循环工具层，设计 §4.1/§7）：goal 取步文本，
+// until/maxRounds/scenario 参数行透传（与 aiTapEach→tap_each_row 同模式）。
+const buildAutoFlowParams = (step) => compactParams({
+  goal: step.text,
+  scenario: step.scenario ? String(step.scenario) : undefined,
+  until: step.until || undefined,
+  maxRounds: step.maxRounds != null && Number.isFinite(Number(step.maxRounds))
+    ? Math.max(1, Math.trunc(Number(step.maxRounds)))
+    : undefined,
+});
+
 const TOOL_CALL_BUILDERS = {
   aiTap: (step) => ({ tool: 'tap', params: { target: step.text } }),
   aiInput: (step) => ({ tool: 'input', params: buildInputParams(step) }),
@@ -90,6 +101,7 @@ const TOOL_CALL_BUILDERS = {
   aiKeyboardPress: (step) => ({ tool: 'key', params: { name: step.keyName || step.text } }),
   aiScroll: (step) => ({ tool: 'scroll', params: buildScrollParams(step) }),
   aiTapEach: (step) => ({ tool: 'tap_each_row', params: buildTapEachParams(step) }),
+  autoFlow: (step) => ({ tool: 'auto_flow', params: buildAutoFlowParams(step) }),
   uiDump: (step) => ({ tool: 'ui_dump', params: compactParams({ path: step.path || undefined }) }),
   launch: (step) => ({ tool: 'launch', params: compactParams({ appId: step.appId || step.text, clean: step.clean != null ? coerce('clean', step.clean) : undefined }) }),
   terminate: (step) => ({ tool: 'terminate', params: { packageName: step.packageName || step.package || step.text } }),
