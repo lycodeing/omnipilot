@@ -10,6 +10,7 @@ import { buildActionTools, ENGINE_ONLY_TOOLS } from './action.js';
 import { buildEnvTools } from './env.js';
 import { buildDataTools } from './data.js';
 import { buildMcpTools } from './mcp.js';
+import { buildScenarioTools } from './scenario.js';
 import { createCachedLocate } from './locate-cache.js';
 
 function ensureLocateCache(ctx) {
@@ -20,7 +21,7 @@ function ensureLocateCache(ctx) {
   }
 }
 
-// 契约工具（26 个，§10 清单）：模型工具面 = 契约工具面。
+// 契约工具（28 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow）：模型工具面 = 契约工具面。
 // 引擎专用工具（point_tap，坐标点击）**不在此列**——它只服务 allowCoords 用例的引擎直执行步，
 // 注册给模型等于在模型侧放行像素坐标（DESIGN.md:978 禁止裸坐标）。见 buildEngineTools。
 export function buildTools(ctx) {
@@ -31,6 +32,7 @@ export function buildTools(ctx) {
     ...buildEnvTools(ctx),
     ...buildDataTools(ctx),
     ...buildMcpTools(ctx),
+    ...buildScenarioTools(ctx),
   ].filter((t) => !ENGINE_ONLY_TOOLS.has(t.name)).map((t) => withRecording(t, ctx));
 }
 
@@ -43,7 +45,7 @@ export function buildEngineTools(ctx) {
     .map((t) => withRecording(t, ctx));
 }
 
-// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6；操作含 tap_each_row 逐行批量点击）
+// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6）+ 场景循环工具层（设计 §7）auto_flow/web_form_flow
 export const EXPECTED_TOOLS = [
   // 感知
   'screen', 'uitree', 'locate', 'screen_diff', 'read',
@@ -53,6 +55,8 @@ export const EXPECTED_TOOLS = [
   'net_profile', 'net_status', 'wait_idle', 'wait_element', 'assert_no_crash', 'ui_dump',
   // 数据与扩展
   'data_extract', 'data_query', 'data_store', 'secret_get', 'sms_read', 'test_account',
+  // 场景循环（设计 §7：auto_flow 通用引擎 + web_form_flow Web 快路径）
+  'auto_flow', 'web_form_flow',
 ];
 
 function targetOf(params = {}) {

@@ -92,3 +92,54 @@ test('parseVisualReply 每次调用返回独立对象（invalid 不复用同一�
   a.row = 'mutated';
   assert.equal(b.row, '');
 });
+// —— 模块5：profile.strategy 注入视觉定位 prompt（有则附加，无则逐字节不变）——
+// runVisualAnswer 的 deps.scenarioStrategy 与坐标策略 strategy 是两回事：
+// 前者是场景共性策略提示（字符串数组），后者是 coord registry 策略对象。
+
+import { runVisualAnswer } from '../src/tools/visual-answer.js';
+import { encodePng } from '../src/image/png.js';
+import { resolveStrategyForModel } from '../src/device/coord/registry.js';
+
+function vaPng(w = 64, h = 128) {
+  const pixels = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < w * h; i++) { pixels[i * 3] = 200; pixels[i * 3 + 1] = 200; pixels[i * 3 + 2] = 200; }
+  return encodePng(w, h, pixels, 2);
+}
+
+function vaDevice() {
+  return {
+    screencap: async () => ({ buffer: vaPng(), size: { w: 64, h: 128 } }),
+    screenSize: async () => ({ w: 64, h: 128 }),
+    tap: async () => ({ ok: true, latencyMs: 1, error: null }),
+    scroll: async () => ({ scrolls: 1, changed: true }),
+  };
+}
+
+test('scenarioStrategy 有值：prompt 末尾附加「场景策略」段（逐条 - 前缀）', async () => {
+  const prompts = [];
+  const chat = async (p) => { prompts.push(p); return '{"done":true}'; };
+  const r = await runVisualAnswer({
+    device: vaDevice(), chat,
+    strategy: resolveStrategyForModel('', 'qwen2.5-vl-72b-instruct'),
+    maxRounds: 2, verify: false, settleMs: 1,
+    scenarioStrategy: ['下拉先展开再选', '翻页前确认必填已答完'],
+  });
+  assert.equal(r.done, true);
+  assert.match(prompts[0], /场景策略（必须遵守）：\n- 下拉先展开再选\n- 翻页前确认必填已答完/);
+});
+
+test('scenarioStrategy 缺省/空数组：prompt 与旧版逐字节一致（行为不变）', async () => {
+  const prompts = [];
+  const chat = async (p) => { prompts.push(p); return '{"done":true}'; };
+  const base = { device: vaDevice(), chat, strategy: resolveStrategyForModel('', 'qwen2.5-vl-72b-instruct'), maxRounds: 2, verify: false, settleMs: 1 };
+  await runVisualAnswer({ ...base });
+  await runVisualAnswer({ ...base, scenarioStrategy: [] });
+  await runVisualAnswer({ ...base, scenarioStrategy: null });
+  assert.equal(prompts.length, 3);
+  assert.ok(!prompts[0].includes('场景策略'), '缺省不得出现策略段');
+  assert.equal(prompts[0], prompts[1], '空数组与缺省逐字节一致');
+  assert.equal(prompts[0], prompts[2], 'null 与缺省逐字节一致');
+  // 旧版 prompt 锚点（首行与末行原话仍在，未被改写）
+  assert.match(prompts[0], /^你是问卷自动作答引擎的视觉定位器。/);
+  assert.match(prompts[0], /只输出 JSON，不要解释。$/);
+});

@@ -46,6 +46,9 @@ export const STEP_LABELS = {
   secret_get: '凭据读取',
   sms_read: '短信读取',
   test_account: '测试账号',
+  // —— 场景循环工具层（设计 §7，src/tools/scenario.js） ——
+  auto_flow: '自主流程',
+  web_form_flow: '表单作答',
   // —— ask.js 直记账步（非工具）：bin/ask.js sleep/net 分支、aiWaitFor 分支与 aiAssert 判定段 ——
   sleep: '等待',
   net: '切网',
@@ -67,4 +70,6 @@ export const ENGINE_STEP_TYPES = ['sleep', 'net', 'aiWaitFor', 'aiAssert', 'answ
 export const REPLAY_ACTION_TYPES = [
   'tap', 'point_tap', 'long_press', 'input', 'swipe', 'scroll',
   'key', 'launch', 'terminate', 'tap_each_row',
+  // 场景循环工具层：内部驱动 tap/input/scroll 的设备写动作（与 tap_each_row 同判据）
+  'auto_flow', 'web_form_flow',
 ];
