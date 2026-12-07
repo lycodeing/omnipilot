@@ -101,11 +101,13 @@ export function flattenNodes(nodes) {
   return out;
 }
 
-// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds) 序列 sha1 前 16 位
+// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds[, checked]) 序列 sha1 前 16 位。
+// checked 段仅 web 可勾选 role 节点携带（'true'/'false'/'mixed'）；无 checked 的节点
+// （Android 全部、web 非勾选控件）不追加该段——既有树的哈希值逐字节不变（向后兼容）。
 export function treeHash(nodes) {
   const h = createHash('sha1');
   for (const n of flattenNodes(nodes)) {
-    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}\u0002`);
+    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}${n.checked != null ? `\u0001${n.checked}` : ''}\u0002`);
   }
   return h.digest('hex').slice(0, 16);
 }
