@@ -555,7 +555,9 @@ async function acquireScreenSize({ getSize, target, treeError, missDumpDir }) {
 function extractHintMatch(flat, size, hintBounds, hintIdentity) {
   if (!hintBounds || !hintIdentity) return null;
   const node = nodeAtBounds(flat, hintBounds);
-  if (node && sameIdentity(node, hintIdentity) && inScreen(node.bounds, size, flat)) return node;
+  // 缓存命中只接受可点节点：历史缓存可能来自 label 文本（不可点），复用它会让
+  // input 点到 label、回读发现焦点已不在目标控件；此时回退策略链重新选可点控件。
+  if (node && node.clickable && sameIdentity(node, hintIdentity) && inScreen(node.bounds, size, flat)) return node;
   return null;
 }
 
@@ -578,14 +580,19 @@ function resolveWithinScope(flat, parsed) {
 }
 
 /**
- * 从候选节点中选出最终命中：先过 inScreen 过滤，再按「零面积排最后 + 面积最小优先」排序。
- * WebView 零面积节点放行后排最后（area=0），防止「最小面积优先」误选几何未知的节点。
+ * 从候选节点中选出最终命中：先过 inScreen 过滤，再按「零面积排最后 + 可点优先 +
+ * 面积最小」排序。WebView 零面积节点放行后排最后（area=0），防止「最小面积优先」
+ * 误选几何未知的节点；可点优先用于同一文本同时命中 label 文本节点与关联 input 的
+ * 场景——label 更小但不可点，点它会导致回读时焦点已不在目标控件。
  */
 function pickVisibleSmallest(nodes, size, flat) {
   return nodes.filter((node) => inScreen(node.bounds, size, flat)).sort((first, second) => {
     const firstZero = isZeroAreaBounds(first) ? 1 : 0;
     const secondZero = isZeroAreaBounds(second) ? 1 : 0;
     if (firstZero !== secondZero) return firstZero - secondZero; // 零面积排最后
+    const firstClickable = first.clickable ? 0 : 1;
+    const secondClickable = second.clickable ? 0 : 1;
+    if (firstClickable !== secondClickable) return firstClickable - secondClickable;
     return area(first.bounds) - area(second.bounds);
   })[0] ?? null;
 }

@@ -112,6 +112,42 @@ test('策略1 多命中：按面积最小优先', async () => {
   assert.deepEqual(r.bounds, [100, 500, 200, 600]);
 });
 
+test('同一文本同时命中 label 与关联 input 时优先可点控件', async () => {
+  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+  const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
+  const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
+  const locate = createLocator({
+    getTree: async () => ({ nodes: [label, input], hash: 'x', dumpMs: 0, fromCache: false }),
+    getSize: async () => ({ w: 1280, h: 800 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+    probeFile,
+  });
+  const r = await locate('text=用户名');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.bounds, input.bounds, 'label 更小但不可点，应选关联 input');
+  assert.equal(r.identity.resourceId, 'account');
+});
+
+test('hint 缓存来自不可点 label 时回退策略链，选关联 input', async () => {
+  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+  const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
+  const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
+  const locate = createLocator({
+    getTree: async () => ({ nodes: [label, input], hash: 'x', dumpMs: 0, fromCache: false }),
+    getSize: async () => ({ w: 1280, h: 800 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+    probeFile,
+  });
+  const r = await locate('text=用户名', {
+    hintBounds: label.bounds,
+    hintIdentity: { text: '用户名', contentDesc: '', resourceId: '', cls: 'web.text', clickable: false },
+  });
+  assert.equal(r.strategy, 'exact_text', '不可点 hint 不得复用');
+  assert.deepEqual(r.bounds, input.bounds);
+});
+
 test('hint 跨执行坐标缓存：bounds+identity 双重校验命中 → strategy=cache', async () => {
   const { locate } = makeLocator();
   const first = await locate('电子相册');
