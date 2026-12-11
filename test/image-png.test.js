@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
-import { decodePng, encodePng, downscale, shrinkPng } from '../src/image/png.js';
+import { decodePng, encodePng, downscale, shrinkPng, cropPng, resizePng } from '../src/image/png.js';
 
 // 造一张测试 PNG（w×h，RGBA，纯色+渐变，filter=0）
 function makePng(w, h, colorFn) {
@@ -147,7 +147,6 @@ test('decodePng：灰度（colorType=0）支持，bpp=1', () => {
 // → filterNone 的 pixels.copy sourceStart 越界抛错；shrinkPng/downscale 缩放灰度
 // 大图必炸（compressForContext 的 PNG 候选与 preferPng 路径都经过它）。
 
-// 造 w×h 灰度 PNG（colorType=0、filter 0），像素值由 fn(x,y) 给出
 function makeGrayPng(w, h, fn) {
   const raw = Buffer.alloc((w + 1) * h);
   for (let y = 0; y < h; y++) {
@@ -160,6 +159,28 @@ function makeGrayPng(w, h, fn) {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
     return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+  };
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function makeColorTypePng(width, height, pixels, colorType) {
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1;
+  const raw = Buffer.alloc(height * (width * bpp + 1));
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (width * bpp + 1);
+    pixels.copy(raw, rowStart + 1, y * width * bpp, (y + 1) * width * bpp);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = colorType;
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([len, body, crc]);
   };
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -214,4 +235,58 @@ test('compressForContext：灰度大图 preferPng 与缺省路径都不抛错（
   const auto = await compressForContext(png, { maxWidth: 540, quality: 70 });
   assert.ok(['png', 'jpeg'].includes(auto.format), `缺省路径应正常产出，实际 ${auto.format}`);
   assert.equal(auto.width, 300);
+});
+
+test('cropPng：越界区域透明补齐，输入 RGBA 像素保持原样', () => {
+  const png = makePng(2, 2, (x, y) => [x + y * 2, 10, 20, 200 + x]);
+  const decoded = decodePng(cropPng(png, { left: 1, top: 1, width: 2, height: 2 }));
+  assert.deepEqual([decoded.width, decoded.height], [2, 2]);
+  assert.deepEqual([...decoded.pixels], [3, 10, 20, 201, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+});
+
+test('cropPng：负坐标只保留交集，其余像素透明补齐', () => {
+  const png = makePng(2, 2, (x, y) => [x + y * 2, 10, 20, 200 + x]);
+  const decoded = decodePng(cropPng(png, { left: -1, top: -1, width: 2, height: 2 }));
+  assert.deepEqual([...decoded.pixels], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 20, 200]);
+});
+
+test('cropPng：全出界返回透明 RGBA，尺寸参数非正整数响亮失败', () => {
+  const png = makePng(2, 2, () => [1, 2, 3, 255]);
+  const decoded = decodePng(cropPng(png, { left: 8, top: 8, width: 2, height: 1 }));
+  assert.deepEqual([...decoded.pixels], [...Buffer.alloc(8)]);
+  for (const bounds of [{ left: 0, top: 0, width: 0, height: 1 }, { left: 0, top: 0, width: 1.5, height: 1 }, { left: 0, top: 0, width: 1, height: -1 }]) {
+    assert.throws(() => cropPng(png, bounds), /正整数/);
+  }
+});
+
+test('cropPng/resizePng：RGB 与灰度输入统一输出 RGBA', () => {
+  const rgb = makeColorTypePng(2, 1, Buffer.from([10, 20, 30, 40, 50, 60]), 2);
+  const gray = makeColorTypePng(1, 2, Buffer.from([25, 100]), 0);
+  assert.deepEqual([...decodePng(cropPng(rgb, { left: 1, top: 0, width: 1, height: 1 })).pixels], [40, 50, 60, 255]);
+  assert.deepEqual([...decodePng(resizePng(gray, { width: 1, height: 1 })).pixels], [63, 63, 63, 255]);
+});
+
+test('resizePng：2×2 到 1×1 双线性平均，RGBA 通道独立处理', () => {
+  const png = makePng(2, 2, (x, y) => [x * 100, y * 100, x * 40 + y * 60, x === y ? 0 : 200]);
+  const decoded = decodePng(resizePng(png, { width: 1, height: 1 }));
+  assert.deepEqual([...decoded.pixels], [50, 50, 50, 100]);
+});
+
+test('resizePng：直通 alpha——半透明异色像素各自保留 RGB，不做预乘或背景混合', () => {
+  const png = makePng(2, 1, (x) => x === 0 ? [200, 20, 40, 64] : [10, 180, 90, 128]);
+  const decoded = decodePng(resizePng(png, { width: 2, height: 1 }));
+  assert.deepEqual([...decoded.pixels], [200, 20, 40, 64, 10, 180, 90, 128]);
+});
+
+test('resizePng：任意目标正整数尺寸、同尺寸复制及非法尺寸拒绝', () => {
+  const png = makePng(2, 2, (x, y) => [x * 100, y * 100, 0, 255]);
+  const enlarged = decodePng(resizePng(png, { width: 3, height: 2 }));
+  assert.deepEqual([...enlarged.pixels], [
+    0, 0, 0, 255, 50, 0, 0, 255, 100, 0, 0, 255,
+    0, 100, 0, 255, 50, 100, 0, 255, 100, 100, 0, 255,
+  ]);
+  assert.deepEqual(decodePng(resizePng(png, { width: 2, height: 2 })).pixels, decodePng(png).pixels);
+  for (const size of [{ width: 0, height: 1 }, { width: 1, height: 1.2 }, { width: -1, height: 1 }, { width: Infinity, height: 1 }]) {
+    assert.throws(() => resizePng(png, size), /正整数/);
+  }
 });

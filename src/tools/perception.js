@@ -42,7 +42,10 @@ export function findAllBySelector(flat, sel) {
 }
 
 function nodeSummary(n) {
-  return { index: n.index, text: n.text, cls: n.cls, resourceId: n.resourceId, contentDesc: n.contentDesc, clickable: n.clickable, bounds: n.bounds, center: n.center };
+  // 密码节点：a11y text 有时是明文，进模型上下文/报告前必须掩码。
+  const text = n.password ? '\u2022'.repeat(String(n.text ?? '').length) : n.text;
+  const contentDesc = n.password ? '' : n.contentDesc;
+  return { index: n.index, text, cls: n.cls, resourceId: n.resourceId, contentDesc, clickable: n.clickable, bounds: n.bounds, center: n.center };
 }
 
 // 统一文本响应：content 放**紧凑** JSON（进模型上下文，缩进纯浪费 token：
@@ -75,14 +78,21 @@ export function buildPerceptionTools(ctx) {
     execute: async (_id, params) => {
       const shot = await device.screencap();
       const fg = await device.foreground().catch(() => null);
+      // 先遮罩再压缩：compressForContext 输出 JPEG，而 redactScreenshot 只能解码 PNG；
+      // 若先压缩，入档时的遮罩会静默失败，密码框明文直接进报告。
+      let rawBuffer = shot.buffer;
+      try {
+        const { redactScreenshotForDevice } = await import('../device/screenshot-redact.js');
+        rawBuffer = await redactScreenshotForDevice(rawBuffer, device);
+      } catch { /* 遮罩失败用原图（尽力而为） */ }
       // 进模型上下文的图压缩（§17）：540×1200 + JPEG(q70)，340KB→75KB（省 78%），
       // 模型对 JPEG 无感（能准确读出图内文章标题）。取证用原图仍由记账层单独落盘。
-      let data = shot.buffer;
+      let data = rawBuffer;
       let mimeType = 'image/png';
       let compressed = null;
       try {
         const { compressForContext } = await import('../image/png.js');
-        const r = await compressForContext(shot.buffer, { maxWidth: 540, quality: 70 });
+        const r = await compressForContext(rawBuffer, { maxWidth: 540, quality: 70 });
         data = r.buffer; mimeType = r.mimeType;
         compressed = `${r.width}x${r.height}.${r.format}`;
       } catch { /* 压缩失败则用原图，不阻断 */ }

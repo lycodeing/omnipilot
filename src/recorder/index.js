@@ -134,7 +134,9 @@ export class RunRecorder {
   // 随后把已完成的 run 覆盖回 status:'running' + _partial:true（已复现）。
   async _flushPartial() {
     if (this._finished) return;
-    if (this._partialWriting) {
+    // _partialWriting 是 Promise 哨兵（null=空闲）：显式与 null 比较，避免把 Promise
+    // 直接当布尔条件（S6544），语义与真假判断完全一致。
+    if (this._partialWriting !== null) {
       // 上一次还在写 → 标记待重试，等它结束再写
       this._partialPending = true;
       return;
@@ -369,7 +371,7 @@ export class RunRecorder {
       clearTimeout(this._partialTimer);
       this._partialTimer = null;
     }
-    if (this._partialWriting) {
+    if (this._partialWriting !== null) {
       try { await this._partialWriting; } catch { /* 忽略 */ }
     }
     for (let i = 0; i < this._steps.length; i++) {
