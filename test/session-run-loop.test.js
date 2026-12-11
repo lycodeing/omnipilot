@@ -703,3 +703,36 @@ test('特征：引擎步 ${var} 插值——rows/tap 等字符串字段同样生
   const doc = await recorder.finish(status);
   assert.equal(doc.steps[0].target, '点击热榜', '引擎步定位目标应已插值（target 取整段 step.text）');
 });
+
+// —— 评审修复：aiWaitFor web 不得以「页面稳定」冒充条件成立 ——
+// 旧实现：启发式 selector 失败 → webStableFallback 判页面稳定即通过。登录失败页/错误弹窗页
+// 同样稳定，于是假通过。现改为：树里找到条件的关键词证据才算成立；无证据判未确认（fail）。
+
+test('aiWaitFor(web)：页面稳定但条件证据不存在 → 终态 fail（不以稳定冒充通过）', async (t) => {
+  // dumpTree 返回一棵稳定但无「登录成功」字样的树；waitIdle 恒稳定（旧实现会因此假通过）
+  const stableTree = [{ index: 0, text: '账号或密码错误', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] }];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: stableTree, hash: 'stable', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-web-false-pass', steps: [{ type: 'aiWaitFor', text: '等待登录完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '无「登录」成功类证据时不得判通过（旧实现会假通过）');
+});
+
+test('aiWaitFor(web)：树里出现条件关键词 → pass（树证据确认成立）', async (t) => {
+  const tree = [{ index: 0, text: '登录成功，正在跳转', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] }];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: tree, hash: 'ok', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-web-pass', steps: [{ type: 'aiWaitFor', text: '等待登录完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+});

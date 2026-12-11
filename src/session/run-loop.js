@@ -37,6 +37,9 @@ import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
 import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY } from './loop-primitives.js';
 
+/** 异步等待（毫秒）：aiWaitFor 的轮询间隔与稳定窗口共用 */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+
 // —— 命名常量 ——
 
 // 非幂等/敏感工具：其调用被整段回放会在错误时机重复副作用或拿不到当次数据，
@@ -558,30 +561,38 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
     : null;
   // 从散文抽出的 selector 只是启发式猜测（「等待登录完成」会抽出「登录」，
-  // 它其实是状态描述而非元素），等不到时要回落页面稳定判定，不能直接判失败。
+  // 它其实是状态描述而非元素），等不到时要回落**语义判定**，不能直接判失败。
   const heuristicSelector = explicitSelector ? null : waitSelectorFromText(stepText);
   let failed;
-  // Web 页面稳定兜底。「稳定」不等于「目标页已就绪」：刚点完菜单时树稳定在旧页面，
-  // waitIdle 两次 dump 一致就返回 true。所以先观察一个窗口内 hash 是否变化过，
-  // 变化过才继续等稳定，整个窗口没变则视为已在目标页。
-  const webStableFallback = async () => {
-    const settleWindowMs = Math.min(2500, Math.max(600, Math.round(timeoutMs * 0.12)));
-    try {
-      const before = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
-      await sleep(settleWindowMs);
-      const after = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
-      if (before !== null && after !== null && before !== after) {
-        const remain = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - settleWindowMs);
-        let stable = false;
-        try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs: remain })); } catch { /* 超时按未稳定 */ }
-        return stable;
-      }
-      let stable = false;
-      try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs: Math.max(MIN_ELEMENT_WAIT_MS, Math.round(timeoutMs * 0.3)) })); } catch { /* ignore */ }
-      return stable;
-    } catch {
-      return false;
-    }
+  const startedAt = Date.now();
+  const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
+  // Web 条件确认（确定性树证据，不烧 token）：
+  // 「页面稳定」不等于「条件成立」——登录失败页、错误弹窗页同样稳定。因此不再用
+  // 稳定冒充成立，而是把条件里的**可见证据**拿到树里核对：
+  //   - 引号短语（「登录成功」）或 ≤8 字中文关键词命中 text/contentDesc/placeholder
+  //   - 否定/消失类条件（消失/关闭/不可见/移除）要求关键词在树里**不存在**
+  // 关键词抽不出（纯状态描述、无字面证据）时，返回 inconclusive（null），
+  // 交给上层判「未能确认」，而不是误判通过。
+  const webEvidenceCheck = async () => {
+    let tree;
+    try { tree = await device.dumpTree({ fresh: true }); } catch { return null; }
+    const flat = flattenNodes(tree?.nodes);
+    const hay = (n) => `${n.text ?? ''} ${n.contentDesc ?? ''} ${n.placeholder ?? ''}`;
+    const quoted = [...String(stepText ?? '').matchAll(/[「」""'''"']([^「」""'''"']{2,10})[「」""'''"']/g)].map((m) => m[1].trim()).filter(Boolean);
+    const keywords = quoted.length
+      ? quoted
+      : String(stepText ?? '').replace(/[「」""'''"'，。？！、：；\s]/g, ' ').split(/\s+/)
+        .map((w) => w.replace(/^(等待|等)/, '').replace(/(出现|加载|显示|可见|完成|就绪|成功|失败|如下|页面|界面)$/g, ''))
+        .filter((w) => w.length >= 2 && w.length <= 8);
+    const present = (kw) => flat.some((n) => hay(n).includes(kw));
+    const negative = /消失|不见|隐藏|关闭|移除|不可见|不存在/.test(String(stepText ?? ''));
+    const hits = keywords.filter(present);
+    const misses = keywords.filter((kw) => !present(kw));
+    if (!keywords.length) return null; // 无字面证据：无法确定性确认
+    // 否定类：所有关键词都不在树里 → 条件成立；仍在 → 未成立
+    if (negative) return { ok: misses.length === keywords.length, evidence: { keywords, hits, misses } };
+    // 正向类：至少一个关键词出现 → 成立（保留既有「命中即可信」口径，避免整句匹配过严）
+    return { ok: hits.length > 0, evidence: { keywords, hits, misses } };
   };
   if (explicitSelector) {
     const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector: explicitSelector, timeoutMs, foldForGateway });
@@ -590,19 +601,30 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${explicitSelector}，视觉确认 ${confirmRounds} 轮）`);
   } else if (heuristicSelector) {
-    // 猜测 selector 只分 40% 预算，剩余预算交给稳定判定：猜错（如把「登录完成」
-    // 抽成「登录」）也能靠页面已稳定的信号通过。
+    // 猜测 selector 只分 40% 预算：猜错（「等登录完成」抽成「登录」）后走语义判定。
     const guessBudget = Math.min(timeoutMs, Math.round(timeoutMs * 0.4));
     const { confirmed } = await waitForElementWithVisualConfirm({ device, session, selector: heuristicSelector, timeoutMs: guessBudget, foldForGateway });
     let ok = confirmed;
     if (!ok) {
       if (platform?.name === 'web') {
-        ok = await webStableFallback();
-        if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」猜测元素「${heuristicSelector}」未出现，且页面未在预算内稳定（web 树判定）`);
+        // Web：用树证据核对条件，绝不以「页面稳定」冒充成立。轮询到预算耗尽或证据成立。
+        const deadline = Date.now() + remainingMs();
+        let verdict = null;
+        do {
+          verdict = await webEvidenceCheck();
+          if (verdict?.ok) { ok = true; break; }
+          await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
+          try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+        } while (Date.now() < deadline);
+        // 树里既无关键词证据、又非确定的「不成立」（inconclusive）→ 单独标未确认，不冒充通过。
+        if (!ok && verdict === null) {
+          if (!flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认`);
+        } else if (!ok && !flags.quiet) {
+          console.warn(`[warn] aiWaitFor「${stepText}」条件证据未出现（web 树判定，关键词 ${JSON.stringify(verdict?.evidence?.misses ?? [])} 未命中）`);
+        }
       } else {
         const restBudget = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - guessBudget);
-        const vlm = await waitForWithVlmFallback({ stepText, device, session, timeoutMs: restBudget, foldForGateway, flags });
-        ok = vlm;
+        ok = await waitForWithVlmFallback({ stepText, device, session, timeoutMs: restBudget, foldForGateway, flags });
         if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」元素「${heuristicSelector}」与 VLM 判定均未满足`);
       }
     }
@@ -610,13 +632,24 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     handle.end({ result: ok ? 'ok' : 'failed' });
     attachStepShot(handle.index);
   } else if (platform?.name === 'web') {
-    // web 无 selector：确定性树稳定判定，不做 VLM 截图轮询（设计 §4.1——
-    // 轮询烧 token 是 Midscene 反面教材；web a11y dump ~100ms 级，树信号足够）。
-    const stable = await webStableFallback();
-    failed = !stable;
-    handle.end({ result: stable ? 'ok' : 'failed' });
+    // web 无 selector：同样以**树证据**核对条件，不以「页面稳定」冒充通过。
+    // 轮询期间失效树缓存（TTL 4s），否则会一直读同一棵旧树。
+    const deadline = Date.now() + timeoutMs;
+    let ok = false;
+    let verdict = null;
+    do {
+      verdict = await webEvidenceCheck();
+      if (verdict?.ok) { ok = true; break; }
+      await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
+      try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+    } while (Date.now() < deadline);
+    failed = !ok;
+    handle.end({ result: ok ? 'ok' : 'failed' });
     attachStepShot(handle.index);
-    if (!stable && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」页面未在预算内稳定（web 树判定）`);
+    if (!ok && !flags.quiet) {
+      if (verdict === null) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认（web 树判定）`);
+      else console.warn(`[warn] aiWaitFor「${stepText}」条件证据在预算内未出现（web 树判定）`);
+    }
   } else {
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
     const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
