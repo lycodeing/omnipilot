@@ -121,13 +121,18 @@ export async function inputText({ page, getSize, onActionSent = null }, bounds, 
       return { value, isPassword, coversPoint };
     }, [x, y]);
     if (readInfo == null) return { ok: false, readBack: null, error: '回读失败：焦点不在输入控件上' };
-    if (!readInfo.coversPoint) return { ok: false, readBack: null, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     const readBack = readInfo.isPassword ? '•'.repeat(readInfo.value.length) : readInfo.value;
-    const ok = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    const valueMatches = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    // 值已正确写入时以「值」为准判成功：焦点可能被页面脚本转到包装层，
+    // 判失败会让 agent 重输覆盖已填内容。
+    if (!readInfo.coversPoint && valueMatches) {
+      return { ok: true, readBack, error: null, warning: '焦点落点与目标不完全一致，但回读值与预期一致' };
+    }
+    if (!readInfo.coversPoint) return { ok: false, readBack, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     return {
-      ok,
+      ok: valueMatches,
       readBack,
-      error: ok ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
+      error: valueMatches ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
     };
   } catch (error) {
     return { ok: false, readBack: null, error: String(error?.message ?? error) };

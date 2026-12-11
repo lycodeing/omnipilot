@@ -559,11 +559,27 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
   // 它其实是状态描述而非元素），等不到时要回落页面稳定判定，不能直接判失败。
   const heuristicSelector = explicitSelector ? null : waitSelectorFromText(stepText);
   let failed;
-  // Web 页面稳定兜底：确定性树稳定（不做 VLM 轮询，设计 §4.1）
+  // Web 页面稳定兜底。「稳定」不等于「目标页已就绪」：刚点完菜单时树稳定在旧页面，
+  // waitIdle 两次 dump 一致就返回 true。所以先观察一个窗口内 hash 是否变化过，
+  // 变化过才继续等稳定，整个窗口没变则视为已在目标页。
   const webStableFallback = async () => {
-    let stable = false;
-    try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs })); } catch { /* 超时按未稳定 */ }
-    return stable;
+    const settleWindowMs = Math.min(2500, Math.max(600, Math.round(timeoutMs * 0.12)));
+    try {
+      const before = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
+      await sleep(settleWindowMs);
+      const after = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
+      if (before !== null && after !== null && before !== after) {
+        const remain = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - settleWindowMs);
+        let stable = false;
+        try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs: remain })); } catch { /* 超时按未稳定 */ }
+        return stable;
+      }
+      let stable = false;
+      try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs: Math.max(MIN_ELEMENT_WAIT_MS, Math.round(timeoutMs * 0.3)) })); } catch { /* ignore */ }
+      return stable;
+    } catch {
+      return false;
+    }
   };
   if (explicitSelector) {
     const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector: explicitSelector, timeoutMs, foldForGateway });

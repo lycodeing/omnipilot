@@ -106,9 +106,17 @@ export function withRecording(tool, ctx) {
         }
         try {
           if (tool.name === 'screen' && res?.content?.[0]?.type === 'image') {
-            // 与动作后截图链同源：screen 工具直接返回的 image 也要按缓存树 password 节点遮罩后再入档，
-            // 否则 secret 输入后模型调 screen 取证会把密码框明文带进报告截图。
-            recorder.attachScreenshot(handle.index, await redactShot(Buffer.from(res.content[0].data, 'base64'), ctx));
+            // screen 返回的是压缩图（可能是 JPEG），无法遮罩；重新 screencap 取原始 PNG 入档
+            const screenStep = handle.index;
+            const chain = (async () => {
+              try {
+                const shot = await ctx.device.screencap();
+                recorder.attachScreenshot(screenStep, await redactShot(shot.buffer, ctx));
+              } catch {
+                recorder.attachScreenshot(screenStep, await redactShot(Buffer.from(res.content[0].data, 'base64'), ctx));
+              }
+            })();
+            recorder.trackPending?.(chain);
           } else if (!denied) {
             // 报告截图**全覆盖**：每个工具步都留终态截图——失败步的截图
             // 恰是诊断依据，只读工具（read/uitree/wait_element）的截图则是"决策当时画面"的证据。取证截图移出关键路径
