@@ -458,7 +458,8 @@ export function buildActionTools(ctx) {
       },
       buildResponse: (locate, deviceResult) => ({
         content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
-        details: { ok: deviceResult.ok, locate },
+        // error 带进 details，否则上层只记成笼统的 "failed"，诊断信息丢失
+        details: { ok: deviceResult.ok, locate, error: deviceResult.error ?? null },
       }),
     }),
   });

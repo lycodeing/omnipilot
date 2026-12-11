@@ -402,6 +402,8 @@ describe('wait selector', () => {
     assert.equal(waitSelectorFromText('等「加载完毕」出现'), '加载完毕', '引号文本 → 裸文本（device 层 auto 链）');
     assert.equal(waitSelectorFromText('等 热榜 加载'), '热榜');
     assert.equal(waitSelectorFromText('等待“提交成功”显示'), '提交成功');
+    // 「等待」必须优先于「等」：否则「等待登录完成」会被抽成「待登录」。
+    assert.equal(waitSelectorFromText('等待登录完成'), '登录');
   });
 
   test('waitSelectorFromText：抽象描述 → null（退回等树稳定）', async () => {

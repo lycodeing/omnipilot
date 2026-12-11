@@ -156,7 +156,9 @@ test('run/ask/doctor/probe-family：未知平台在 CDP/ADB 探测前失败', ()
     ['doctor', '--device', '--platform', 'NoSuch'],
     ['doctor', '--probe-family', '--platform', 'NoSuch'],
   ]) {
-    const result = spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8', timeout: 10_000 });
+    // 全量测试并行时 node 启动/加载可能被拖慢，10s 会偶发超时；这里只验证快速失败，
+    // 给足进程启动预算即可（真实未知平台路径仍是同步 fail，不会等设备发现）。
+    const result = spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8', timeout: 30_000 });
     assert.equal(result.status, 2, `${args[0]}: ${result.stderr}`);
     assert.match(`${result.stdout}\n${result.stderr}`, /未知平台/);
     assert.equal(existsSync(marker), false, `${args[0]} 不得触发发现`);
