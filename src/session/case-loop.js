@@ -42,7 +42,8 @@ export function waitSelectorFromText(text) {
   const quoted = /[「“"']([^」”"']{1,40})[」”"']/.exec(t);
   if (quoted) return quoted[1]; // 裸文本（device 层 auto 链：精确→包含）
   // 形如 '等 XXX 出现' / '等 XXX 加载' / 'XXX 可见'
-  const m = /(?:等|等待)\s*([^\s，。]{1,30}?)\s*(?:出现|加载|显示|可见|就绪|完成)/.exec(t);
+  // 「等待」必须排在「等」前，否则「等待登录完成」会被捕获成「待登录」。
+  const m = /(?:等待|等)\s*([^\s，。]{1,30}?)\s*(?:出现|加载|显示|可见|就绪|完成)/.exec(t);
   if (m) {
     const kw = m[1].replace(/^(页面|界面|列表|元素)/, '').trim();
     if (kw) return kw; // 裸文本（device 层 auto 链）

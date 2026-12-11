@@ -552,21 +552,49 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
   const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
   const timeoutMs = Number(step.timeout) || DEFAULT_WAIT_TIMEOUT_MS;
   const quietLevel = step.quiet != null ? Number(step.quiet) : DEFAULT_WAIT_QUIET;
-  const selector = (step.selector && String(step.selector).trim())
+  const explicitSelector = (step.selector && String(step.selector).trim())
     ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
-    : waitSelectorFromText(stepText);
+    : null;
+  // 从散文抽出的 selector 只是启发式猜测（「等待登录完成」会抽出「登录」，
+  // 它其实是状态描述而非元素），等不到时要回落页面稳定判定，不能直接判失败。
+  const heuristicSelector = explicitSelector ? null : waitSelectorFromText(stepText);
   let failed;
-  if (selector) {
-    const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway });
+  // Web 页面稳定兜底：确定性树稳定（不做 VLM 轮询，设计 §4.1）
+  const webStableFallback = async () => {
+    let stable = false;
+    try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs })); } catch { /* 超时按未稳定 */ }
+    return stable;
+  };
+  if (explicitSelector) {
+    const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector: explicitSelector, timeoutMs, foldForGateway });
     failed = !confirmed;
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
-    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${confirmRounds} 轮）`);
+    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${explicitSelector}，视觉确认 ${confirmRounds} 轮）`);
+  } else if (heuristicSelector) {
+    // 猜测 selector 只分 40% 预算，剩余预算交给稳定判定：猜错（如把「登录完成」
+    // 抽成「登录」）也能靠页面已稳定的信号通过。
+    const guessBudget = Math.min(timeoutMs, Math.round(timeoutMs * 0.4));
+    const { confirmed } = await waitForElementWithVisualConfirm({ device, session, selector: heuristicSelector, timeoutMs: guessBudget, foldForGateway });
+    let ok = confirmed;
+    if (!ok) {
+      if (platform?.name === 'web') {
+        ok = await webStableFallback();
+        if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」猜测元素「${heuristicSelector}」未出现，且页面未在预算内稳定（web 树判定）`);
+      } else {
+        const restBudget = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - guessBudget);
+        const vlm = await waitForWithVlmFallback({ stepText, device, session, timeoutMs: restBudget, foldForGateway, flags });
+        ok = vlm;
+        if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」元素「${heuristicSelector}」与 VLM 判定均未满足`);
+      }
+    }
+    failed = !ok;
+    handle.end({ result: ok ? 'ok' : 'failed' });
+    attachStepShot(handle.index);
   } else if (platform?.name === 'web') {
     // web 无 selector：确定性树稳定判定，不做 VLM 截图轮询（设计 §4.1——
     // 轮询烧 token 是 Midscene 反面教材；web a11y dump ~100ms 级，树信号足够）。
-    let stable = false;
-    try { ({ stable } = await device.waitIdle({ quiet: quietLevel, timeoutMs })); } catch { /* 超时按未稳定 */ }
+    const stable = await webStableFallback();
     failed = !stable;
     handle.end({ result: stable ? 'ok' : 'failed' });
     attachStepShot(handle.index);

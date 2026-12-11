@@ -239,3 +239,74 @@ export async function key(page, name) {
     return { ok: false, error: String(error?.message ?? error) };
   }
 }
+function fileNameOf(filePath) {
+  const parts = String(filePath).split(/[\/]/);
+  return parts[parts.length - 1] || null;
+}
+
+/**
+ * upload.apply：把本地文件塞进页面的 input[type=file]（Playwright setInputFiles）。
+ * 原生文件选择框是系统对话框，VLM 点不到，只能走 DOM 层。
+ * 定位策略按顺序尝试：spec.css → spec.label（按可见标签文本找最近的含 file-input 容器）
+ * → 页面第一个 input[type=file]。
+ * 用 label 时必须取「最小容器」：祖先容器也含同一段文本，会把多张图塞进第一个框。
+ * @param {string|object} selectors - 选择器字符串，或 {css?, label?, within?}
+ * @param {string} filePath - 本地文件绝对路径
+ * @param {object} page - Playwright page
+ * @returns {Promise<{ok:boolean,error:string|null,fileName:string|null}>}
+ */
+export const upload = {
+  async apply(selectors, filePath, page) {
+    const spec = typeof selectors === 'string' ? { css: selectors } : (selectors || {});
+
+    // 1) 显式 CSS 选择器
+    if (spec.css) {
+      try {
+        const locator = page.locator(spec.css);
+        if (await locator.count().catch(() => 0)) {
+          await locator.setInputFiles(filePath, { timeout: 15000 });
+          return { ok: true, error: null, fileName: fileNameOf(filePath) };
+        }
+      } catch { /* 落到下一策略 */ }
+    }
+
+    // 2) 按标签文本：用 TreeWalker 找到文本节点的最小含 file-input 祖先容器，
+    //    只对该容器内的 input 设置文件。scope 可选（within 选择器）。
+    if (spec.label) {
+      try {
+        const scope = spec.within ? page.locator(spec.within) : page.locator('body');
+        const handle = await scope.evaluateHandle((root, label) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (!node.textContent || !node.textContent.includes(label)) continue;
+            let el = node.parentElement;
+            while (el && el !== root.parentElement) {
+              const input = el.querySelector('input[type=file]');
+              if (input) return input;
+              el = el.parentElement;
+            }
+          }
+          return null;
+        }, spec.label);
+        const element = handle.asElement();
+        if (element) {
+          await element.setInputFiles(filePath, { timeout: 15000 });
+          return { ok: true, error: null, fileName: fileNameOf(filePath) };
+        }
+      } catch { /* 落到兜底 */ }
+    }
+
+    // 3) 兜底：页面第一个 file input
+    try {
+      const locator = page.locator('input[type=file]').first();
+      if (!(await locator.count().catch(() => 0))) {
+        return { ok: false, error: '未找到可用的文件输入控件', fileName: null };
+      }
+      await locator.setInputFiles(filePath, { timeout: 15000 });
+      return { ok: true, error: null, fileName: fileNameOf(filePath) };
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error), fileName: null };
+    }
+  },
+};
