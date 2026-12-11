@@ -4,6 +4,36 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## v0.3.0 — 2026-12-11
+
+微信小程序平台接入，并在合并 Web 平台后统一修复功能评审发现的问题。
+
+### 新功能
+
+- **微信小程序平台**：新增 `miniprogram` 设备平台，基于开发者工具 CDP 三 target
+  （IDE 顶层窗 / `__pageframe__` 渲染层 / appservice 逻辑层）实现 DOM 感知、
+  CSS 视口坐标动作、tabBar 解析、滚动策略、输入回读与截图空间换算。
+- **CLI/runtime 调度**：`--device cdp:host:port`、按规范化 runtimeKey 独占锁；
+  单项目串行，只有不同 CDP 端点才形成独立 runtime；`--parallel` 按归一化资源数校验。
+- **报告接入**：小程序 run 复用既有报告链路，覆盖操作截图、定位命中与断言证据。
+
+### 修复
+
+- 功能性评审 29 项：并发写动作串行化、同路由多页面 target 选择、逻辑层导航
+  超时重放、`wait_idle` 逻辑层网络、缓存路由校验、`switchTab`/`reLaunch` 语义、
+  appservice target 重发现、实时视口吸附、滚动落点、零高度视口、data 字段脱敏、
+  tabBar 去重、class/index selector。
+- Android/跨平台：零面积 WebView 不再点 `[0,0]`、VLM point `center` 可直接点击、
+  `wm size` Override 优先、uia2 预算、截图先脱敏再压缩、dump 前导行、写命令断连不重放、
+  `terminate` 退出码、offline 设备快速失败、密码文本掩码、`treeHash` 状态字段、
+  `screen_diff` fresh dump、`aiWaitFor` 终态、密码输入 secret 登记、ask 设备清理。
+
+### 质量
+
+- 合并后全量测试 1381 个：1352 通过，0 失败，29 跳过（既有 skip）。
+- 合并前 SonarQube 扫描 0 Bug / 0 Vulnerability / 0 Code Smell；合并新增的 Web 代码
+  需在 CI 另行复扫。
+
 ## v0.2.1 — 2026-12-07
 
 修复批次 + 场景循环工具层。全量评审（bug/健壮性双镜头）→ 修复 → 3 轮开发评审循环
