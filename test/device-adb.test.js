@@ -119,3 +119,24 @@ test('shell 默认仍返回 stdout 字符串（向后兼容既有调用点）', 
   const adb = new Adb({ serial: 's', exec });
   assert.equal(await adb.shell('echo hello'), 'hello');
 });
+
+test('ensureConnected：offline 设备快速失败，不返回可用连接', async () => {
+  const exec = async (args) => {
+    if (args.includes('get-state')) return { code: 1, stdout: 'offline', stderr: '' };
+    return { code: 0, stdout: 'connected', stderr: '' };
+  };
+  const adb = new Adb({ serial: '10.0.0.1:5555', exec });
+  await assert.rejects(adb.ensureConnected(), /设备未就绪|offline/);
+});
+
+test('写命令 retryOnDisconnect=false：断连后不得重放', async () => {
+  const calls = [];
+  const exec = async (args) => {
+    calls.push(args.join(' '));
+    return { code: 1, stdout: 'error: device offline', stderr: '' };
+  };
+  const adb = new Adb({ serial: 's', exec });
+  await adb.shell('input tap 1 1', { retryOnDisconnect: false });
+  assert.equal(calls.length, 1, '写命令只允许执行一次');
+  assert.ok(!calls.some((call) => call.includes('reconnect') || call.includes('connect ')), '断连后不得自动重连重试');
+});

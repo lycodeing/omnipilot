@@ -67,3 +67,11 @@ test('stats：dumps/hits/misses/dirtyResets', () => {
   assert.notEqual(c.stats(), c.stats(), '每次返回副本');
   t += 1;
 });
+
+test('peek(route)：路由不一致时视为 miss，避免跨页读旧树', () => {
+  const c = new TreeCache({ now: () => 0 });
+  c.set({ nodes: [], hash: 'h', route: 'pages/a/index' });
+  assert.ok(c.peek('pages/a/index'), '同路由命中');
+  assert.equal(c.peek('pages/b/index'), null, '不同路由不得命中');
+  assert.ok(c.peek(), '不传 route 保持旧行为');
+});

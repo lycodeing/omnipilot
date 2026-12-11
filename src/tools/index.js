@@ -69,14 +69,9 @@ function targetOf(params = {}) {
 // 把凭据图像面填灰。无缓存树 / 遮罩失败一律用原图（尽力而为，不额外 dump、不阻断取证）。
 async function redactShot(buf, ctx) {
   try {
-    const cached = ctx.device.cachePeek?.();
-    if (cached?.nodes) {
-      const { redactScreenshot } = await import('../device/screenshot-redact.js');
-      const { flattenNodes } = await import('../device/uitree.js');
-      return redactScreenshot(buf, flattenNodes(cached.nodes));
-    }
-  } catch { /* 遮罩失败用原图（尽力而为） */ }
-  return buf;
+    const { redactScreenshotForDevice } = await import('../device/screenshot-redact.js');
+    return redactScreenshotForDevice(buf, ctx.device);
+  } catch { return buf; /* 遮罩失败用原图（尽力而为） */ }
 }
 
 // 记账包装：不动工具自身逻辑，只在外层记 step（§14.1）
@@ -106,17 +101,15 @@ export function withRecording(tool, ctx) {
         }
         try {
           if (tool.name === 'screen' && res?.content?.[0]?.type === 'image') {
-            // screen 返回的是压缩图（可能是 JPEG），无法遮罩；重新 screencap 取原始 PNG 入档
-            const screenStep = handle.index;
-            const chain = (async () => {
-              try {
-                const shot = await ctx.device.screencap();
-                recorder.attachScreenshot(screenStep, await redactShot(shot.buffer, ctx));
-              } catch {
-                recorder.attachScreenshot(screenStep, await redactShot(Buffer.from(res.content[0].data, 'base64'), ctx));
-              }
-            })();
-            recorder.trackPending?.(chain);
+            // screen 返回的是压缩图（可能是 JPEG），无法遮罩；重新 screencap 取原始 PNG 入档。
+            // 同步入档（不甩后台）：screen 是取证工具，截图缺失会让报告缺证；失败退回返回值遮罩。
+            try {
+              const shot = typeof ctx.device?.screencap === 'function'
+                ? await ctx.device.screencap().catch(() => null)
+                : null;
+              const raw = shot?.buffer ?? Buffer.from(res.content[0].data, 'base64');
+              recorder.attachScreenshot(handle.index, await redactShot(raw, ctx));
+            } catch { /* 取证失败不影响动作 */ }
           } else if (!denied) {
             // 报告截图**全覆盖**：每个工具步都留终态截图——失败步的截图
             // 恰是诊断依据，只读工具（read/uitree/wait_element）的截图则是"决策当时画面"的证据。取证截图移出关键路径

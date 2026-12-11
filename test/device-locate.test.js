@@ -112,6 +112,42 @@ test('策略1 多命中：按面积最小优先', async () => {
   assert.deepEqual(r.bounds, [100, 500, 200, 600]);
 });
 
+test('同一文本同时命中 label 与关联 input 时优先可点控件', async () => {
+  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+  const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
+  const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
+  const locate = createLocator({
+    getTree: async () => ({ nodes: [label, input], hash: 'x', dumpMs: 0, fromCache: false }),
+    getSize: async () => ({ w: 1280, h: 800 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+    probeFile,
+  });
+  const r = await locate('text=用户名');
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.bounds, input.bounds, 'label 更小但不可点，应选关联 input');
+  assert.equal(r.identity.resourceId, 'account');
+});
+
+test('hint 缓存来自不可点 label 时回退策略链，选关联 input', async () => {
+  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+  const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
+  const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
+  const locate = createLocator({
+    getTree: async () => ({ nodes: [label, input], hash: 'x', dumpMs: 0, fromCache: false }),
+    getSize: async () => ({ w: 1280, h: 800 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+    probeFile,
+  });
+  const r = await locate('text=用户名', {
+    hintBounds: label.bounds,
+    hintIdentity: { text: '用户名', contentDesc: '', resourceId: '', cls: 'web.text', clickable: false },
+  });
+  assert.equal(r.strategy, 'exact_text', '不可点 hint 不得复用');
+  assert.deepEqual(r.bounds, input.bounds);
+});
+
 test('hint 跨执行坐标缓存：bounds+identity 双重校验命中 → strategy=cache', async () => {
   const { locate } = makeLocator();
   const first = await locate('电子相册');
@@ -597,7 +633,7 @@ test('inScreen：WebView 零面积放行，纯原生零面积仍拒绝', () => {
   assert.equal(inScreen([10, 20, 100, 200], size), true);
 });
 
-test('locate：WebView 零面积节点可被定位且标记 inWebView', async () => {
+test('locate：WebView 零面积节点不返回可点击坐标，要求走 VLM', async () => {
   const flat = [
     { index: 0, text: '', contentDesc: '', resourceId: '', cls: 'android.webkit.WebView', clickable: false, bounds: [0, 0, 1080, 2400], children: [] },
     { index: 1, text: '健康', contentDesc: '', resourceId: '', cls: 'android.widget.TextView', clickable: true, bounds: [0, 0, 0, 0], children: [] },
@@ -609,7 +645,58 @@ test('locate：WebView 零面积节点可被定位且标记 inWebView', async ()
     vlmCache: new Map(),
   });
   const r = await locate('text=健康');
-  assert.equal(r.ok, true, 'WebView 零面积节点应被定位');
-  assert.equal(r.inWebView, true, '应标记 inWebView');
-  assert.deepEqual(r.bounds, [0, 0, 0, 0]);
+  assert.equal(r.ok, false, '零面积 WebView 不得以 [0,0] 作为可点击结果');
+  assert.equal(r.code, 'ZERO_AREA_BOUNDS');
+  assert.equal(r.inWebView, true, '应保留 inWebView 诊断标记');
+});
+
+test('inScreen：部分露出屏幕的元素按中心点判定可见，完全出屏才拒绝', () => {
+  const size = { w: 720, h: 1280 };
+  assert.equal(inScreen([-10, 100, 700, 200], size), true, '左侧露出的行仍可点击');
+  assert.equal(inScreen([0, 1180, 700, 1300], size), true, '底部半露但中心仍在屏内的按钮可定位');
+  assert.equal(inScreen([-200, 100, -50, 200], size), false, '中心完全在屏外必须拒绝');
+  assert.equal(inScreen([0, 0, 0, 0], size), false, '零面积非 WebView 节点仍拒绝');
+});
+
+test('class selector 按 token 命中，index= 可单独使用', () => {
+  const flat = [
+    { index: 0, text: '', cls: 'view t-tab-bar-item', bounds: [0, 0, 10, 10], children: [] },
+    { index: 1, text: '', cls: 'view t-tab-bar-item', bounds: [10, 0, 20, 10], children: [] },
+  ];
+  assert.equal(matchNodeSelector(flat[0], 'class=t-tab-bar-item'), true, 'tag+className 全串应命中 token');
+  assert.equal(matchNodeSelector(flat[1], 'class=t-tab-bar-item#index=1'), true);
+  assert.equal(matchNodeSelector(flat[0], 'index=1'), false);
+  assert.equal(matchNodeSelector(flat[1], 'index=1'), true);
+});
+
+test('VLM point 模式只返回 center 时仍可用于点击（bounds 可空）', async () => {
+  const flat = [{ index: 0, text: '', contentDesc: '', resourceId: '', cls: 'android.widget.FrameLayout', clickable: false, bounds: [0, 0, 1000, 1000], children: [] }];
+  const locate = createLocator({
+    getTree: async () => ({ nodes: flat, hash: 'h', dumpMs: 1, fromCache: false }),
+    getSize: async () => ({ w: 1000, h: 1000 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+  });
+  const r = await locate('text=不存在的目标', { vlm: async () => ({ raw: '500 500', family: 'deepseek' }) });
+  assert.equal(r.ok, true);
+  assert.equal(r.bounds, null, 'point 模式没有 bbox');
+  assert.deepEqual(r.center, [500, 500], 'center 必须可被动作层使用');
+  assert.equal(r.strategy, 'vlm');
+});
+
+test('零面积 WebView 命中后继续走 VLM，不把 [0,0] 当点击坐标', async () => {
+  const flat = [
+    { index: 0, text: '', contentDesc: '', resourceId: '', cls: 'android.webkit.WebView', clickable: false, bounds: [0, 0, 1080, 2400], children: [] },
+    { index: 1, text: '健康', contentDesc: '', resourceId: '', cls: 'android.widget.TextView', clickable: true, bounds: [0, 0, 0, 0], children: [] },
+  ];
+  const locate = createLocator({
+    getTree: async () => ({ nodes: flat, hash: 'h', dumpMs: 1, fromCache: false }),
+    getSize: async () => ({ w: 1080, h: 2400 }),
+    screencap: async () => Buffer.alloc(0),
+    vlmCache: new Map(),
+  });
+  const r = await locate('text=健康', { vlm: async () => ({ raw: '500 500', family: 'deepseek' }) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.center, [540, 1200], 'VLM 0-1000 坐标换算到 1080x2400');
+  assert.equal(r.bounds, null);
 });

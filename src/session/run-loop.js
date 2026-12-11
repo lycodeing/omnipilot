@@ -70,6 +70,7 @@ const DEFAULT_LONG_PRESS_DURATION_MS = 800;
 // 批量接地截图压缩参数（一次看图为多目标预取坐标）
 const BATCH_GROUND_IMAGE_MAX_WIDTH = 720;
 const BATCH_GROUND_IMAGE_QUALITY = 70;
+// 断言图必须让模型读清小字：800~900 宽下证件图等细节才看得清（loop-primitives 定义）
 // 随 prompt 附屏的通用压缩参数 PROMPT_IMAGE_MAX_WIDTH/QUALITY 已抽至 loop-primitives.js（顶部 import）
 // 批量接地回复无法解析时告警截取的字符数
 const UNPARSEABLE_REPLY_LOG_CHARS = 80;
@@ -350,11 +351,13 @@ async function performGroundedAction({ device, call, bounds, step }) {
 async function attemptVlmFallback({ ctx, device, step, interpStep, call, stepIndex, engineFailedBefore, flags }) {
   try {
     const locateResult = await device.locate(interpStep.text ?? step.text, { vlm: ctx.vlm });
-    if (locateResult?.ok && locateResult.bounds) {
+    if (locateResult?.ok && (locateResult.bounds || locateResult.center)) {
       // 点击前截屏：点击后比对像素留证据（画面变化≠点对了，不能当硬门槛）
       let beforeShot = null;
       try { beforeShot = await device.screencap(); } catch { /* 取图失败跳过校验 */ }
-      const actionResult = await performGroundedAction({ device, call, bounds: locateResult.bounds, step });
+      // point 模式（DeepSeek/Kimi 等 family）只返回 center；tap/longPress 都接受 [x,y]。
+      const point = locateResult.bounds ?? locateResult.center;
+      const actionResult = await performGroundedAction({ device, call, bounds: point, step });
       const verified = await verifyScreenChanged(device, beforeShot);
       ctx.engineLog.push({ step: stepIndex, type: step.type + '+vlm-fallback', tool: call.tool, ok: actionResult?.ok !== false, error: actionResult?.error ?? null, verified });
       // VLM 降级成功 = 本步最终完成，只撤销本步的失败标记；降级仍失败则保留（终态判 fail）
@@ -632,9 +635,9 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
     const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
     failed = !confirmed;
-    handle.end({ result: confirmed ? 'ok' : 'failed' });
+    handle.end({ result: failed ? 'failed' : 'ok' });
     attachStepShot(handle.index);
-    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
+    if (failed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
   }
   return failed;
 }
@@ -870,7 +873,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     nudges = nudgeRound + 1;
     let nudgeImages = [];
     if (nudgeRound >= 1) {
-      const nudgeShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
       if (nudgeShot) nudgeImages = [{ type: 'image', data: nudgeShot.data, mimeType: nudgeShot.mimeType }];
     }
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
@@ -881,7 +884,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     // 会话催答耗尽仍空（长上下文空响应）：无状态单发 chat 兜底判定
     nudges++; // 兜底也是一次催答，计入轮数
     try {
-      const fallbackShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
       const fallbackImages = fallbackShot ? [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] : [];
       currentAnswer = await ctx.chat(
         `【断言】${stepText}

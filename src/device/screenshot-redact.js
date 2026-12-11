@@ -24,13 +24,13 @@ export function redactScreenshot(pngBuffer, nodes) {
   }
   const validPasswordNodes = allPasswordNodes.filter((node) => !isZeroAreaBounds(node));
   if (!validPasswordNodes.length) return pngBuffer;
-  // 非 PNG（如 screen 工具返回的 JPEG 压缩图）无法像素级遮罩，安全优先返回全灰占位
-  if (!isPng(pngBuffer)) {
-    console.debug('[redact] 截图非 PNG，无法遮罩，改用全灰占位');
-    return encodePng(1, 1, Buffer.from([128, 128, 128]), 2);
-  }
+  // 非 PNG（如 screen 工具返回的 JPEG 压缩图）同样无法像素级遮罩：交给解码失败分支，
+  // 统一走 redactionFallback（告警 + 全灰占位，不静默回传原图）。
   let dec;
-  try { dec = decodePng(pngBuffer); } catch (err) { return redactionFallback('解码', err); }
+  try {
+    if (!isPng(pngBuffer)) throw new Error('不是有效的 PNG 截图，无法解码遮罩');
+    dec = decodePng(pngBuffer);
+  } catch (err) { return redactionFallback('解码', err); }
   const { width, height, bpp, colorType, pixels } = dec;
   for (const node of validPasswordNodes) {
     const [left, top, right, bottom] = node.bounds;
@@ -59,4 +59,17 @@ export function redactScreenshot(pngBuffer, nodes) {
     outColorType = 2;
   }
   try { return encodePng(width, height, outPixels, outColorType); } catch (err) { return redactionFallback('重编码', err); }
+}
+
+// 统一入口：按设备最近一次树缓存遮罩。所有入档路径（screen 工具、直记账取证、逐题取证）
+// 都必须走这里，避免新增一条截图路径就漏掉遮罩。
+export async function redactScreenshotForDevice(pngBuffer, device) {
+  try {
+    const cached = device?.cachePeek?.();
+    if (!cached?.nodes) return pngBuffer;
+    const { flattenNodes } = await import('./uitree.js');
+    return redactScreenshot(pngBuffer, flattenNodes(cached.nodes));
+  } catch {
+    return pngBuffer; // 遮罩失败用原图（尽力而为）
+  }
 }

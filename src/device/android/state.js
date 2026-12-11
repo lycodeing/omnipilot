@@ -5,7 +5,7 @@ export function parseResumedActivity(text) {
   const line = String(text ?? '')
     .split(/\r?\n/)
     .map((s) => s.trim())
-    .find((l) => /resumedactivity\s*:/i.test(l));
+    .find((l) => /resumedactivity\s*[:=]/i.test(l));
   if (!line) return null;
   let m = /\{[^{}]*\s([\w.$]+)\/([\w.$]+)/.exec(line);
   if (!m) m = /([\w.]+)\/([\w.$]+)/.exec(line);
@@ -42,10 +42,9 @@ export async function assertNoCrash(adb, expectedPackage, { timeoutMs } = {}) {
       .catch(() => '');
     // 输出为两段拼接：dumpsys 的匹配行（可能为空）+ pidof 的 pid 行（可能为空）
     const lines = String(out).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    // 只选冒号形态（mResumedActivity:）——与 parseResumedActivity 的识别口径一致。
-    // 等号形态（topResumedActivity=）parse 不认；不做等号回落（回落只会给人"能解析等号形态"
-    // 的错觉，行为无差异）。
-    const resumedLine = lines.find((l) => /resumedactivity\s*:/i.test(l)) ?? '';
+    // 冒号（mResumedActivity:）与等号（topResumedActivity=）两种 ROM 形态都接受，
+    // 与 parseResumedActivity 的识别口径保持一致。
+    const resumedLine = lines.find((l) => /resumedactivity\s*[:=]/i.test(l)) ?? '';
     const pidLine = lines.find((l) => /^\d+(\s+\d+)*$/.test(l)) ?? '';
     fg = parseResumedActivity(resumedLine) ?? { package: null, activity: null, resumedActivity: null };
     alive = /\d+/.test(pidLine);

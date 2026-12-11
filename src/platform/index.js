@@ -1,8 +1,9 @@
-// 平台选择缝：当前 android/web；后续 iOS/桌面在此注册。
+// 平台选择缝：当前 android/web/miniprogram；后续 iOS/桌面在此注册。
 import { androidPlatform } from './android.js';
 import { webPlatform } from './web.js';
+import { miniprogramPlatform } from './miniprogram.js';
 
-const PLATFORMS = { android: androidPlatform, web: webPlatform };
+const PLATFORMS = { android: androidPlatform, web: webPlatform, miniprogram: miniprogramPlatform };
 
 // 缺省 android（向后兼容）；未知平台名报错（不静默回退）。
 export function resolvePlatform(name = 'android') {

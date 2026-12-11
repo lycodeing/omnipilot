@@ -35,10 +35,10 @@ export function isColorish([r, g, b], [tr, tg, tb], tol = 48) {
 // '#RRGGBB' → [r,g,b]；解析失败返回 null
 export function parseHexColor(s) {
   const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(s ?? '').trim());
-  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+  return m ? [Number.parseInt(m[1], 16), Number.parseInt(m[2], 16), Number.parseInt(m[3], 16)] : null;
 }
 
-// 屏幕内容签名（scroll 等"画面变没变"判定用）：等距采样 RGB 后 sha1 取前 16 位。
+// 屏幕内容签名（scroll 等"画面变没变"判定用）：等距采样 RGB 后 sha256 取前 16 位。
 // 为什么不用整树 hash：busy WebView 上一次 a11y dump 要 4-30s（uia2）乃至 38-55s（legacy），
 // 而截图+解码+采样 0.5-1s（解码 116-141ms / 采样 1-2ms）。签名对 CSS 动画、选中高亮等
 // **不改 a11y 树**的变化同样敏感，恰好覆盖 WebView 类页面。
@@ -48,7 +48,7 @@ export function screenSignature(buf, { step = 40, marginPct = 0.06 } = {}) {
   const png = decodePng(buf);
   const top = Math.round(png.height * marginPct);
   const bottom = Math.round(png.height * (1 - marginPct));
-  const h = createHash('sha1');
+  const h = createHash('sha256');
   for (let y = top; y < bottom; y += step) {
     for (let x = 0; x < png.width; x += step) {
       const px = pixelAt(png, x, y);

@@ -132,17 +132,31 @@ export async function inputText({ page, getSize, onActionSent = null }, bounds, 
       const coversPoint = px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
       const isPassword = el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password';
       const value = el.isContentEditable ? String(el.textContent ?? '') : String(el.value ?? '');
-      return { value, isPassword, coversPoint };
+      // 点击点位下方输入控件的值：焦点被脚本转移时据此判断「点击的那个框」是否真写入了文本
+      const asInput = (n) => {
+        if (!n) return null;
+        if (n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.isContentEditable) return n;
+        return n.querySelector?.('input, textarea, [contenteditable=""], [contenteditable="true"]') ?? null;
+      };
+      let box = null;
+      let cand = document.elementFromPoint?.(px, py) ?? null;
+      for (let i = 0; i < 4 && cand && !box; i++) { box = asInput(cand); cand = cand.parentElement; }
+      const pointValue = box ? (box.isContentEditable ? String(box.textContent ?? '') : String(box.value ?? '')) : null;
+      return { value, isPassword, coversPoint, pointValue };
     }, [x, y]);
     if (readInfo == null) return { ok: false, readBack: null, error: '回读失败：焦点不在输入控件上' };
     const readBack = readInfo.isPassword ? '•'.repeat(readInfo.value.length) : readInfo.value;
     const valueMatches = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
-    // 值已正确写入时以「值」为准判成功：焦点可能被页面脚本转到包装层，
-    // 判失败会让 agent 重输覆盖已填内容。
-    if (!readInfo.coversPoint && valueMatches) {
-      return { ok: true, readBack, error: null, warning: '焦点落点与目标不完全一致，但回读值与预期一致' };
+    // 焦点转移但值确实写入点击的那个框（Element Plus 等包装层点击后 activeElement 的 rect
+    // 不覆盖点击点）：以「点击点输入框的值」为准判成功，避免 agent 误以为没输进去而重输覆盖。
+    const pointMatches = readInfo.pointValue != null
+      && (readInfo.isPassword ? readInfo.pointValue.length === expected.length : readInfo.pointValue === expected);
+    if (!readInfo.coversPoint) {
+      if (valueMatches && pointMatches) {
+        return { ok: true, readBack, error: null, warning: '焦点落点与目标不完全一致，但点击点所在的输入框值一致' };
+      }
+      return { ok: false, readBack: null, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     }
-    if (!readInfo.coversPoint) return { ok: false, readBack, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     return {
       ok: valueMatches,
       readBack,

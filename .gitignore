@@ -56,3 +56,7 @@ docs/
 
 # worktree 依赖软链（本地开发产物，不入库）
 /node_modules
+
+# 测试覆盖率与 Sonar 扫描临时产物（本地/CI 生成）
+/coverage/
+/.scannerwork/

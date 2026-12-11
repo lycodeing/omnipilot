@@ -93,12 +93,16 @@ export class Adb {
 
   // 串行队列：同设备命令排队执行；断连时重连一次后重试一次。
   // 超时由 _runRaw 内部定时器负责（它持有 child 句柄能 kill）。
+  // 串行队列：同设备命令排队执行；断连时重连一次后重试一次。
+  // retryOnDisconnect=false 供写命令使用：input tap/keyevent/text 可能已在设备侧产生副作用，
+  // 自动重放会点两次/退两页/重复追加文本，必须让调用方看到 uncertain 而不是静默重试。
+  // 超时由 _runRaw 内部定时器负责（它持有 child 句柄能 kill）。
   _enqueue(args, opts = {}) {
     const task = async () => {
       let res = await this._runRaw(args, opts);
-      if (this._looksDisconnected(res) && !opts.retried) {
+      if (this._looksDisconnected(res) && !opts.retried && opts.retryOnDisconnect !== false) {
         await this.reconnect().catch(() => {});
-        res = await this._runRaw(args, opts);
+        res = await this._runRaw(args, { ...opts, retried: true });
       }
       return res;
     };
@@ -118,13 +122,22 @@ export class Adb {
   }
 
   async ensureConnected() {
+    const check = async () => {
+      const res = await this._enqueue(this._withSerial(['get-state']), { timeoutMs: this.timeouts.connect });
+      const state = String(res.stdout ?? '').trim();
+      if (res.code !== 0 || state !== 'device') {
+        const error = new Error(`设备未就绪: get-state=${state || '(空)'}${res.stderr ? ` (${String(res.stderr).trim()})` : ''}`);
+        error.code = state === 'unauthorized' ? 'ADB_UNAUTHORIZED' : 'ADB_OFFLINE';
+        throw error;
+      }
+    };
     try {
-      await this._enqueue(this._withSerial(['get-state']), { timeoutMs: this.timeouts.connect });
+      await check();
       return true;
     } catch (e) {
-      if (!String(this.serial).includes(':')) throw e;
+      if (!String(this.serial).includes(':') && e.code !== 'ADB_OFFLINE' && e.code !== 'ADB_UNAUTHORIZED') throw e;
       await this.reconnect();
-      await this._enqueue(this._withSerial(['get-state']), { timeoutMs: this.timeouts.connect });
+      await check();
       return true;
     }
   }
@@ -140,7 +153,7 @@ export class Adb {
         if (boot === '1') {
           const sizeOut = await this.shell('wm size', { timeoutMs: this.timeouts.command });
           // 与 readScreenSize 同口径：Override size（实际生效分辨率）优先于 Physical，
-          // 否则有 Override 的设备会把物理分辨率 seed 进会话级尺寸缓存（评审 D2）
+          // 否则有 Override 的设备会把物理分辨率 seed 进会话级尺寸缓存（评审 D2）。
           const size = parseWmSize(sizeOut);
           if (size) {
             // 回传解析好的尺寸：createDevice 用它 seed sizeCache，免首次 getSize 再打一次 wm size
@@ -163,8 +176,11 @@ export class Adb {
   // withCode=true 时额外返回 { code }——判定写操作是否真的生效需要退出码：
   // input tap 失败（如缺 INJECT_EVENTS 权限）时 stdout 为空、错误在 stderr，
   // 不看退出码就会把失败当成功，报出误导性的诊断。
-  async shell(cmd, { timeoutMs, withStderr = false, withCode = false } = {}) {
-    const res = await this._enqueue(this._withSerial(['shell', cmd]), { timeoutMs: timeoutMs ?? this.timeouts.command });
+  async shell(cmd, { timeoutMs, withStderr = false, withCode = false, retryOnDisconnect = true } = {}) {
+    const res = await this._enqueue(this._withSerial(['shell', cmd]), {
+      timeoutMs: timeoutMs ?? this.timeouts.command,
+      retryOnDisconnect,
+    });
     const stdout = typeof res.stdout === 'string' ? res.stdout : Buffer.from(res.stdout ?? '').toString('utf8');
     if (withCode) {
       const stderr = String(res.stderr ?? '');

@@ -214,10 +214,12 @@ test('gracefulExit 接线：对 activeRuns 每个 run 调 finish(cancelled)', ()
   const g = src.indexOf('async function gracefulExit');
   assert.ok(g > 0, '找到 gracefulExit');
   const body = src.slice(g, src.indexOf('process.once', g));
-  // 重构后：gracefulExit 遍历 activeRuns 并调 cleanupActiveRun
-  const loopAt = body.indexOf('for (const activeRun of activeRuns)');
-  assert.ok(loopAt > 0, '找到 activeRuns 遍历');
-  assert.ok(body.includes('cleanupActiveRun(activeRun)'), '须调 cleanupActiveRun 处理每个 run');
+  // 重构后：gracefulExit 通过 drainActiveRuns() 有界排空在册 run；排空函数内遍历并调用 cleanupActiveRun。
+  assert.ok(body.includes('drainActiveRuns()'), 'gracefulExit 须排空在册 run');
+  const drainAt = src.indexOf('async function drainActiveRuns');
+  assert.ok(drainAt > 0, '找到 drainActiveRuns');
+  assert.ok(src.slice(drainAt, drainAt + 500).includes('for (const activeRun of [...activeRuns])'), '找到 activeRuns 遍历');
+  assert.ok(src.slice(drainAt, drainAt + 500).includes('cleanupActiveRun(activeRun)'), '须调 cleanupActiveRun 处理每个 run');
   // cleanupActiveRun 内含 finish(cancelled) + device.close 的 try/catch 接线
   const cleanupAt = src.indexOf('async function cleanupActiveRun');
   assert.ok(cleanupAt > 0, '找到 cleanupActiveRun');
@@ -243,10 +245,10 @@ test('fail 路径释放 shared 读锁：heldSharedLock 登记 + fail 内 release
   // 1) 模块级声明
   assert.ok(/let\s+heldSharedLock\s*=\s*null/.test(src), '存在模块级 heldSharedLock 声明');
   // 2) cmdAsk 取锁成功后登记 { root, serial }
-  const lockAt = src.indexOf("acquireLock(WORKSPACE.lockRoot, serial, { mode: 'shared' })");
+  const lockAt = src.indexOf("acquireLock(WORKSPACE.lockRoot, runtime.runtimeKey, { mode: 'shared' })");
   assert.ok(lockAt > 0, '找到 cmdAsk 的 shared 取锁');
-  assert.ok(/heldSharedLock\s*=\s*\{\s*root:\s*WORKSPACE\.lockRoot,\s*serial\s*\}/.test(src),
-    '取锁成功后须登记 heldSharedLock = { root: WORKSPACE.lockRoot, serial }');
+  assert.ok(/heldSharedLock\s*=\s*\{\s*root:\s*WORKSPACE\.lockRoot,\s*serial:\s*runtime\.runtimeKey\s*\}/.test(src),
+    '取锁成功后须登记 heldSharedLock = { root: WORKSPACE.lockRoot, serial: runtime.runtimeKey }');
   // 3) releaseHeldSharedLock 函数内含守卫 + releaseLock(shared) + 置空
   const relAt = src.indexOf('function releaseHeldSharedLock');
   assert.ok(relAt > 0, '找到 releaseHeldSharedLock');
@@ -265,7 +267,7 @@ test('fail 路径释放 shared 读锁：heldSharedLock 登记 + fail 内 release
   const gAt = src.indexOf('async function gracefulExit');
   const gExit = src.indexOf('process.exit(EXIT_INTERRUPTED)', gAt);
   assert.ok(gExit > gAt, '定位到 gracefulExit 的 process.exit');
-  const gBody = src.slice(gAt, gExit);
+  const gBody = src.slice(gAt, src.indexOf("process.once('SIGINT'", gAt));
   assert.ok(gBody.includes('releaseHeldSharedLock()'), 'gracefulExit 须调 releaseHeldSharedLock');
 });
 

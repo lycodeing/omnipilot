@@ -208,3 +208,20 @@ test('createDevice：注入 exec 时默认跳过就绪等待（测试不被 60s 
   assert.ok(Date.now() - t0 < 3000, '注入 exec 时不应等待 boot');
   await dev.close();
 });
+
+test('waitForBoot：wm size 同时含 Physical/Override 时取实际生效的 Override', async () => {
+  const { Adb } = await import('../src/device/android/adb.js');
+  const adb = new Adb({
+    serial: 'ok',
+    timeouts: { command: 500 },
+    exec: async (args) => {
+      const j = args.join(' ');
+      if (j.includes('getprop')) return { code: 0, stdout: '1', stderr: '' };
+      if (j.includes('wm size')) return { code: 0, stdout: 'Physical size: 1080x2400\nOverride size: 720x1600', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+  });
+  const r = await adb.waitForBoot({ timeoutMs: 2000, intervalMs: 100 });
+  assert.equal(r.ready, true);
+  assert.deepEqual(r.size, { w: 720, h: 1600 }, '不得把先出现的 Physical 当成实际分辨率');
+});
