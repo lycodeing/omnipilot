@@ -45,11 +45,15 @@ function assertRows(rows) {
   }
 }
 
+// 键序必须跨环境稳定：按 code unit 排序（与默认 sort 等价），不用 localeCompare，
+// 否则同一内容在不同 locale 下会算出不同 _id。
+const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 // 键序稳定的序列化，保证同内容同哈希
 function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort()
+    return `{${Object.keys(value).sort(compareCodeUnits)
       .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
       .join(',')}}`;
   }

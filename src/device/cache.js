@@ -19,13 +19,17 @@ export class TreeCache {
     return this.#state;
   }
 
-  // 仅 fresh 态返回条目
-  peek() {
-    return this.state === 'fresh' ? this.#entry : null;
+  // 仅 fresh 态返回条目。route 传入时，缓存条目记录了不同路由则视为 miss：
+  // 应用自身跳转（登录 redirect/定时器/主动导航）不一定经过 markDirty，单靠 TTL 会读到旧页树。
+  peek(route = null) {
+    const hit = this.state === 'fresh' ? this.#entry : null;
+    if (!hit) return null;
+    if (route != null && hit.route != null && route !== hit.route) return null;
+    return hit;
   }
 
-  set({ nodes, hash }) {
-    this.#entry = { nodes, hash, ts: this.#now() };
+  set({ nodes, hash, route = null }) {
+    this.#entry = { nodes, hash, route, ts: this.#now() };
     this.#state = 'fresh';
   }
 

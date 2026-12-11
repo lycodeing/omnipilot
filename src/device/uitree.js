@@ -9,7 +9,7 @@ function decodeXml(s) {
   return s
     .replace(/&(lt|gt|quot|apos|nbsp|#x?[0-9a-fA-F]+);/g, (m, code) => {
       if (code[0] === '#') {
-        const n = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+        const n = code[1] === 'x' || code[1] === 'X' ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
         return Number.isFinite(n) ? String.fromCodePoint(n) : m;
       }
       return ENTITIES[code] ?? m;
@@ -17,12 +17,17 @@ function decodeXml(s) {
     .replace(/&amp;/g, '&');
 }
 
-// 按 </hierarchy> 截断，去掉 "UI hierchary dumped to: ..." 等尾缀杂质
+// 按 </hierarchy> 截断，并去掉 "UI hierchary dumped to: ..." 等首尾杂质。
+// file 回退通道会把 uiautomator dump 的 stdout 提示行拼在 XML 前面，落盘前必须从
+// <?xml 或 <hierarchy 开始截取，否则产出的文件不是合法 XML。
 export function truncateAtHierarchyEnd(text) {
   const s = String(text ?? '');
-  const i = s.indexOf('</hierarchy>');
-  if (i === -1) return s;
-  return s.slice(0, i + '</hierarchy>'.length);
+  const end = s.indexOf('</hierarchy>');
+  if (end === -1) return s;
+  const xmlDecl = s.indexOf('<?xml');
+  const hierarchy = s.indexOf('<hierarchy');
+  const start = xmlDecl !== -1 && (hierarchy === -1 || xmlDecl < hierarchy) ? xmlDecl : hierarchy;
+  return s.slice(start === -1 ? 0 : start, end + '</hierarchy>'.length);
 }
 
 export function parseBounds(s) {
@@ -44,6 +49,11 @@ function makeNode(attrs) {
     // 密码框：uiautomator 的 password="true" 标记。凭据图像面（截图遮罩）与
     // 回读面（readTextAt 掩码）靠它识别；缺省/非 "true" 一律 false。
     password: attrs.password === 'true',
+    // 状态类属性：复选框/单选项/按钮的选中与可用状态变化不进 text，但必须能改变树 hash，
+    // 否则 wait_idle/screen_diff 会把"只勾选了一个框"误判为画面未变。
+    checked: attrs.checked === 'true',
+    selected: attrs.selected === 'true',
+    scrollable: attrs.scrollable === 'true',
     // 附加字段（契约 §1.1 之外的增量）：节点所属包名。uiautomator XML 每节点自带 package=，
     // 根节点 package 即前台应用包——供弹窗检测从树派生前台，省一次 dumpsys 往返（性能审计 #2）。
     pkg: attrs.package ?? '',
@@ -101,13 +111,21 @@ export function flattenNodes(nodes) {
   return out;
 }
 
-// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds[, checked]) 序列 sha1 前 16 位。
-// checked 段仅 web 可勾选 role 节点携带（'true'/'false'/'mixed'）；无 checked 的节点
-// （Android 全部、web 非勾选控件）不追加该段——既有树的哈希值逐字节不变（向后兼容）。
+// 稳定 hash：旧五元组 (text, resourceId, cls, clickable, bounds) 的 sha1 口径保持逐字节兼容
+// （Android/旧 web 树的历史 hash 不漂移）；checked/selected/contentDesc/enabled/password/
+// scrollable 只在非默认态追加，既让状态变化改变 hash，又不污染无这些字段的旧树。
+// checked 支持 web 的 true/false/mixed 三态。
 export function treeHash(nodes) {
   const h = createHash('sha1');
   for (const n of flattenNodes(nodes)) {
-    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}${n.checked != null ? `\u0001${n.checked}` : ''}\u0002`);
+    let extra = '';
+    if (n.checked === true || n.checked === 'true' || n.checked === 'mixed') extra += `\u0001${String(n.checked)}`;
+    if (n.selected === true || n.selected === 'true' || n.selected === 'mixed') extra += `\u0001s:${String(n.selected)}`;
+    if (n.scrollable === true || n.scrollable === 'true') extra += '\u0001sc:1';
+    if (n.contentDesc) extra += `\u0001d:${n.contentDesc}`;
+    if (n.enabled === false) extra += '\u0001e:0';
+    if (n.password) extra += '\u0001p:1';
+    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}${extra}\u0002`);
   }
   return h.digest('hex').slice(0, 16);
 }

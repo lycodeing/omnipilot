@@ -112,6 +112,7 @@ function makeCtx(overrides = {}) {
     mcp: overrides.mcp ?? null,
     confirm: overrides.confirm ?? null,
     chat: overrides.chat ?? null,
+    platform: overrides.platform ?? { name: 'android' },
     vlm: null,
     runStartMs: Date.now(),
     currentStepIndex: 0,
@@ -251,6 +252,57 @@ describe('action tools', () => {
     assert.equal(getContent(bad).ok, false);
     const good = await key.execute('id1', { name: 'back' }, undefined, undefined, {});
     assert.equal(getContent(good).ok, true);
+  });
+
+  test('小程序 launch：合法页面路径原样透传，clean 不触发 Android 弹窗与前台检查', async () => {
+    const calls = [];
+    const device = makeFakeDevice({
+      launch: async (target) => { calls.push(['launch', target]); return { ok: true, error: null }; },
+      foreground: async () => { calls.push(['foreground']); throw new Error('不得调用 Android 前台检查'); },
+    });
+    const ctx = makeCtx({ device });
+    ctx.platform = { name: 'miniprogram', systemDialogPackagePattern: null };
+    const launch = buildTools(ctx).find((tool) => tool.name === 'launch');
+    const result = await launch.execute('id1', { appId: 'pages/home/home', clean: true }, undefined, undefined, {});
+    assert.equal(getContent(result).ok, true);
+    assert.deepEqual(calls, [['launch', 'pages/home/home']]);
+  });
+
+  test('小程序 launch：Android 包名和非法路径在触达设备前拦截', async () => {
+    let launches = 0;
+    const device = makeFakeDevice({ launch: async () => { launches++; return { ok: true }; } });
+    const ctx = makeCtx({ device });
+    ctx.platform = { name: 'miniprogram', systemDialogPackagePattern: null };
+    const launch = buildTools(ctx).find((tool) => tool.name === 'launch');
+    for (const target of ['com.example.app', '../pages/home/home', 'pages/home/home;rm']) {
+      const result = await launch.execute('id1', { appId: target }, undefined, undefined, {});
+      assert.equal(getContent(result).ok, false);
+      assert.match(getContent(result).error, /页面路径/);
+    }
+    assert.equal(launches, 0);
+  });
+
+  test('小程序点按与 point_tap 跳过 Android 弹窗/前台预检', async () => {
+    let foregroundCalls = 0;
+    const device = makeFakeDevice({
+      foreground: async () => { foregroundCalls++; return { package: 'miniprogram', activity: 'pages/home/home' }; },
+    });
+    const ctx = makeCtx({ device });
+    ctx.platform = { name: 'miniprogram', systemDialogPackagePattern: null };
+    const tap = buildTools(ctx).find((tool) => tool.name === 'tap');
+    const pointTap = buildEngineTools(ctx).find((tool) => tool.name === 'point_tap');
+    assert.equal(getContent(await tap.execute('id1', { target: '电子相册' }, undefined, undefined, {})).ok, true);
+    assert.equal(getContent(await pointTap.execute('id2', { x: 1, y: 2 }, undefined, undefined, {})).ok, true);
+    assert.equal(foregroundCalls, 0);
+  });
+
+  test('cleanLaunchPopups 在小程序平台完全不读取 Android 前台', async () => {
+    const { cleanLaunchPopups } = await import('../src/tools/action.js');
+    let foregroundCalls = 0;
+    const ctx = { platform: { name: 'miniprogram', systemDialogPackagePattern: null } };
+    const device = { foreground: async () => { foregroundCalls++; return { package: 'miniprogram' }; } };
+    await cleanLaunchPopups(ctx, device);
+    assert.equal(foregroundCalls, 0);
   });
 });
 
@@ -476,6 +528,19 @@ test('wait_idle 用树 hash 静默判定（参数透传门面）', async () => {
     assert.equal(seen[0].quiet, 2, '默认 quiet=2（§10）');
     assert.equal(seen[0].intervalMs, undefined, '间隔改用门面默认（200ms，§16 优化：原 600ms 每次多等约 0.4s）');
     assert.equal(seen[0].timeoutMs, 15000);
+  });
+
+  test('wait_idle 未稳定时必须返回 ok:false 而不是包装成成功', async () => {
+    const device = makeFakeDevice();
+    device.waitIdle = async () => ({ stable: false, dumps: 3 });
+    const ctx = makeCtx({ device });
+    const tool = buildTools(ctx).find((t) => t.name === 'wait_idle');
+    const r = await tool.execute('id1', { timeoutMs: 500 }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'WAIT_IDLE_TIMEOUT');
+    assert.match(body.error, /未在 500ms 内稳定/);
+    assert.equal(r.details.ok, false);
   });
 
   test('net_profile 校验档位并记账', async () => {

@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url'
 // P2-9：dev 数据管线复用生成端单一实现（recorder.buildDump/makeDumpTag），消除双胞胎代码
 import { buildDump, makeDumpTag } from '../recorder.js'
 
+// 日期目录与时间戳文件名都是定长 ASCII：按 code unit 排序与默认 sort 等价，
+// 且不受运行环境 locale 影响；显式传比较器避免隐式字符串排序。
+const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
 const viewerRoot = path.dirname(fileURLToPath(import.meta.url))
 // runs 目录解析优先顺序：
 //   1. ASK_WORKSPACE（显式指定 instance 目录）→ <ws>/run
@@ -27,7 +31,7 @@ function latestRunDir() {
   const collected = []
   for (const home of homes) {
     try {
-      const dates = fs.readdirSync(home).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse()
+      const dates = fs.readdirSync(home).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort(compareCodeUnits).reverse()
       for (const d of dates) {
         const insts = fs.readdirSync(path.join(home, d)).filter((i) => fs.existsSync(path.join(home, d, i, 'run')))
         for (const i of insts) collected.push({ date: d, inst: i, p: path.join(home, d, i, 'run') })
@@ -118,7 +122,7 @@ function latestRunDumps(count) {
   const runsDir = runsRoot
   let files = []
   try {
-    files = fs.readdirSync(runsDir).filter((f) => f.endsWith('.json')).sort().reverse()
+    files = fs.readdirSync(runsDir).filter((f) => f.endsWith('.json')).sort(compareCodeUnits).reverse()
   } catch {
     return []
   }

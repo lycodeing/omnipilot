@@ -1,0 +1,147 @@
+// CLI 离线故障注入进程：模块钩子只替换设备/模型/会话/记录器/循环，不触达真实设备或网络。
+import { writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+
+const config = JSON.parse(process.env.ASK_TEST_FAULT_CONFIG);
+const record = (event) => writeFileSync(config.lifecycleFile, `${JSON.stringify({ event })}\n`, { flag: 'a' });
+if (config.mode.startsWith('signal-')) {
+  const delay = Number(config.signalDelayMs || 50);
+  setTimeout(() => { record('ready'); process.kill(process.pid, 'SIGTERM'); }, delay);
+}
+process.once('SIGTERM', () => { record('signal-observed'); });
+setInterval(() => {}, 1000);
+const waitForever = () => new Promise(() => {});
+const hang = () => {
+  setInterval(() => {}, 1000);
+  return waitForever();
+};
+const maybeSignal = (stage) => {
+  if (config.mode === `signal-${stage}`) {
+    record('ready');
+    process.kill(process.pid, 'SIGTERM');
+    return true;
+  }
+  return false;
+};
+const source = (text) => `data:text/javascript,${encodeURIComponent(text)}`;
+const shared = `
+  const config = JSON.parse(process.env.ASK_TEST_FAULT_CONFIG);
+  const record = (event) => writeFileSync(config.lifecycleFile, JSON.stringify({ event }) + '\\n', { flag: 'a' });
+  const waitForever = () => new Promise(() => {});
+  const hang = () => { setInterval(() => {}, 1000); return waitForever(); };
+  const maybeSignal = (stage) => {
+    if (config.mode === 'signal-' + stage) {
+      record('ready'); process.kill(process.pid, 'SIGTERM'); return true;
+    }
+    return false;
+  };
+`;
+const modules = new Map([
+  ['@earendil-works/pi-coding-agent', `export async function createAgentSession() { return { session: {} }; }
+    export function defineTool(definition) { return definition; }
+    export class DefaultResourceLoader { async reload() {} }
+    export function getAgentDir() { return process.env.ASK_WORKSPACE || process.cwd(); }
+    export class SessionManager {
+      static inMemory() { return {}; } static continueRecent() { return {}; } static open() { return {}; } static create() { return {}; }
+    }
+  `],
+  ['/device/index.js', `import { writeFileSync } from 'node:fs'; ${shared}
+    export async function createDevice({ serial }) {
+      record('device-create');
+      if (config.mode === 'device-throw') throw new Error('离线设备装配异常');
+      if (config.mode === 'signal-device') await hang();
+      if (maybeSignal('device')) await hang();
+      return {
+        serial,
+        async screenSize() { return { w: 390, h: 844 }; },
+        async netStatus() { return { profile: 'unknown' }; },
+        async close() { record('device-close'); },
+      };
+    }
+  `],
+  ['/session/model.js', `import { writeFileSync } from 'node:fs'; ${shared}
+    export function resolveModelConfig() {
+      if (config.mode === 'model-config-throw') throw new Error('离线模型配置异常');
+      return { url: 'http://offline.invalid', key: 'offline', name: 'offline', family: 'qwen-vl' };
+    }
+    export function baseUrlHash() { return 'offline'; }
+    export async function createModel() {
+      record('model');
+      if (config.mode === 'model-throw') throw new Error('离线模型装配异常');
+      if (config.mode === 'signal-model') await hang();
+      return { model: {}, modelRuntime: {} };
+    }
+  `],
+  ['/recorder/index.js', `import { writeFileSync } from 'node:fs'; ${shared}
+    export class RunRecorder {
+      constructor() {
+        record('recorder');
+        if (config.mode === 'recorder-throw') throw new Error('离线记录器装配异常');
+        if (maybeSignal('recorder')) { record('recorder-signal'); }
+        this.runId = 'offline-run'; this.dir = config.workspace + '/offline-run'; this.jsonPath = this.dir + '.json'; this.htmlPath = null;
+      }
+      startStep() { return { index: 0, end() {} }; }
+      attachScreenshot() {} attachAssertionShot() {} addAssertion() {} addNetworkEvent() {} addRollback() {}
+      setExtracts() {} setContextLayers() {} setEngineLog() {}
+      async flushPending() { record('recorder-flush'); }
+      async finish(status) { record('recorder-finish'); return { status }; }
+    }
+  `],
+  ['/session/create.js', `import { writeFileSync } from 'node:fs'; ${shared}
+    export function createRunContext({ device, recorder, store, opts }) {
+      record('context');
+      if (config.mode === 'context-throw') throw new Error('离线上下文装配异常');
+      if (maybeSignal('context')) { record('context-signal'); }
+      const platformName = typeof opts?.platform === 'string' ? opts.platform : opts?.platform?.name;
+      record('context-platform-' + String(platformName));
+      return {
+        device, recorder, store, opts: { yes: true, ...opts },
+        platform: { name: platformName || 'miniprogram', systemDialogPackagePattern: null, l2PromptFile: 'prompts/system.miniprogram.md' },
+        vars: new Map(), secretCalls: [], stateMutations: [], engineLog: [], assertions: [],
+        locateWithCache: { flush: async () => record('flush') },
+      };
+    }
+    export async function createAskSession() {
+      record('session');
+      if (config.mode === 'session-throw') throw new Error('离线会话装配异常');
+      if (maybeSignal('session')) await hang();
+      return {
+        sessionFile: null, agent: { state: { messages: [] } },
+        dispose() { record('session-dispose'); },
+      };
+    }
+  `],
+  ['/session/run-loop.js', `import { writeFileSync } from 'node:fs'; ${shared}
+    export async function runCaseLoop() {
+      record('loop');
+      if (maybeSignal('loop')) await hang();
+      if (config.mode === 'throw-loop') throw new Error('离线循环异常');
+      if (config.mode === 'uncaught-loop') {
+        record('ready');
+        setTimeout(() => { throw new Error('离线未捕获异常'); }, 0);
+        await hang();
+      }
+      return { status: 'pass', engineFailed: false };
+    }
+  `],
+  ['/state-mutations.js', config.failRestoreImport
+    ? `throw new Error('离线 restoreNetwork 动态导入异常');`
+    : `import { writeFileSync } from 'node:fs'; ${shared}
+       export function restoreNetwork() { record('restore'); return { ok: true }; }
+    `],
+]);
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    for (const [suffix, text] of modules) {
+      if (specifier === suffix || specifier.endsWith(suffix)) return { shortCircuit: true, url: source(text) };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const cliPath = process.env.ASK_TEST_CLI_URL;
+process.argv = [process.execPath, cliPath, config.command || 'run', config.caseFile,
+  '--platform', config.platform || 'miniprogram', '--devices', config.devices || 'cdp:localhost:9333',
+  '--parallel', String(config.parallel || 1), '--yes'];
+await import(process.env.ASK_TEST_CLI_URL);

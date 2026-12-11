@@ -69,14 +69,9 @@ function targetOf(params = {}) {
 // 把凭据图像面填灰。无缓存树 / 遮罩失败一律用原图（尽力而为，不额外 dump、不阻断取证）。
 async function redactShot(buf, ctx) {
   try {
-    const cached = ctx.device.cachePeek?.();
-    if (cached?.nodes) {
-      const { redactScreenshot } = await import('../device/screenshot-redact.js');
-      const { flattenNodes } = await import('../device/uitree.js');
-      return redactScreenshot(buf, flattenNodes(cached.nodes));
-    }
-  } catch { /* 遮罩失败用原图（尽力而为） */ }
-  return buf;
+    const { redactScreenshotForDevice } = await import('../device/screenshot-redact.js');
+    return redactScreenshotForDevice(buf, ctx.device);
+  } catch { return buf; /* 遮罩失败用原图（尽力而为） */ }
 }
 
 // 记账包装：不动工具自身逻辑，只在外层记 step（§14.1）
