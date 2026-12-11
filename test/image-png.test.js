@@ -88,6 +88,14 @@ test('shrinkPng：极窄阈值也能收敛（1080→270）', () => {
   assert.equal(r.factor, 4);
 });
 
+test('shrinkPng：1280 宽 maxWidth=640 输出 640（断言图不过缩到 320）', () => {
+  const png = makePng(1280, 800, (x, y) => [x % 256, y % 256, 100, 255]);
+  const r = shrinkPng(png, { maxWidth: 640 });
+  assert.equal(r.width, 640);
+  assert.equal(r.height, 400);
+  assert.equal(r.factor, 2);
+});
+
 test('体积收益：纯色大图缩小后显著变小', () => {
   const big = makePng(1080, 2400, () => [200, 100, 50, 255]);
   const r = shrinkPng(big, { maxWidth: 540 });
