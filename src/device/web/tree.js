@@ -179,8 +179,12 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   // 纯容器减噪：generic/none/presentation 无文本且不可点 → 不产出节点（children 上提）
   if (CONTAINER_ROLES.has(role) && !text && !clickable) return null;
   const ariaLabel = anchor?.ariaLabel ?? '';
-  // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填
-  const descCandidate = isValueRole ? (ariaLabel || name) : ariaLabel;
+  const placeholder = anchor?.placeholder ?? '';
+  // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填。
+  // placeholder 兜底——Web 输入框常只有 placeholder，不纳入则按 placeholder 定位必然 MISS。
+  const descCandidate = isValueRole
+    ? (ariaLabel || name || placeholder)
+    : (ariaLabel || placeholder);
   const node = {
     index,
     text,
@@ -332,6 +336,8 @@ export function collectDomAnchorsInPage() {
       id: el.id || '',
       testid: el.getAttribute('data-testid') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
+      // placeholder：Web 输入框最常用的可见定位锚（常无 id/aria-label），映射到 contentDesc。
+      placeholder: String(el.getAttribute('placeholder') || '').trim(),
       // 自定义控件选中态（class selected/active/checked，S4 dd-opt 无 aria-checked）：
       // a11y checked 缺失时的 DOM 兜底信号，mapAriaNode 对齐后补 checked='true'。
       selected: /\b(selected|active|checked)\b/.test(String(el.className ?? '')),

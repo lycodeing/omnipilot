@@ -19,6 +19,10 @@ const DEFAULT_SCROLL_MAX_STEPS = 5;
 const EDGE_SCROLL_MAX_STEPS = 20;
 /** scroll until=<selector> 小步滚动的最大滚动次数缺省值，与 device.scrollUntil 缺省一致 */
 const SELECTOR_SCROLL_MAX_STEPS = 12;
+/** 定位 MISS 后等待元素出现的默认毫秒数（页面可能还在渲染） */
+const LOCATE_MISS_WAIT_MS = 8000;
+/** 定位 MISS 后的轮询间隔（毫秒） */
+const LOCATE_MISS_RETRY_INTERVAL_MS = 500;
 /** launch clean=true 时清弹窗循环的最大轮数（弹窗消失或前台离开弹窗包即提前停） */
 const LAUNCH_CLEAN_POPUP_MAX_ROUNDS = 3;
 /** tap_each_row 逐题取证子步骤标题中题目文本的截断长度（字符） */
@@ -144,9 +148,30 @@ async function executeLocatedAction({ ctx, device, locateWithCache, toolName, ta
   const gate = await confirmWrite(ctx, toolName, target);
   if (!gate.allowed) return denied(toolName);
   await handlePopupBeforeAction(ctx, device);
-  const locate = await locateWithCache(target);
+  let locate = await locateWithCache(target);
+  // 定位 MISS 轮询重定位（仅 Web）：刚打开/跳转的页面元素还在渲染，树可能暂时为空，
+  // 单次 MISS 直接失败会把「慢一拍」放大成步骤失败。Android 保留原有 VLM 降级路径。
+  if ((!locate.ok || !locate.bounds) && ctx?.platform?.name === 'web') {
+    const waitMs = Number(ctx?.opts?.locateMissWaitMs) >= 0
+      ? Number(ctx.opts.locateMissWaitMs)
+      : LOCATE_MISS_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    while ((!locate.ok || !locate.bounds) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, LOCATE_MISS_RETRY_INTERVAL_MS));
+      locate = await locateWithCache(target);
+    }
+  }
   if (!locate.ok || !locate.bounds) return locateMiss(target, locate.error, { ...missOptions, loc: locate });
-  const deviceResult = await performAction(locate);
+  let deviceResult = await performAction(locate);
+  // 动作失败且定位来自缓存树时重试一次：页面加载中布局会位移，旧缓存坐标会打偏。
+  if (deviceResult?.ok === false && locate.treeCacheHit) {
+    try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+    const fresh = await locateWithCache(target);
+    if (fresh?.ok && fresh.bounds && JSON.stringify(fresh.bounds) !== JSON.stringify(locate.bounds)) {
+      locate = fresh;
+      deviceResult = await performAction(locate);
+    }
+  }
   return buildResponse(locate, deviceResult);
 }
 
@@ -435,7 +460,8 @@ export function buildActionTools(ctx) {
       performAction: (locate) => device.inputText(locate.bounds, params.value, { clear: params.clear !== false }),
       buildResponse: (locate, deviceResult) => ({
         content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
-        details: { ok: deviceResult.ok, locate },
+        // error 带进 details，否则上层只记成笼统的 "failed"，诊断信息丢失
+        details: { ok: deviceResult.ok, locate, error: deviceResult.error ?? null },
       }),
     }),
   });
