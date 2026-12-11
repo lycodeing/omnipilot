@@ -28,10 +28,24 @@ const WHEEL_SIGNS = { down: [0, 1], up: [0, -1], right: [1, 0], left: [-1, 0] };
 
 /**
  * 归一化滚动方向：非法 direction 兜底 down（与 Android normalizeScrollDirection 同口径）。
+ * 同时识别**中文方向词/描述**——生成模型和手写用例常写「向上」「向下」「向上滚动到证件图区域」，
+ * 只认英文 up/down 时这些会被兜底成 down，导致「本该向上滚却向下滚」（实测：申请详情页
+ * aiScroll「向上滚动到证件图区域」→ 实际向下滚，证件图滚出视口，后续断言判「未见」）。
+ * 优先级：先精确英文四方向；否则从文本里找「上/下/左/右」意图（「向上」「往下」都算）。
  */
 export function normalizeScrollDirection(direction) {
-  const key = String(direction ?? 'down').toLowerCase();
-  return WHEEL_SIGNS[key] ? key : 'down';
+  const raw = String(direction ?? 'down').trim();
+  const key = raw.toLowerCase();
+  if (WHEEL_SIGNS[key]) return key;
+  // 中文/混合描述：按出现的方向字判定（"向上滚动到…" → up；"往下翻" → down）
+  if (/[上]/.test(raw) && !/[下]/.test(raw)) return 'up';
+  if (/[下]/.test(raw) && !/[上]/.test(raw)) return 'down';
+  if (/[左]/.test(raw) && !/[右]/.test(raw)) return 'left';
+  if (/[右]/.test(raw) && !/[左]/.test(raw)) return 'right';
+  // 同时出现「上」「下」等歧义描述：回看常见短语
+  if (/(向上|回去|回看|上面|上方|顶部)/.test(raw)) return 'up';
+  if (/(向下|往下|下方|底部)/.test(raw)) return 'down';
+  return 'down';
 }
 
 /**
@@ -121,13 +135,18 @@ export async function inputText({ page, getSize, onActionSent = null }, bounds, 
       return { value, isPassword, coversPoint };
     }, [x, y]);
     if (readInfo == null) return { ok: false, readBack: null, error: '回读失败：焦点不在输入控件上' };
-    if (!readInfo.coversPoint) return { ok: false, readBack: null, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     const readBack = readInfo.isPassword ? '•'.repeat(readInfo.value.length) : readInfo.value;
-    const ok = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    const valueMatches = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    // 值已正确写入时以「值」为准判成功：焦点可能被页面脚本转到包装层，
+    // 判失败会让 agent 重输覆盖已填内容。
+    if (!readInfo.coversPoint && valueMatches) {
+      return { ok: true, readBack, error: null, warning: '焦点落点与目标不完全一致，但回读值与预期一致' };
+    }
+    if (!readInfo.coversPoint) return { ok: false, readBack, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     return {
-      ok,
+      ok: valueMatches,
       readBack,
-      error: ok ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
+      error: valueMatches ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
     };
   } catch (error) {
     return { ok: false, readBack: null, error: String(error?.message ?? error) };
@@ -239,3 +258,74 @@ export async function key(page, name) {
     return { ok: false, error: String(error?.message ?? error) };
   }
 }
+function fileNameOf(filePath) {
+  const parts = String(filePath).split(/[\/]/);
+  return parts[parts.length - 1] || null;
+}
+
+/**
+ * upload.apply：把本地文件塞进页面的 input[type=file]（Playwright setInputFiles）。
+ * 原生文件选择框是系统对话框，VLM 点不到，只能走 DOM 层。
+ * 定位策略按顺序尝试：spec.css → spec.label（按可见标签文本找最近的含 file-input 容器）
+ * → 页面第一个 input[type=file]。
+ * 用 label 时必须取「最小容器」：祖先容器也含同一段文本，会把多张图塞进第一个框。
+ * @param {string|object} selectors - 选择器字符串，或 {css?, label?, within?}
+ * @param {string} filePath - 本地文件绝对路径
+ * @param {object} page - Playwright page
+ * @returns {Promise<{ok:boolean,error:string|null,fileName:string|null}>}
+ */
+export const upload = {
+  async apply(selectors, filePath, page) {
+    const spec = typeof selectors === 'string' ? { css: selectors } : (selectors || {});
+
+    // 1) 显式 CSS 选择器
+    if (spec.css) {
+      try {
+        const locator = page.locator(spec.css);
+        if (await locator.count().catch(() => 0)) {
+          await locator.setInputFiles(filePath, { timeout: 15000 });
+          return { ok: true, error: null, fileName: fileNameOf(filePath) };
+        }
+      } catch { /* 落到下一策略 */ }
+    }
+
+    // 2) 按标签文本：用 TreeWalker 找到文本节点的最小含 file-input 祖先容器，
+    //    只对该容器内的 input 设置文件。scope 可选（within 选择器）。
+    if (spec.label) {
+      try {
+        const scope = spec.within ? page.locator(spec.within) : page.locator('body');
+        const handle = await scope.evaluateHandle((root, label) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (!node.textContent || !node.textContent.includes(label)) continue;
+            let el = node.parentElement;
+            while (el && el !== root.parentElement) {
+              const input = el.querySelector('input[type=file]');
+              if (input) return input;
+              el = el.parentElement;
+            }
+          }
+          return null;
+        }, spec.label);
+        const element = handle.asElement();
+        if (element) {
+          await element.setInputFiles(filePath, { timeout: 15000 });
+          return { ok: true, error: null, fileName: fileNameOf(filePath) };
+        }
+      } catch { /* 落到兜底 */ }
+    }
+
+    // 3) 兜底：页面第一个 file input
+    try {
+      const locator = page.locator('input[type=file]').first();
+      if (!(await locator.count().catch(() => 0))) {
+        return { ok: false, error: '未找到可用的文件输入控件', fileName: null };
+      }
+      await locator.setInputFiles(filePath, { timeout: 15000 });
+      return { ok: true, error: null, fileName: fileNameOf(filePath) };
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error), fileName: null };
+    }
+  },
+};

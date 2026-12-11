@@ -161,9 +161,11 @@ async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direct
  *   playwright 仅测试注入用；契约入口透传 CLI 的 probeFile/missDumpDir。
  * @returns {Promise<object>} 设备门面（契约 §1.1 方法集）
  */
-export async function createDevice({ mode = 'launch', cdpUrl = null, headless = true, viewport = DEFAULT_VIEWPORT, timeouts = {}, probeFile = null, missDumpDir = null, playwright = null } = {}) {
-  const session = await createBrowser({ mode, cdpUrl, headless, viewport, playwright });
-  const { page } = session;
+export async function createDevice({ mode = 'launch', cdpUrl = null, headless = true, viewport = DEFAULT_VIEWPORT, timeouts = {}, probeFile = null, missDumpDir = null, playwright = null, page: injectedPage = null, browserSession = null } = {}) {
+  // 支持外部注入 page / browserSession：胶水层要在同一个浏览器实例上做 token 注入、
+  // API bootstrap 与文件上传，另起浏览器会丢登录态。
+  const session = browserSession ?? await createBrowser({ mode, cdpUrl, headless, viewport, playwright });
+  const page = injectedPage ?? session.page;
   const dumpBudgetMs = Number(timeouts.dump) > 0 ? Number(timeouts.dump) : DEFAULT_DUMP_BUDGET_MS;
   const navTimeoutMs = Number(timeouts.command) > 0 ? Number(timeouts.command) : NAV_TIMEOUT_MS;
   const screencapTimeoutMs = Number(timeouts.screencap) > 0 ? Number(timeouts.screencap) : DEFAULT_SCREENCAP_TIMEOUT_MS;
@@ -381,6 +383,15 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
         return { browserVersion: null, viewport: cachedSize, userAgent: null };
       }
     },
+    // uploadFile：给文件输入控件塞本地文件（Playwright setInputFiles），
+    // 原生选择框 VLM 点不到。返回 {ok, error, fileName}，与其它动作方法同形。
+    async uploadFile(selectors, filePath) {
+      const { ok, error, fileName } = await action.upload.apply(selectors, filePath, page);
+      if (ok) beforeAction();
+      return { ok, error, fileName };
+    },
+    // 暴露原生 page：胶水层（token 抓取、API 拦截、上传回执）需要直接操作页面。
+    getPage: () => page,
   };
 
   return device;

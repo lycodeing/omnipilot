@@ -481,8 +481,18 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
  * @returns {string} 合法方向键（down/up/left/right）
  */
 function normalizeScrollDirection(direction) {
-  const directionKey = String(direction ?? 'down').toLowerCase();
-  return SCROLL_REGION_MOVES[directionKey] ? directionKey : 'down';
+  const raw = String(direction ?? 'down').trim();
+  const directionKey = raw.toLowerCase();
+  if (SCROLL_REGION_MOVES[directionKey]) return directionKey;
+  // 中文方向词（与 web 侧同口径）：生成模型/手写常写「向上」「向下」「向上滚动到X」，
+  // 只认英文会被兜底成 down 导致滚反方向（实测 web 侧申请详情页就栽在这）。
+  if (/[上]/.test(raw) && !/[下]/.test(raw)) return 'up';
+  if (/[下]/.test(raw) && !/[上]/.test(raw)) return 'down';
+  if (/[左]/.test(raw) && !/[右]/.test(raw)) return 'left';
+  if (/[右]/.test(raw) && !/[左]/.test(raw)) return 'right';
+  if (/(向上|回去|回看|上面|上方|顶部)/.test(raw)) return 'up';
+  if (/(向下|往下|下方|底部)/.test(raw)) return 'down';
+  return 'down';
 }
 
 /**

@@ -19,6 +19,10 @@ const DEFAULT_SCROLL_MAX_STEPS = 5;
 const EDGE_SCROLL_MAX_STEPS = 20;
 /** scroll until=<selector> 小步滚动的最大滚动次数缺省值，与 device.scrollUntil 缺省一致 */
 const SELECTOR_SCROLL_MAX_STEPS = 12;
+/** 定位 MISS 后等待元素出现的默认毫秒数（页面可能还在渲染） */
+const LOCATE_MISS_WAIT_MS = 8000;
+/** 定位 MISS 后的轮询间隔（毫秒） */
+const LOCATE_MISS_RETRY_INTERVAL_MS = 500;
 /** launch clean=true 时清弹窗循环的最大轮数（弹窗消失或前台离开弹窗包即提前停） */
 const LAUNCH_CLEAN_POPUP_MAX_ROUNDS = 3;
 /** tap_each_row 逐题取证子步骤标题中题目文本的截断长度（字符） */
@@ -140,13 +144,57 @@ async function handlePopupBeforeAction(ctx, device) {
  * @param {(locate: object, deviceResult: object) => object} deps.buildResponse 动作结果 → 工具响应
  * @returns {Promise<object>} 工具结果（denied / LOCATE_MISS / 动作响应三选一）
  */
-async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse }) {
+async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse, verifyEffect = null }) {
   const gate = await confirmWrite(ctx, toolName, target);
   if (!gate.allowed) return denied(toolName);
   await handlePopupBeforeAction(ctx, device);
-  const locate = await locateWithCache(target);
+  // Web 定位顺序：先「只等树、禁用 VLM」定位与轮询重定位，仍 MISS 才启用 VLM 兜底。
+  // 刚跳转时元素还在渲染，此时开 VLM 只会看一张「元素不存在」的截图返回 NOT_FOUND。
+  const isWeb = ctx?.platform?.name === 'web';
+  let locate = await locateWithCache(target, isWeb ? { vlm: null } : {});
+  if ((!locate.ok || !locate.bounds) && isWeb) {
+    const waitMs = Number(ctx?.opts?.locateMissWaitMs) >= 0
+      ? Number(ctx.opts.locateMissWaitMs)
+      : LOCATE_MISS_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    while ((!locate.ok || !locate.bounds) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, LOCATE_MISS_RETRY_INTERVAL_MS));
+      locate = await locateWithCache(target, { vlm: null });
+    }
+    // 等树仍 MISS：元素可能确实不在树里，这时才让 VLM 看一眼
+    if ((!locate.ok || !locate.bounds) && ctx?.vlm) {
+      locate = await locateWithCache(target, { vlm: ctx.vlm });
+    }
+  }
   if (!locate.ok || !locate.bounds) return locateMiss(target, locate.error, { ...missOptions, loc: locate });
-  const deviceResult = await performAction(locate);
+  let deviceResult = await performAction(locate);
+  // 点击后效果校验（展开/收起类按钮）：树 hash 无变化说明点了没生效，重定位再点一次。
+  // 折叠侧边栏展开是后续所有菜单定位的前提，点了没反应会让后续步骤落到折叠态的拼接容器。
+  if (verifyEffect && deviceResult?.ok !== false) {
+    try {
+      const beforeHash = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
+      await new Promise((resolve) => setTimeout(resolve, Number(verifyEffect.waitMs) || 1500));
+      const afterHash = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
+      if (beforeHash && afterHash && beforeHash === afterHash) {
+        // 树没变：重定位（强制 fresh）再点一次
+        device.invalidateCache?.();
+        const again = await locateWithCache(target, { vlm: null });
+        if (again?.ok && again.bounds) {
+          locate = again;
+          deviceResult = await performAction(locate);
+        }
+      }
+    } catch { /* 校验失败不影响已完成的点击 */ }
+  }
+  // 动作失败且定位来自缓存树时重试一次：页面加载中布局会位移，旧缓存坐标会打偏。
+  if (deviceResult?.ok === false && locate.treeCacheHit) {
+    try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+    const fresh = await locateWithCache(target);
+    if (fresh?.ok && fresh.bounds && JSON.stringify(fresh.bounds) !== JSON.stringify(locate.bounds)) {
+      locate = fresh;
+      deviceResult = await performAction(locate);
+    }
+  }
   return buildResponse(locate, deviceResult);
 }
 
@@ -371,6 +419,13 @@ export function buildActionTools(ctx) {
       target: params.target,
       missOptions: { hint: true },
       performAction: (locate) => device.tap(locate.bounds),
+      // 展开/收起类按钮点击后必须产生可见变化：侧边栏展开会改变树（菜单文字出现、
+      // bounds 变宽）。若点击后树 hash 完全没变，说明点了没生效（页面还在动画/点到
+      // 空白/被遮挡），重试一次——否则后续按菜单文字定位会落到折叠态的拼接容器上。
+      // 仅对这类语义目标校验，普通点击不改树是正常的。
+      verifyEffect: /展开|收起|expand|collapse/i.test(String(params.target || ''))
+        ? { waitMs: 1500 }
+        : null,
       buildResponse: (locate, deviceResult) => actedResult(params.target, locate, deviceResult),
     }),
   });
@@ -435,7 +490,8 @@ export function buildActionTools(ctx) {
       performAction: (locate) => device.inputText(locate.bounds, params.value, { clear: params.clear !== false }),
       buildResponse: (locate, deviceResult) => ({
         content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
-        details: { ok: deviceResult.ok, locate },
+        // error 带进 details，否则上层只记成笼统的 "failed"，诊断信息丢失
+        details: { ok: deviceResult.ok, locate, error: deviceResult.error ?? null },
       }),
     }),
   });
