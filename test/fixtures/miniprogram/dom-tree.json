@@ -1,0 +1,127 @@
+{
+  "nodes": [
+    {
+      "tag": "page",
+      "className": "page",
+      "bounds": { "x": 0, "y": 0, "width": 390, "height": 844 },
+      "visible": true,
+      "children": [
+        {
+          "tag": "view",
+          "id": "toolbar",
+          "className": "toolbar",
+          "bounds": { "x": 0, "y": 0, "width": 390, "height": 80 },
+          "visible": true,
+          "text": "工具栏",
+          "children": [
+            {
+              "tag": "text",
+              "className": "toolbar-title",
+              "bounds": { "x": 16, "y": 24, "width": 80, "height": 32 },
+              "visible": true,
+              "text": "  示例页面  ",
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "wx-view",
+          "id": "submit",
+          "className": "action-button",
+          "role": "button",
+          "ariaLabel": "提交订单",
+          "hoverClass": "button-hover",
+          "bounds": { "x": 20, "y": 120, "width": 350, "height": 44 },
+          "visible": true,
+          "text": " 提交 ",
+          "children": [
+            {
+              "tag": "text",
+              "className": "button-label",
+              "bounds": { "x": 160, "y": 130, "width": 70, "height": 24 },
+              "visible": true,
+              "text": "确认",
+              "children": []
+            }
+          ]
+        },
+        {
+          "tag": "input",
+          "id": "keyword",
+          "className": "search-input",
+          "type": "text",
+          "bounds": { "x": 20, "y": 190, "width": 350, "height": 40 },
+          "visible": true,
+          "text": "",
+          "children": []
+        },
+        {
+          "tag": "input",
+          "id": "credential",
+          "className": "credential-input",
+          "type": "password",
+          "bounds": { "x": 20, "y": 250, "width": 350, "height": 40 },
+          "visible": true,
+          "text": "不得读取的值",
+          "children": []
+        },
+        {
+          "tag": "view",
+          "id": "hidden",
+          "className": "item",
+          "bounds": { "x": 0, "y": 320, "width": 100, "height": 40 },
+          "visible": false,
+          "text": "隐藏节点",
+          "children": []
+        },
+        {
+          "tag": "view",
+          "id": "empty",
+          "className": "empty-view",
+          "bounds": { "x": 0, "y": 320, "width": 0, "height": 40 },
+          "visible": true,
+          "text": "零尺寸节点",
+          "children": []
+        },
+        {
+          "tag": "view",
+          "id": "outside",
+          "className": "offscreen-item",
+          "bounds": { "x": 0, "y": 900, "width": 100, "height": 40 },
+          "visible": true,
+          "text": "视口外节点",
+          "children": []
+        }
+      ]
+    }
+  ],
+  "tabBarDom": {
+    "tag": "tabbar",
+    "className": "custom-tab-bar",
+    "bounds": { "x": 0, "y": 744, "width": 390, "height": 100 },
+    "visible": true,
+    "children": [
+      {
+        "tag": "view",
+        "className": "tab-bar-item",
+        "role": "tab",
+        "ariaLabel": "账户",
+        "bounds": { "x": 195, "y": 744, "width": 195, "height": 100 },
+        "visible": true,
+        "text": "我的",
+        "children": []
+      }
+    ]
+  },
+  "tabBarConfig": {
+    "custom": true,
+    "list": [
+      { "text": "首页", "pagePath": "/pages/home/home.html" },
+      { "text": "我的", "pagePath": "pages/profile/profile" }
+    ]
+  },
+  "tabBarLayout": {
+    "viewport": { "w": 390, "h": 844 },
+    "height": 100
+  }
+}

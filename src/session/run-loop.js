@@ -350,11 +350,13 @@ async function performGroundedAction({ device, call, bounds, step }) {
 async function attemptVlmFallback({ ctx, device, step, interpStep, call, stepIndex, engineFailedBefore, flags }) {
   try {
     const locateResult = await device.locate(interpStep.text ?? step.text, { vlm: ctx.vlm });
-    if (locateResult?.ok && locateResult.bounds) {
+    if (locateResult?.ok && (locateResult.bounds || locateResult.center)) {
       // 点击前截屏：点击后比对像素留证据（画面变化≠点对了，不能当硬门槛）
       let beforeShot = null;
       try { beforeShot = await device.screencap(); } catch { /* 取图失败跳过校验 */ }
-      const actionResult = await performGroundedAction({ device, call, bounds: locateResult.bounds, step });
+      // point 模式（DeepSeek/Kimi 等 family）只返回 center；tap/longPress 都接受 [x,y]。
+      const point = locateResult.bounds ?? locateResult.center;
+      const actionResult = await performGroundedAction({ device, call, bounds: point, step });
       const verified = await verifyScreenChanged(device, beforeShot);
       ctx.engineLog.push({ step: stepIndex, type: step.type + '+vlm-fallback', tool: call.tool, ok: actionResult?.ok !== false, error: actionResult?.error ?? null, verified });
       // VLM 降级成功 = 本步最终完成，只撤销本步的失败标记；降级仍失败则保留（终态判 fail）
@@ -619,9 +621,9 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
     const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
     failed = !confirmed;
-    handle.end({ result: confirmed ? 'ok' : 'failed' });
+    handle.end({ result: failed ? 'failed' : 'ok' });
     attachStepShot(handle.index);
-    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
+    if (failed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
   }
   return failed;
 }

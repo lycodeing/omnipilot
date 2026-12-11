@@ -137,7 +137,7 @@ function containsFallbackMatch(flatNodes, selector) {
   const node = flatNodes.find((candidate) =>
     String(candidate.text || '').includes(needle) || String(candidate.contentDesc || '').includes(needle));
   if (!node) return null;
-  return { value: node.text || node.contentDesc || '' };
+  return { value: node.password ? '\u2022'.repeat(String(node.text ?? '').length) : (node.text || node.contentDesc || '') };
 }
 
 /**
@@ -151,7 +151,12 @@ async function readTextFromTree(dumpTree, selector) {
     const tree = await dumpTree();
     const flatNodes = flattenNodes(tree.nodes);
     const matched = matchSelector(flatNodes, selector);
-    if (matched) return { ok: true, value: matched.value, error: null };
+    if (matched) {
+      const value = matched.node?.password
+        ? '\u2022'.repeat(String(matched.node.text ?? '').length)
+        : matched.value;
+      return { ok: true, value, error: null };
+    }
     const fallback = containsFallbackMatch(flatNodes, selector);
     if (fallback) return { ok: true, value: fallback.value, error: null, strategy: 'contains-fallback' };
     return { ok: false, value: null, error: `未匹配: ${selector}` };
@@ -382,7 +387,7 @@ function shouldClearBeforeInput(cache, point, clearRequested) {
  */
 function readBackMatches(readBack, expectedText, isPassword) {
   return isPassword
-    ? (readBack == null || readBack.length === expectedText.length)
+    ? (readBack == null || readBack === '' || readBack.length === expectedText.length)
     : readBack === expectedText;
 }
 
@@ -453,7 +458,7 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
     // 且掩码回读无法证伪，反而把凭据重放一遍。
     let usedFallback = false;
     if (!readBackMatches(readBack, expectedText, isPassword) && !isPassword && PRINTABLE_ASCII_PATTERN.test(expectedText)) {
-      await adb.shell(`input text ${buildInputTextArgument(expectedText)}`).catch(() => {});
+      await adb.shell(`input text ${buildInputTextArgument(expectedText)}`, { retryOnDisconnect: false }).catch(() => {});
       usedFallback = true;
       beforeAction();
       tree = await dumpTree({ fresh: true, timeoutMs: 15_000 });
@@ -461,9 +466,12 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
       readBack = readTextAt(flatNodes, point);
     }
     const ok = readBackMatches(readBack, expectedText, isPassword);
+    // 密码框 a11y text 恒空时无法核验长度：仍判成功，但明确标记 verified=false。
+    const verified = !(isPassword && (readBack == null || readBack === ''));
     return {
       ok,
       readBack,
+      verified,
       error: ok ? null : inputReadBackError(readBack, text, isPassword),
       ...(usedFallback ? { strategy: 'input-text-fallback' } : {}),
     };
@@ -748,7 +756,15 @@ async function terminateAppImpl(adb, invalidateTreeBaseline, beforeAction, packa
   try {
     const trimmedPackage = String(packageName ?? '').trim();
     assertSafePackage(trimmedPackage);
-    await adb.shell(`am force-stop ${trimmedPackage}`);
+    const { code, stdout, stderr } = await adb.shell(`am force-stop ${trimmedPackage}`, {
+      withCode: true,
+      withStderr: true,
+      retryOnDisconnect: false,
+    });
+    if (code !== 0) {
+      const detail = String(stderr || stdout || '').trim();
+      return { ok: false, error: `am force-stop 失败(exit ${code})${detail ? `: ${detail}` : ''}` };
+    }
     invalidateTreeBaseline();
     beforeAction();
     return { ok: true };
@@ -939,7 +955,9 @@ export async function createDeviceWithExecutor({ serial, adbPath = process.env.A
       return readTextFromTree(dumpTree, selector);
     },
     async screenDiffHash() {
-      return (await dumpTree()).hash;
+      // screen_diff 的语义是"现在和画面快照比"，必须 fresh：缓存 hash 在 4s TTL 内
+      // 会把刚发生的勾选/弹窗变化吞掉，返回 changed=false。
+      return (await dumpTree({ fresh: true })).hash;
     },
 
     // —— 操作 ——（动作成功后一律 markDirty，§5.0.6 R1）

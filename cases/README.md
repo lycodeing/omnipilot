@@ -49,8 +49,9 @@ flow:
 更早步骤原文折叠删除——上下文不随步数线性膨胀。默认 N=3；`context: all` 保留全部；CLI `--context-steps=<n|all>` 优先。
 设计依据见 `docs/CONTEXT-COMPRESSION-RESEARCH.md`（Cline/Claude Code"保近摘要远"共识 + Manus 前缀稳定 + OpenHands 确定性压缩）。
 
-**目标平台**（顶层 `platform:` 键）：声明用例跑在哪类设备上（当前支持 `android`；web/iOS/桌面按同一缝扩展）。
-缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2）。
+**目标平台**（顶层 `platform:` 键）：当前注册 `android` 与 `miniprogram`；web/iOS/桌面仍按同一缝扩展。
+缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2），单次 run 不支持混合平台 case。
+小程序使用 `ASK_MP_HOST/ASK_MP_PORT` 或 `--device cdp:host:port` 指向已手动开放远程调试的端点，不自动启动开发者工具。
 平台决定三件事：设备实现工厂（`src/device/<平台>/`）、L2 系统提示词（`prompts/system.<平台>.md`）、平台知识包（`src/platform/<平台>.js`）。
 
 **混合执行的意义**：`aiTap` 这类显式命令由引擎直接调用对应工具（不经 agent 选工具），更快、更省 token、
@@ -172,7 +173,7 @@ steps:
 
 ## 覆盖边界（明确不适用/未覆盖的功能点）
 
-- `--parallel N`：本机仅 1 台设备（emulator-5554），并发跑批不适用；设备独占锁 `.ask/locks/` 已在矩阵跑批中实际生效。
+- `--parallel N`：Android 本机仅 1 台设备（emulator-5554），并发跑批不适用；设备独占锁 `.ask/locks/` 已在矩阵跑批中实际生效。小程序按规范化 CDP runtime 独占，同端点 case 始终串行；不同端点的多项目隔离仍待真机验收，不以多开 IDE 为并发基础，大规模跑批优先多 runner/云测。
 - VLM 视觉接地：配置 ASK_MODEL_* 后**默认启用**（aiTap MISS 自动降级，用主模型看图接地，已验证为外部框架兼容点）；
   `--vlm-locate` 为历史 flag，当前为 no-op（无独立 VLM 端点配置路径）。
 - 会话策略 `--keep/--fresh/--continue/--session`：矩阵用默认 `--keep`；secret 强制不落盘（§9.1）已由 C2 实测触发。
