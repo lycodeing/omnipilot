@@ -12,6 +12,9 @@ function redactionFallback(reason, err) {
   return encodePng(1, 1, Buffer.from([128, 128, 128]), 2);
 }
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const isPng = (buf) => Buffer.isBuffer(buf) && buf.length >= 8 && buf.subarray(0, 8).equals(PNG_MAGIC);
+
 export function redactScreenshot(pngBuffer, nodes) {
   const allPasswordNodes = (nodes ?? []).filter((node) => node?.password && Array.isArray(node.bounds));
   // 零面积 password 节点无法遮罩（bounds=[0,0,0,0] 面积为 0），记录警告供排查
@@ -21,6 +24,11 @@ export function redactScreenshot(pngBuffer, nodes) {
   }
   const validPasswordNodes = allPasswordNodes.filter((node) => !isZeroAreaBounds(node));
   if (!validPasswordNodes.length) return pngBuffer;
+  // 非 PNG（如 screen 工具返回的 JPEG 压缩图）无法像素级遮罩，安全优先返回全灰占位
+  if (!isPng(pngBuffer)) {
+    console.debug('[redact] 截图非 PNG，无法遮罩，改用全灰占位');
+    return encodePng(1, 1, Buffer.from([128, 128, 128]), 2);
+  }
   let dec;
   try { dec = decodePng(pngBuffer); } catch (err) { return redactionFallback('解码', err); }
   const { width, height, bpp, colorType, pixels } = dec;

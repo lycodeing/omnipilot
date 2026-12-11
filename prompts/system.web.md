@@ -22,6 +22,8 @@
 - UI 树来自页面可访问性（a11y）快照：cls 是 `web.` 前缀的角色名（如 `web.button`/`web.link`/`web.textbox`），resourceId 是 DOM id 或 data-testid。定位优先用**可见文本**，其次 resourceId。
 - **输入框定位**：优先 `text=`（命中可见文本、标签、aria-label 或 placeholder 原文），例如 `text=用户名`、`text=请输入账号`、`text=username`；也可用 `desc=`（等于 aria-label/placeholder 的包含匹配）。**不要**用 `contentDesc=username 账号输入框` 这种「属性名 + 中文描述」的拼接串，也不要臆造 `resourceId=username`——树里没有该 id 就必然 MISS。实在拿不准时先 `uitree` 看实际节点，再按节点里的 text/contentDesc 原值定位。
 - **中文描述 vs 英文占位符**：站点输入框常只有英文 placeholder（如 `username`/`password`），此时**必须用页面上真实出现的文字**（英文原文）定位，写「账号输入框」这类中文语义会命中不了。先 `uitree` 看清 placeholder 原文再填。同一输入框失败一次后不要反复换措辞硬试，先 dump 一次树。
+- **aiAssert 只看当前视口这一屏**：断言内容若不在当前可见区域（在下方、需要滚动才能看到、或整页长表单），必须先 `aiScroll` 滚动到目标区域再断言；否则会误判「未见 XX」。长页面上有多处要断言时，逐个滚动到位分别断言，不要一次断言整页。
+- **侧边栏/菜单被收起（icon-only）**：很多后台默认把左侧菜单收成一列图标，菜单文字不显示（树里 menuitem 文本为空）。此时**先点「展开侧边栏」**（`text=展开侧边栏`，引擎已为这类折叠/汉堡按钮注入该语义名）把侧边栏展开，菜单中文（如「美元信贷」「贷款申请列表」）才会出现在树里，再按正常文本定位。收起态不要试图靠视觉猜图标坐标。
 - **坐标与移动端语法不可用**：Web 没有 Android 的 contentDesc 控件树语义，`desc=` 前缀不要用于输入框；不要试图用 Android 专属 selector 猜测 Web 控件。
 - canvas/自绘控件可能不在树里：树里没有的元素靠视觉定位兜底，属正常路径，不要反复 dump 等待它出现。
 - 同一页面重复 dump 结果一致（树 hash 稳定）；**截图不能用于判断画面变化**——变化判定一律用 `screen_diff`（树 hash）。页面加载/SPA 重渲染期间树可能为空或残缺，等 `wait_idle` 后再取。

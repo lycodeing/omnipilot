@@ -148,17 +148,22 @@ async function executeLocatedAction({ ctx, device, locateWithCache, toolName, ta
   const gate = await confirmWrite(ctx, toolName, target);
   if (!gate.allowed) return denied(toolName);
   await handlePopupBeforeAction(ctx, device);
-  let locate = await locateWithCache(target);
-  // 定位 MISS 轮询重定位（仅 Web）：刚打开/跳转的页面元素还在渲染，树可能暂时为空，
-  // 单次 MISS 直接失败会把「慢一拍」放大成步骤失败。Android 保留原有 VLM 降级路径。
-  if ((!locate.ok || !locate.bounds) && ctx?.platform?.name === 'web') {
+  // Web 定位顺序：先「只等树、禁用 VLM」定位与轮询重定位，仍 MISS 才启用 VLM 兜底。
+  // 刚跳转时元素还在渲染，此时开 VLM 只会看一张「元素不存在」的截图返回 NOT_FOUND。
+  const isWeb = ctx?.platform?.name === 'web';
+  let locate = await locateWithCache(target, isWeb ? { vlm: null } : {});
+  if ((!locate.ok || !locate.bounds) && isWeb) {
     const waitMs = Number(ctx?.opts?.locateMissWaitMs) >= 0
       ? Number(ctx.opts.locateMissWaitMs)
       : LOCATE_MISS_WAIT_MS;
     const deadline = Date.now() + waitMs;
     while ((!locate.ok || !locate.bounds) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, LOCATE_MISS_RETRY_INTERVAL_MS));
-      locate = await locateWithCache(target);
+      locate = await locateWithCache(target, { vlm: null });
+    }
+    // 等树仍 MISS：元素可能确实不在树里，这时才让 VLM 看一眼
+    if ((!locate.ok || !locate.bounds) && ctx?.vlm) {
+      locate = await locateWithCache(target, { vlm: ctx.vlm });
     }
   }
   if (!locate.ok || !locate.bounds) return locateMiss(target, locate.error, { ...missOptions, loc: locate });
