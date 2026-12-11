@@ -73,6 +73,9 @@ const DEFAULT_LONG_PRESS_DURATION_MS = 800;
 // 批量接地截图压缩参数（一次看图为多目标预取坐标）
 const BATCH_GROUND_IMAGE_MAX_WIDTH = 720;
 const BATCH_GROUND_IMAGE_QUALITY = 70;
+// 断言图必须让模型读清小字：通用 540 在 Web 1280 视口会被 2 的幂缩到 320，
+// 14px 文案只剩 3-4px；640 让 1280 恰好 /2，文字仍可辨认。
+const ASSERT_IMAGE_MAX_WIDTH = 640;
 // 随 prompt 附屏的通用压缩参数 PROMPT_IMAGE_MAX_WIDTH/QUALITY 已抽至 loop-primitives.js（顶部 import）
 // 批量接地回复无法解析时告警截取的字符数
 const UNPARSEABLE_REPLY_LOG_CHARS = 80;
@@ -729,7 +732,7 @@ async function buildAssertInputs({ stepText, device, ctx }) {
   // JPEG 无法像素改写，宁可体积大些也不让密码区原色进报告。
   let assertShotBuffer = null;
   let foregroundNote = '';
-  const assertShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+  const assertShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
   if (assertShot) {
     assertShotBuffer = assertShot.buffer;
     promptImages = [{ type: 'image', data: assertShot.data, mimeType: assertShot.mimeType }];
@@ -892,7 +895,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     nudges = nudgeRound + 1;
     let nudgeImages = [];
     if (nudgeRound >= 1) {
-      const nudgeShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
       if (nudgeShot) nudgeImages = [{ type: 'image', data: nudgeShot.data, mimeType: nudgeShot.mimeType }];
     }
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
@@ -903,7 +906,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     // 会话催答耗尽仍空（长上下文空响应）：无状态单发 chat 兜底判定
     nudges++; // 兜底也是一次催答，计入轮数
     try {
-      const fallbackShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
       const fallbackImages = fallbackShot ? [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] : [];
       currentAnswer = await ctx.chat(
         `【断言】${stepText}
