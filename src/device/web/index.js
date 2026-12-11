@@ -161,10 +161,35 @@ async function scrollUntilImpl({ getSize, dumpTree, scroll }, selector, { direct
  *   playwright 仅测试注入用；契约入口透传 CLI 的 probeFile/missDumpDir。
  * @returns {Promise<object>} 设备门面（契约 §1.1 方法集）
  */
-export async function createDevice({ mode = 'launch', cdpUrl = null, headless = true, viewport = DEFAULT_VIEWPORT, timeouts = {}, probeFile = null, missDumpDir = null, playwright = null, page: injectedPage = null, browserSession = null } = {}) {
+export async function createDevice({ mode = 'launch', cdpUrl = null, headless = true, viewport = DEFAULT_VIEWPORT, timeouts = {}, probeFile = null, missDumpDir = null, playwright = null, page: injectedPage = null, browserSession = null, uploadAllowRoots = null } = {}) {
   // 支持外部注入 page / browserSession：胶水层要在同一个浏览器实例上做 token 注入、
   // API bootstrap 与文件上传，另起浏览器会丢登录态。
-  const session = browserSession ?? await createBrowser({ mode, cdpUrl, headless, viewport, playwright });
+  // 生命周期所有权：只有「自己创建」的会话才由 close() 关闭。注入的 browserSession
+  // （或可推导出会话的注入 page）由注入方接管——否则关掉任意 device 会杀掉共享浏览器
+  // 与登录态。
+  //
+  // page 与 browserSession 必须属于同一个浏览器：只注入 page 时用
+  // page.context().browser() 推导会话；两者都给则要求 page 与 session.page 同源，
+  // 防止「page 属 A、browser 属 B」的错配。
+  let session;
+  let ownsSession = false;
+  if (browserSession) {
+    if (injectedPage && browserSession.page && injectedPage !== browserSession.page) {
+      throw new Error('createDevice：注入的 page 与 browserSession.page 不一致（分属不同浏览器），请传入同一浏览器的 page 与 session');
+    }
+    session = browserSession;
+  } else if (injectedPage) {
+    let derived = null;
+    try {
+      const context = injectedPage.context?.();
+      if (context?.browser?.()) derived = { browser: context.browser(), context, page: injectedPage, close: async () => {} };
+    } catch { /* 推导失败按错配处理 */ }
+    if (!derived) throw new Error('createDevice：仅注入 page 时无法推导所属 browser/context，请成对传入 page 与 browserSession');
+    session = derived;
+  } else {
+    session = await createBrowser({ mode, cdpUrl, headless, viewport, playwright });
+    ownsSession = true;
+  }
   const page = injectedPage ?? session.page;
   const dumpBudgetMs = Number(timeouts.dump) > 0 ? Number(timeouts.dump) : DEFAULT_DUMP_BUDGET_MS;
   const navTimeoutMs = Number(timeouts.command) > 0 ? Number(timeouts.command) : NAV_TIMEOUT_MS;
@@ -366,7 +391,9 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
       return path;
     },
     async close() {
-      await session.close();
+      // 只关闭自己创建的会话：注入的浏览器/会话归注入方所有，
+      // 在此关闭会杀掉共享浏览器与登录态（其它 device 随之失效）。
+      if (ownsSession) await session.close();
     },
 
     // —— 附加（非契约方法）——
@@ -385,12 +412,15 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     },
     // uploadFile：给文件输入控件塞本地文件（Playwright setInputFiles），
     // 原生选择框 VLM 点不到。返回 {ok, error, fileName}，与其它动作方法同形。
+    // 这是**内部胶水 API**（非契约、不进工具/DSL 步骤）：文件路径受 uploadAllowRoots
+    // 约束，未配置时只允许工作区内相对路径（见 action.constrainFilePath）。
     async uploadFile(selectors, filePath) {
-      const { ok, error, fileName } = await action.upload.apply(selectors, filePath, page);
+      const { ok, error, fileName } = await action.upload.apply(selectors, filePath, page, { allowRoots: uploadAllowRoots });
       if (ok) beforeAction();
       return { ok, error, fileName };
     },
-    // 暴露原生 page：胶水层（token 抓取、API 拦截、上传回执）需要直接操作页面。
+    // 暴露原生 page：**内部胶水 API**（非契约、无稳定性承诺）。仅供同进程胶水层做
+    // token 抓取、API 拦截、上传回执等页面级操作；调用方自行承担越权操作与生命周期责任。
     getPage: () => page,
   };
 
