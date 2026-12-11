@@ -219,9 +219,9 @@ test('applyPregrant：web 平台整体跳过（不 terminate 不 grant）', asyn
 });
 
 test('runOne 调用点：applyPregrant/collectAppVersion 显式传 ctx.platform（源码守护）', () => {
-  assert.ok(ASK_SRC.includes('await applyPregrant(caseObj, device, flags, ctx.platform)'),
+  assert.ok(/await applyPregrant\(caseObj, (?:runHandle\.)?device, flags, ctx\.platform\)/.test(ASK_SRC),
     'applyPregrant 调用点须传 ctx.platform');
-  assert.ok(ASK_SRC.includes('await collectAppVersion(caseObj, device, ctx.platform)'),
+  assert.ok(/await collectAppVersion\(caseObj, (?:runHandle\.)?device, ctx\.platform\)/.test(ASK_SRC),
     'collectAppVersion 调用点须传 ctx.platform');
   // app-init 平台守卫：web 目标是 URL，不得走 force-stop/pm clear
   assert.ok(/initPackageName\s*=\s*ctx\.platform\?\.name === 'android' \? resolveTargetPackage\(caseObj\) : null/.test(ASK_SRC),

@@ -43,6 +43,10 @@
       "contentDesc": "",
       "clickable": false,
       "enabled": true,
+      "password": false,
+      "checked": false,
+      "selected": false,
+      "scrollable": false,
       "pkg": "com.example.app",
       "bounds": [
         0,
@@ -63,6 +67,10 @@
           "contentDesc": "",
           "clickable": false,
           "enabled": true,
+          "password": false,
+          "checked": false,
+          "selected": false,
+          "scrollable": false,
           "pkg": "com.example.app",
           "bounds": [
             0,
@@ -83,6 +91,10 @@
               "contentDesc": "返回",
               "clickable": true,
               "enabled": true,
+              "password": false,
+              "checked": false,
+              "selected": false,
+              "scrollable": false,
               "pkg": "com.example.app",
               "bounds": [
                 16,
@@ -94,8 +106,7 @@
                 48,
                 96
               ],
-              "children": [],
-              "password": false
+              "children": []
             },
             {
               "index": 1,
@@ -105,6 +116,10 @@
               "contentDesc": "",
               "clickable": false,
               "enabled": true,
+              "password": false,
+              "checked": false,
+              "selected": false,
+              "scrollable": false,
               "pkg": "com.example.app",
               "bounds": [
                 96,
@@ -116,11 +131,9 @@
                 148,
                 96
               ],
-              "children": [],
-              "password": false
+              "children": []
             }
-          ],
-          "password": false
+          ]
         },
         {
           "index": 1,
@@ -130,6 +143,10 @@
           "contentDesc": "",
           "clickable": false,
           "enabled": true,
+          "password": false,
+          "checked": false,
+          "selected": false,
+          "scrollable": true,
           "pkg": "com.example.app",
           "bounds": [
             0,
@@ -150,6 +167,10 @@
               "contentDesc": "",
               "clickable": true,
               "enabled": true,
+              "password": false,
+              "checked": false,
+              "selected": false,
+              "scrollable": false,
               "pkg": "com.example.app",
               "bounds": [
                 16,
@@ -170,6 +191,10 @@
                   "contentDesc": "",
                   "clickable": false,
                   "enabled": true,
+                  "password": false,
+                  "checked": false,
+                  "selected": false,
+                  "scrollable": false,
                   "pkg": "com.example.app",
                   "bounds": [
                     32,
@@ -181,8 +206,7 @@
                     166,
                     205
                   ],
-                  "children": [],
-                  "password": false
+                  "children": []
                 },
                 {
                   "index": 1,
@@ -192,6 +216,10 @@
                   "contentDesc": "",
                   "clickable": false,
                   "enabled": true,
+                  "password": false,
+                  "checked": false,
+                  "selected": false,
+                  "scrollable": false,
                   "pkg": "com.example.app",
                   "bounds": [
                     32,
@@ -203,8 +231,7 @@
                     126,
                     260
                   ],
-                  "children": [],
-                  "password": false
+                  "children": []
                 },
                 {
                   "index": 2,
@@ -214,6 +241,10 @@
                   "contentDesc": "查看",
                   "clickable": true,
                   "enabled": true,
+                  "password": false,
+                  "checked": false,
+                  "selected": false,
+                  "scrollable": false,
                   "pkg": "com.example.app",
                   "bounds": [
                     640,
@@ -225,11 +256,9 @@
                     665,
                     215
                   ],
-                  "children": [],
-                  "password": false
+                  "children": []
                 }
-              ],
-              "password": false
+              ]
             },
             {
               "index": 1,
@@ -239,6 +268,10 @@
               "contentDesc": "",
               "clickable": true,
               "enabled": true,
+              "password": false,
+              "checked": false,
+              "selected": false,
+              "scrollable": false,
               "pkg": "com.example.app",
               "bounds": [
                 16,
@@ -259,6 +292,10 @@
                   "contentDesc": "",
                   "clickable": false,
                   "enabled": true,
+                  "password": false,
+                  "checked": false,
+                  "selected": false,
+                  "scrollable": false,
                   "pkg": "com.example.app",
                   "bounds": [
                     32,
@@ -270,8 +307,7 @@
                     166,
                     365
                   ],
-                  "children": [],
-                  "password": false
+                  "children": []
                 },
                 {
                   "index": 1,
@@ -281,6 +317,10 @@
                   "contentDesc": "",
                   "clickable": false,
                   "enabled": true,
+                  "password": false,
+                  "checked": false,
+                  "selected": false,
+                  "scrollable": false,
                   "pkg": "com.example.app",
                   "bounds": [
                     32,
@@ -292,11 +332,9 @@
                     126,
                     420
                   ],
-                  "children": [],
-                  "password": false
+                  "children": []
                 }
-              ],
-              "password": false
+              ]
             },
             {
               "index": 2,
@@ -306,6 +344,10 @@
               "contentDesc": "",
               "clickable": true,
               "enabled": true,
+              "password": false,
+              "checked": false,
+              "selected": false,
+              "scrollable": false,
               "pkg": "com.example.app",
               "bounds": [
                 200,
@@ -317,11 +359,9 @@
                 360,
                 1020
               ],
-              "children": [],
-              "password": false
+              "children": []
             }
-          ],
-          "password": false
+          ]
         },
         {
           "index": 2,
@@ -331,6 +371,10 @@
           "contentDesc": "搜索相册",
           "clickable": true,
           "enabled": true,
+          "password": false,
+          "checked": false,
+          "selected": false,
+          "scrollable": false,
           "pkg": "com.example.app",
           "bounds": [
             16,
@@ -342,11 +386,9 @@
             360,
             1180
           ],
-          "children": [],
-          "password": false
+          "children": []
         }
-      ],
-      "password": false
+      ]
     }
   ]
 }

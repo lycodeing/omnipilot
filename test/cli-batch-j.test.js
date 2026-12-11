@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { parseArgv } from '../src/cli/argv.js';
 import { acquireLock, releaseLock, lockPath, sharedLockPath } from '../src/cli/lock.js';
+import { resolveSerials } from '../src/cli/device-discovery.js';
+import { runDeviceGroup as runRuntimeDeviceGroup } from '../src/cli/runtime.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(TEST_DIR, '..');
@@ -215,17 +217,13 @@ test('B1 cmdRun 源码守护：设备解析在用例装载之后，且用合并 
     'resolveSerials 须消费用例顶层 platform（CLI flag 优先）');
 });
 
-test('B1 resolveSerials：合并 platform=web 时豁免 adb（真实函数体执行）', async () => {
-  const body = extractAskFunction('resolveSerials');
-  // firstOnlineSerial 是模块内函数：注入探针，web 路径不得触发 adb 查询
+test('B1 resolveSerials：platform=web 时豁免 adb（共享实现执行）', async () => {
   let adbProbed = false;
-  const fn = new Function('firstOnlineSerial', 'process',
-    `${body}; return resolveSerials;`)(async () => { adbProbed = true; return null; }, { env: {} });
-  const serials = await fn({ platform: 'web' });
+  const firstOnlineSerial = async () => { adbProbed = true; return null; };
+  const serials = await resolveSerials({ platform: 'web' }, { platform: 'web', env: {}, firstOnlineSerial });
   assert.deepEqual(serials, ['web'], 'web 平台给虚拟 serial，不查 adb');
   assert.equal(adbProbed, false, 'web 平台不得触发 adb devices');
-  // android 缺省路径仍查 adb（既有行为）
-  const serials2 = await fn({});
+  const serials2 = await resolveSerials({}, { platform: 'android', env: {}, firstOnlineSerial });
   assert.equal(adbProbed, true, '非 web 平台仍走 adb 探活');
   assert.deepEqual(serials2, []);
 });
@@ -346,31 +344,22 @@ test('B4 子进程：--parallel 2 + 4 设备 4 用例，同时在跑的组数 �
 
 // —— S6：parallel 单组异常不杀其它组，锁必释放 ——
 
-test('S6 runDeviceGroup：runOne 抛异常时本组记 error 结果、锁释放、异常不外抛（真实函数体执行）', async () => {
-  const body = extractAskFunction('runDeviceGroup');
+test('S6 runDeviceGroup：runOne 抛异常时本组记 error 结果、锁释放、异常不外抛（共享实现）', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ask-j-s6-'));
   try {
     const released = [];
-    const group = { serial: 'devA', cases: [{ name: 'boom' }, { name: 'after' }], aborted: false };
+    const group = { runtimeKey: 'devA', serial: 'devA', cases: [{ name: 'boom' }, { name: 'after' }], aborted: false };
     const runOne = async (caseObj) => {
       if (caseObj.name === 'boom') throw new Error('S6 探针异常');
       return 0;
     };
-    const fn = new Function('acquireLock', 'releaseLock', 'runOne', 'WORKSPACE', 'EXIT_ENV_ERROR', 'console',
-      `${body}; return runDeviceGroup;`)(
-      () => ({ ok: true }),
-      (root_, serial) => { released.push(serial); },
+    const results = await runRuntimeDeviceGroup(group, {}, null, {
+      lockRoot: root,
+      acquireLock: () => ({ ok: true }),
+      releaseLock: (root_, serial) => { released.push(serial); },
       runOne,
-      { lockRoot: root },
-      2,
-      { error: () => {} },
-    );
-    // 修复前：异常直接外抛 → Promise.all reject → 其它组被杀。
-    // 修复后：本组捕获异常记 error 结果（或组级 catch），不得外抛。
-    let results;
-    let threw = null;
-    try { results = await fn(group, {}, null); } catch (e) { threw = e; }
-    assert.equal(threw, null, 'runOne 异常不得逃出 runDeviceGroup（否则 Promise.all 立即 reject 杀其它组）');
+      onRunError: () => {},
+    });
     assert.ok(Array.isArray(results), '须返回本组结果数组');
     const boomResult = results.find((r) => r.case === 'boom');
     assert.ok(boomResult, '异常用例须有结果记录');

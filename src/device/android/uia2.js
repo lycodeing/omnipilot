@@ -104,10 +104,10 @@ export function createUia2({ adb, serial, port = null, log = () => {}, readyPoll
     }
   }
 
-  async function status() {
+  async function status(timeoutMs = 2500) {
     // 连接被拒（服务未起/转发未建立）必须返回 false 走启动+轮询，不能抛异常跳过重试环
     try {
-      const r = await httpRaw(hostP, '/wd/hub/status', { timeoutMs: 2500 });
+      const r = await httpRaw(hostP, '/wd/hub/status', { timeoutMs });
       return r.status === 200 && r.body.includes('"ready":true');
     } catch {
       return false;
@@ -155,13 +155,15 @@ export function createUia2({ adb, serial, port = null, log = () => {}, readyPoll
     }
   }
 
-  async function ensure() {
+  async function ensure(budgetMs = 60_000) {
+    const deadline = Date.now() + Math.max(0, budgetMs);
+    const remaining = () => Math.max(1, deadline - Date.now());
     if (Date.now() < deadUntil) return false;
     if (!(await ensureForward())) {
       deadUntil = Date.now() + 60_000;
       return false; // forward 建不起来（换端口也不行）：不可用，绝不探测不明归属的端口
     }
-    if (await status()) return true;
+    if (await status(Math.min(2500, remaining()))) return true;
     // status 拒连：转发可能失效（设备重连等），下次重建
     bound = false;
     // `am instrument` 会**先杀掉**同名旧进程再启动——对"正忙但健康"的服务重复调用等于自杀：
@@ -169,40 +171,47 @@ export function createUia2({ adb, serial, port = null, log = () => {}, readyPoll
     // 因此：进程还活着就**绝不**重启，只在"进程确实不存在"时才 startServer。
     const pid = await serverPid();
     if (pid) {
-      // 进程在，但 /status 没就绪：是在忙，不是在死（15s 窗口短于 busy 页
-      // worst-case 38-55s，会在长 busy 期把正在出活的健康服务杀掉）。给 60s 墙钟预算，
-      // 到点才允许按"卡死"重启。
-      const busyDeadline = Date.now() + 60_000;
+      // 进程在，但 /status 没就绪：是在忙，不是在死。等待预算必须来自调用方
+      // （弹窗预检 2.5s / wait 10s），不能固定 60s，否则单次 dump 会突破上层超时契约。
       let guard = 0;
-      while (Date.now() < busyDeadline && guard++ < 300) {
-        await new Promise((r) => setTimeout(r, pollIntervalMs));
-        if (await status()) return true;
+      while (Date.now() < deadline && guard++ < 300) {
+        await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, remaining())));
+        if (await status(Math.min(2500, remaining()))) return true;
+      }
+      if (Date.now() >= deadline) {
+        log(`uia2 服务进程存活但 ${Math.round(budgetMs)}ms 预算内未就绪，回退 legacy`);
+        return false;
       }
       // 等到窗口结束仍不就绪：此时才允许杀掉重启（服务可能真的卡死）
       log('uia2 服务进程存活但 60s 未就绪，按卡死重启服务');
       await restartServer();
-      return await status();
+      return await status(Math.min(2500, remaining()));
     }
     await startServer();
-    for (let i = 0; i < pollTries; i++) {
-      await new Promise((r) => setTimeout(r, pollIntervalMs));
-      if (await status()) return true;
+    for (let i = 0; i < pollTries && Date.now() < deadline; i++) {
+      await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, remaining())));
+      if (await status(Math.min(2500, remaining()))) return true;
+    }
+    if (Date.now() >= deadline) {
+      log(`uia2 启动后 ${Math.round(budgetMs)}ms 预算内未就绪，回退 legacy`);
+      return false;
     }
     deadUntil = Date.now() + 10 * 60_000;
     log(`uia2 服务不可达，${Math.round((deadUntil - Date.now()) / 60000)} 分钟内回退 legacy dump 通道`);
     return false;
   }
 
-  async function ensureSession() {
+  async function ensureSession(budgetMs = 10_000) {
     if (sessionId) return sessionId;
-    const r = await httpRaw(hostP, '/wd/hub/session', { method: 'POST', body: JSON.stringify({ capabilities: { alwaysMatch: {} } }), timeoutMs: 10000 });
+    const sessionTimeoutMs = Math.max(500, Math.min(10_000, budgetMs));
+    const r = await httpRaw(hostP, '/wd/hub/session', { method: 'POST', body: JSON.stringify({ capabilities: { alwaysMatch: {} } }), timeoutMs: sessionTimeoutMs });
     if (r.status !== 200) {
       // 500 = 服务活着但 UiAutomation 拿不到（典型：服务由旧命令启动，a11y 未注册）。
       // 连续失败到阈值即重启服务一次；重启后仍失败才认定该设备真的不可用。
       if (r.status === 500 && ++sessionFailures >= SESSION_FAIL_RESTART) {
         sessionFailures = 0;
         if (await restartServer()) {
-          const r2 = await httpRaw(hostP, '/wd/hub/session', { method: 'POST', body: JSON.stringify({ capabilities: { alwaysMatch: {} } }), timeoutMs: 10000 });
+          const r2 = await httpRaw(hostP, '/wd/hub/session', { method: 'POST', body: JSON.stringify({ capabilities: { alwaysMatch: {} } }), timeoutMs: sessionTimeoutMs });
           if (r2.status === 200) {
             const j2 = JSON.parse(r2.body);
             sessionId = j2.value?.sessionId ?? null;
@@ -240,9 +249,13 @@ export function createUia2({ adb, serial, port = null, log = () => {}, readyPoll
   // 30s 仍短于 legacy 的 50s file 通道，busy 页能救回来；健康页仍在 0.2-0.6s。
   const SOURCE_TIMEOUT_MS = 30000;
   async function source({ timeoutMs = SOURCE_TIMEOUT_MS } = {}) {
-    if (!(await ensure())) throw withKind(new Error('uia2 不可用'), 'unavailable'); // 服务没起来 = 槽空闲，legacy 可走
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const expired = () => Date.now() >= deadline;
+    if (!(await ensure(remaining()))) throw withKind(new Error('uia2 不可用'), 'unavailable'); // 服务没起来 = 槽空闲，legacy 可走
     const attempt = async (sid) => {
-      const r = await httpRaw(hostP, `/wd/hub/session/${sid}/source`, { timeoutMs });
+      if (expired()) throw withKind(new Error(`uia2 source 超时(${timeoutMs}ms)`), 'timeout');
+      const r = await httpRaw(hostP, `/wd/hub/session/${sid}/source`, { timeoutMs: remaining() });
       if (r.status !== 200) {
         const e = new Error(`uia2 source 失败: ${r.status}`);
         e.status = r.status;
@@ -250,14 +263,15 @@ export function createUia2({ adb, serial, port = null, log = () => {}, readyPoll
       }
       return String(JSON.parse(r.body).value ?? '');
     };
-    let sid = await ensureSession();
+    let sid = await ensureSession(remaining());
     try {
       return await attempt(sid);
     } catch (e) {
       // 404 = 会话失效（可自愈）；超时/断连 = 传输层慢或断（重建会话通常无益，但**不该
       // 立刻把整个通道判死**——这是 busy 页最常见的瞬时抖动）。两类都重建一次再试。
       sessionId = null;
-      sid = await ensureSession();
+      if (expired()) throw e;
+      sid = await ensureSession(remaining());
       try {
         return await attempt(sid);
       } catch (e2) {

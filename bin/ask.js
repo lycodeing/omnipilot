@@ -2,7 +2,7 @@
 // ask CLI（§13）：run/do/ask/data/lint/doctor/mcp
 // 退出码（§13.1）：0 通过 | 1 用例断言失败（lint：有 error）| 2 环境/配置错误
 //                 | 3 ask 问答得到空回答（本机扩展，契约未定义该值）
-// 设备独占锁 .ask/locks/<serial>.lock（PID+时间戳，存活拒绝、死进程 10min 自动清，§13.2.1）。
+// 设备独占锁 .ask/locks/<runtimeKey>.lock（PID+时间戳，存活拒绝、死进程 10min 自动清，§13.2.1）。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +10,8 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgv } from '../src/cli/argv.js';
 import { acquireLock, releaseLock } from '../src/cli/lock.js';
+import { noSerialMessage, resolveSerials } from '../src/cli/device-discovery.js';
+import { describeRuntime, distributeCasesToRuntimes, runDeviceGroup } from '../src/cli/runtime.js';
 import { collectDeviceFacts } from '../src/cli/device-facts.js';
 import { createContextGovernor } from '../src/session/context-governor.js';
 import { runCaseLoop } from '../src/session/run-loop.js';
@@ -97,21 +99,27 @@ let heldSharedLock = null;       // cmdAsk 持有的 shared 读锁：fail() 同�
  * @param {{ctx: object, device: object, bridge: object|null, serial: string}} activeRun 在册 run 记录
  */
 async function cleanupActiveRun(activeRun) {
-  const { restoreNetwork } = await import('../src/state-mutations.js');
-  await restoreNetwork(activeRun.device, activeRun.ctx).catch(() => {});
-  try { await activeRun.ctx?.locateWithCache?.flush?.(); } catch { /* ignore */ }
-  try { await activeRun.ctx?.recorder?.flushPending?.(); } catch { /* ignore */ }
-  // N4：中断路径也删凭据文件（与 finalizeRun 同口径，§19.7）
-  if (activeRun.ctx?.secretCalls?.length > 0) {
-    try { const { removeTranscript } = await import('../src/recorder/transcript.js'); removeTranscript(activeRun.ctx.recorder.dir); } catch { /* ignore */ }
-    try { if (activeRun.session?.sessionFile) fs.rmSync(activeRun.session.sessionFile, { force: true }); } catch { /* ignore */ }
+  try {
+    try {
+      const { restoreNetwork } = await import('../src/state-mutations.js');
+      await restoreNetwork(activeRun.device, activeRun.ctx);
+    } catch { /* 动态导入/还原失败不得跳过资源与锁清理 */ }
+    try { await activeRun.ctx?.locateWithCache?.flush?.(); } catch { /* ignore */ }
+    try { await activeRun.ctx?.recorder?.flushPending?.(); } catch { /* ignore */ }
+    // N4：中断路径也删凭据文件（与 finalizeRun 同口径，§19.7）
+    if (activeRun.ctx?.secretCalls?.length > 0) {
+      try { const { removeTranscript } = await import('../src/recorder/transcript.js'); removeTranscript(activeRun.ctx.recorder.dir); } catch { /* ignore */ }
+      try { if (activeRun.session?.sessionFile) fs.rmSync(activeRun.session.sessionFile, { force: true }); } catch { /* ignore */ }
+    }
+    try { await activeRun.ctx?.recorder?.finish?.('cancelled', { exitCode: EXIT_INTERRUPTED }); } catch { /* ignore */ }
+    try { await activeRun.bridge?.close?.(); } catch { /* ignore */ }
+    try { await activeRun.device?.close?.(); } catch { /* ignore */ }
+  } finally {
+    activeRuns.delete(activeRun);
+    if (activeRun.lockKey) {
+      try { releaseLock(WORKSPACE.lockRoot, activeRun.lockKey); } catch { /* ignore */ }
+    }
   }
-  // 中断也落终态 cancelled（而非留 _partial 增量快照残留）：还原/flush 后、close 前写。
-  // 已正常 finish 的 recorder 会抛「不能重复调用」，忽略即可。
-  try { await activeRun.ctx?.recorder?.finish?.('cancelled', { exitCode: EXIT_INTERRUPTED }); } catch { /* ignore */ }
-  try { await activeRun.bridge?.close?.(); } catch { /* ignore */ }
-  try { await activeRun.device?.close?.(); } catch { /* ignore */ }
-  if (activeRun.serial) releaseLock(WORKSPACE.lockRoot, activeRun.serial);
 }
 
 /**
@@ -124,27 +132,59 @@ function releaseHeldSharedLock() {
   heldSharedLock = null;
 }
 
+// 强制退出前的同步兜底：逐条释放已登记 run 的 runtime 锁。清理流程可能卡在设备/网络关闭，
+// 用户第二次发信号时必须保证锁不残留（否则最长阻塞 10 分钟）。
+function releaseActiveLocks() {
+  for (const activeRun of activeRuns) {
+    if (!activeRun.lockKey) continue;
+    try { releaseLock(WORKSPACE.lockRoot, activeRun.lockKey); } catch { /* ignore */ }
+  }
+}
+
+// 清理窗口内仍可能有其它设备组取到下一 case 的锁并登记；有界多轮排空，避免 process.exit
+// 留下无人释放的新锁。
+async function drainActiveRuns() {
+  for (let round = 0; round < 3 && activeRuns.size > 0; round++) {
+    for (const activeRun of [...activeRuns]) {
+      await cleanupActiveRun(activeRun).catch(() => {});
+    }
+  }
+}
+
 /**
  * 进程级信号处理（§2.6.2 ④）：还原所有在册 run 的设备状态 + 释放锁，再退出。
  * 防重入（信号 + finally 双触发时只执行一次）。
  * @param {string} signalName 收到的信号名（SIGINT/SIGTERM）
  */
 async function gracefulExit(signalName) {
-  if (cleaningUp) return;                 // 防重入（信号 + finally 双触发）
+  if (cleaningUp) {
+    // 第二次信号：首次清理可能卡在设备关闭。先同步放锁再退出，避免锁残留。
+    releaseActiveLocks();
+    releaseHeldSharedLock();
+    process.exit(EXIT_INTERRUPTED);
+    return;
+  }
   cleaningUp = true;
   console.error(`\n收到 ${signalName}，正在还原设备状态…`);
   try {
-    for (const activeRun of activeRuns) {
-      await cleanupActiveRun(activeRun);
-    }
+    await drainActiveRuns();
     try { await sharedBridgeRef?.close?.(); } catch { /* ignore */ }
   } finally {
+    releaseActiveLocks();
     releaseHeldSharedLock();
     process.exit(EXIT_INTERRUPTED);
   }
 }
 process.once('SIGINT', () => gracefulExit('SIGINT'));
 process.once('SIGTERM', () => gracefulExit('SIGTERM'));
+
+// 崩溃兜底打印的原始堆栈可能夹带模型网关回写的内容；至少把环境里的密钥值替换掉。
+function redactDiagnostics(text) {
+  let out = String(text ?? '');
+  const secret = process.env.ASK_MODEL_KEY;
+  if (secret && secret.length > 0) out = out.split(secret).join('<已脱敏>');
+  return out;
+}
 
 /**
  * 进程级崩溃兜底：unhandledRejection / uncaughtException 逃出 main().catch 时的最后出口。
@@ -155,22 +195,33 @@ process.once('SIGTERM', () => gracefulExit('SIGTERM'));
  * @param {unknown} reason 拒绝原因 / 未捕获异常
  */
 async function crashExit(label, reason) {
-  if (cleaningUp) return;
+  if (cleaningUp) {
+    // 二次崩溃/信号：首次清理可能未完成，先同步放锁再退出。
+    releaseActiveLocks();
+    releaseHeldSharedLock();
+    process.exit(EXIT_ENV_ERROR);
+    return;
+  }
   cleaningUp = true;
   const err = reason instanceof Error ? reason : new Error(String(reason));
-  console.error(`\n${label}：${err.stack || err.message}`);
+  console.error(`\n${label}：${redactDiagnostics(err.stack || err.message)}`);
   try {
-    for (const activeRun of activeRuns) {
-      await cleanupActiveRun(activeRun);
-    }
+    await drainActiveRuns();
     try { await sharedBridgeRef?.close?.(); } catch { /* ignore */ }
   } finally {
+    releaseActiveLocks();
     releaseHeldSharedLock();
     process.exit(EXIT_ENV_ERROR);
   }
 }
-process.on('unhandledRejection', (reason) => { crashExit('未处理的 Promise 拒绝', reason); });
-process.on('uncaughtException', (err) => { crashExit('未捕获异常', err); });
+// 事件回调不会接管 async 返回值：显式 void + catch，避免 crashExit 自身失败后
+// 再产生 unhandledRejection（进程已在退出路径，兜底直接以环境错误码结束）。
+process.on('unhandledRejection', (reason) => {
+  void crashExit('未处理的 Promise 拒绝', reason).catch(() => process.exit(EXIT_ENV_ERROR));
+});
+process.on('uncaughtException', (err) => {
+  void crashExit('未捕获异常', err).catch(() => process.exit(EXIT_ENV_ERROR));
+});
 
 /**
  * 同步报错退出：打印 Error 后尽力关闭共享桥、释放 shared 读锁，再以指定退出码结束进程。
@@ -185,12 +236,19 @@ process.on('uncaughtException', (err) => { crashExit('未捕获异常', err); })
 function fail(message, exitCode = EXIT_ENV_ERROR) {
   console.error(`Error: ${message}`);
   try { sharedBridgeRef?.close?.()?.catch?.(() => {}); } catch { /* ignore */ }
+  // 同步 exit 前尽力发起设备关闭：至少让 uia2 session/adb forward 有机会被释放。
+  for (const activeRun of activeRuns) {
+    try {
+      const closing = activeRun.device?.close?.();
+      if (closing?.catch) closing.catch(() => {});
+    } catch { /* ignore */ }
+  }
   releaseHeldSharedLock();
   process.exit(exitCode);
 }
 
 // buildVlmLocate 已迁移至 src/vlm/locate-factory.js（顶部 import），三个调用点直接复用。
-const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android、Web）
+const usage = `omnipilot — 跨端场景测试 agent（当前支持：Android / Web / 微信小程序）
 
 用法: omnipilot <command> [args] [flags]（短别名: op；子命令 ask 与命令名同名时以子命令优先）
 
@@ -204,9 +262,9 @@ const usage = `omnipilot — 跨端场景测试 agent（当前落地：Android�
   mcp list|check|call  MCP 工具管理
 
 全局参数:
-  --device <serial>    adb 设备序列号（默认首个在线设备）
-  --platform <name>    目标平台（已注册: android, web；web 用本机 Chrome/chromium，无需 adb 设备；
-                      doctor --device --platform web 可自检浏览器环境；覆盖 YAML 顶层 platform: 键）
+  --device <serial>    Android 序列号、web 虚拟 serial（缺省 web），或小程序 cdp:host:port / host:port
+  --platform <name>    目标平台（android / web / miniprogram；覆盖 YAML 顶层 platform: 键；
+                      web 用本机 Chrome/chromium，无需 adb 设备；doctor --device --platform web 可自检浏览器环境）
   --headed             web 平台有头浏览器（调试用；缺省 headless）
   --cdp <url>          web 平台接管既有 Chrome 的 CDP 地址（二期实现，当前响亮报错）
   --model-url/--model-key/--model-name/--model-family   覆盖 ASK_MODEL_* 环境变量
@@ -234,6 +292,12 @@ function out(flags, data, human) {
   else if (human !== undefined) console.log(human);
 }
 
+async function normalizeCommandPlatform(value) {
+  const name = String(value || 'android').toLowerCase();
+  const { resolvePlatform } = await import('../src/platform/index.js');
+  return resolvePlatform(name).name;
+}
+
 // —— 默认设备（§13.3：--device 缺省取首个在线设备） ——
 /**
  * 执行 adb devices，返回首个在线设备的序列号；adb 不可用/无设备时返回 null。
@@ -249,23 +313,6 @@ async function firstOnlineSerial() {
   } catch {
     return null;
   }
-}
-
-/**
- * 解析目标设备清单，优先级：--devices > --device > ASK_DEVICE 环境变量 > 首个在线设备。
- * web 平台豁免 adb（spec §3.1）：浏览器由适配器自起，无 serial 概念——
- * 未显式指定设备时给虚拟 serial 'web'（锁/分组/recorder 记账复用既有链路），
- * 不查 adb devices（本机无安卓设备不得阻断 --platform web）。
- * @param {object} flags CLI flags
- * @returns {Promise<string[]>} 设备序列号数组（可能为空）
- */
-async function resolveSerials(flags) {
-  if (flags.devices) return String(flags.devices).split(',').map((serial) => serial.trim()).filter(Boolean);
-  if (flags.device) return [flags.device];
-  if (process.env.ASK_DEVICE) return [process.env.ASK_DEVICE];
-  if (String(flags.platform || '').toLowerCase() === 'web') return ['web'];
-  const onlineSerial = await firstOnlineSerial();
-  return onlineSerial ? [onlineSerial] : [];
 }
 
 /**
@@ -341,9 +388,7 @@ async function loadCases(targets, flags) {
  * @returns {{serial: string, cases: object[], aborted: boolean}[]} 有用例的设备组（空组已滤除）
  */
 function distributeCasesToDevices(cases, serials) {
-  const groups = serials.map((serial) => ({ serial, cases: [], aborted: false }));
-  cases.forEach((caseObj, index) => groups[index % serials.length].cases.push(caseObj));
-  return groups.filter((group) => group.cases.length);
+  return distributeCasesToRuntimes(cases.map((caseObj) => ({ ...caseObj, platform: caseObj.platform || 'android' })), serials);
 }
 
 /**
@@ -370,44 +415,6 @@ async function createSharedMcpBridge(flags) {
 }
 
 /**
- * 执行单个设备组内的用例序列（组内串行）：逐条取独占锁 → runOne → 释放锁。
- * 取锁失败或环境错误（exitCode 2）置 aborted，本组后续用例标记 skipped。
- * S6：runOne 抛出的未捕获异常在本组内捕获记 error 结果（不外抛——外抛会让
- * Promise.all 立即 reject，杀其它在跑设备组且不清理）；锁释放由 finally 保证。
- * @param {{serial: string, cases: object[], aborted: boolean}} group 设备组
- * @param {object} flags CLI flags
- * @param {object|null} sharedBridge cmdRun 级共享 MCP 桥
- * @returns {Promise<object[]>} 本组每条用例的结果 { case, exitCode, skipped?, error? }
- */
-async function runDeviceGroup(group, flags, sharedBridge) {
-  const groupResults = [];
-  for (const caseObj of group.cases) {
-    if (group.aborted) { groupResults.push({ case: caseObj.name, exitCode: EXIT_ENV_ERROR, skipped: true }); continue; }
-    const lock = acquireLock(WORKSPACE.lockRoot, group.serial);
-    if (!lock.ok) {
-      group.aborted = true;
-      groupResults.push({ case: caseObj.name, exitCode: EXIT_ENV_ERROR, error: lock.reason });
-      console.error(`[lock] ${lock.reason}`);
-      continue;
-    }
-    try {
-      const exitCode = await runOne(caseObj, { flags, serial: group.serial, bridge: sharedBridge });
-      groupResults.push({ case: caseObj.name, exitCode });
-      if (exitCode === EXIT_ENV_ERROR) group.aborted = true; // 环境/预算错误只终止本组后续用例
-    } catch (error) {
-      // S6：单用例装配/执行异常 → 本组记环境错误并终止后续（与 exitCode 2 同口径），
-      // 异常不外抛，其它设备组继续执行；runOne 的 finally 已做设备还原，这里锁必释放。
-      console.error(`[run] 用例 ${caseObj.name}（${group.serial}）执行异常：${error?.message ?? error}`);
-      groupResults.push({ case: caseObj.name, exitCode: EXIT_ENV_ERROR, error: String(error?.message ?? error) });
-      group.aborted = true;
-    } finally {
-      releaseLock(WORKSPACE.lockRoot, group.serial);
-    }
-  }
-  return groupResults;
-}
-
-/**
  * run/do 子命令：装载用例 → 设备解析（合并用例 platform）→ 设备分组 → 共享 MCP 桥
  * → 组间按 --parallel N 限流并发执行 → 汇总退出码。
  * @param {{positional: string[], flags: object}} args 解析后的 CLI 参数
@@ -420,39 +427,56 @@ async function cmdRun({ positional, flags }) {
 
   // B1：先装载用例再解析设备——YAML 顶层 platform: web 须参与设备解析
   // （旧顺序先 resolveSerials 只认 CLI flag，web 用例不传 --platform 且无安卓设备时误 exit 2）。
+  // 设备清单在最终生效平台解析后获取；CLI 覆盖优先，多平台混跑在下方拒绝。
   const cases = await loadCases(targets, flags);
-  // 平台早校验：未知平台在取设备锁/连接之前响亮失败（退出码 2），
-  // 不浪费真机时间跑到 assembleDevice 才报错。CLI --platform 覆盖 YAML。
   const { resolvePlatform } = await import('../src/platform/index.js');
   for (const caseObj of cases) {
-    try { resolvePlatform(flags.platform || caseObj.platform || 'android'); }
+    caseObj.platform = String(flags.platform || caseObj.platform || 'android').toLowerCase();
+    try { resolvePlatform(caseObj.platform); }
     catch (error) { fail(error.message); }
   }
-  // 合并 platform（与 buildRunOptions/assembleDevice 同口径）：CLI > 首条用例 YAML > android。
-  // 混合平台用例以首条为准做设备解析；逐用例平台仍由 assembleDevice 按各自 caseObj.platform 装配。
-  const mergedPlatform = flags.platform || cases[0]?.platform || 'android';
+  // 设备清单在最终生效平台解析后获取；CLI 覆盖优先，多平台混跑拒绝。
+  const distinctPlatforms = new Set(cases.map((caseObj) => caseObj.platform));
+  if (distinctPlatforms.size > 1) fail('单次 run 不支持混合平台用例，请按平台分别执行');
+  const platformName = cases[0]?.platform || String(flags.platform || 'android').toLowerCase();
 
   // web 平台首期单实例（设计 §3.1/§7）：多 context 并发未实现，响亮报错不静默起多浏览器。
-  if (String(mergedPlatform).toLowerCase() === 'web' && parallelCount > 1) {
+  if (platformName === 'web' && parallelCount > 1) {
     fail(`web 平台暂不支持 --parallel ${parallelCount}（首期单浏览器实例；多 context 并发二期交付）`);
   }
 
-  // 设备清单与 --parallel 校验（§13.2.1）
-  const serials = await resolveSerials({ ...flags, platform: mergedPlatform });
-  if (!serials.length) fail('未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定');
-  if (parallelCount > serials.length) {
-    fail(`--parallel ${parallelCount} 需要 ${parallelCount} 台设备，当前仅 ${serials.length} 台在线`);
+  let serials;
+  try {
+    serials = (await resolveSerials(flags, { platform: platformName, firstOnlineSerial }))
+      .map((serial) => describeRuntime(platformName, serial).serial);
+  } catch (error) { fail(error.message); }
+  if (!serials.length) fail(noSerialMessage(platformName));
+  const activeGroups = distributeCasesToDevices(cases, serials);
+  // 小程序并发上限按「规范化 runtime 数」校验（与 README/用户裁定一致），而不是「凑巧有用例的
+  // 分组数」：两个不同端点即使本次只有一条 case，也代表两个可独占 runtime。Android 保持原
+  // serial 数口径不变。
+  const miniprogramRuntimeCount = platformName === 'miniprogram'
+    ? new Set(serials.map((serial) => describeRuntime(platformName, serial).runtimeKey)).size
+    : 0;
+  const resourceCount = platformName === 'miniprogram' ? miniprogramRuntimeCount : serials.length;
+  if (parallelCount > resourceCount) {
+    const resourceLabel = platformName === 'miniprogram' ? '个独立 runtime' : '台设备';
+    fail(`--parallel ${parallelCount} 需要 ${parallelCount} ${resourceLabel}，当前仅 ${resourceCount} ${resourceLabel}`);
   }
 
-  const activeGroups = distributeCasesToDevices(cases, serials);
+  // 平台在设备发现前已统一写入 caseObj，此处不再重复校验。
   const sharedBridge = await createSharedMcpBridge(flags);
 
   let results = [];
   try {
-    // B4：按 parallelCount 限流并发组数（旧 Promise.all 全量 map：N<设备数时仍全并发）。
-    // S6：每组独立 catch——单组异常记 error 结果，不中断其它在跑组（Promise.all 立即
-    // reject 会跳过 finally 之外的组清理，杀其它组且锁泄漏）。
-    results = await runGroupsWithLimit(activeGroups, parallelCount, flags, sharedBridge);
+    // B4：按 parallelCount 限流并发组数；S6：每组独立 catch，单组异常不中断其它组。
+    results = await runGroupsWithLimit(activeGroups, parallelCount, flags, sharedBridge, {
+      lockRoot: WORKSPACE.lockRoot,
+      acquireLock,
+      releaseLock,
+      runOne,
+      isShuttingDown: () => cleaningUp,
+    });
   } finally {
     try { await sharedBridge?.close?.(); } catch { /* ignore */ }
   }
@@ -474,7 +498,7 @@ async function cmdRun({ positional, flags }) {
  * @param {object|null} sharedBridge cmdRun 级共享 MCP 桥
  * @returns {Promise<object[]>} 全部组的用例结果（扁平）
  */
-async function runGroupsWithLimit(groups, limit, flags, sharedBridge) {
+async function runGroupsWithLimit(groups, limit, flags, sharedBridge, runOpts = null) {
   const resultsByGroup = new Array(groups.length);
   let nextIndex = 0;
   const worker = async () => {
@@ -482,11 +506,11 @@ async function runGroupsWithLimit(groups, limit, flags, sharedBridge) {
       const index = nextIndex++;
       const group = groups[index];
       try {
-        resultsByGroup[index] = await runDeviceGroup(group, flags, sharedBridge);
+        resultsByGroup[index] = await runDeviceGroup(group, flags, sharedBridge, runOpts);
       } catch (error) {
         // S6：单组未捕获异常不外抛（否则 Promise.all 立即 reject 杀其它在跑组）。
         // 本组全部用例记环境错误；锁释放由 runDeviceGroup 的 finally 保证。
-        console.error(`[run] 设备组 ${group.serial} 执行异常：${error?.message ?? error}`);
+        console.error(`[run] 设备组 ${group.runtimeKey ?? group.serial} 执行异常：${error?.message ?? error}`);
         resultsByGroup[index] = group.cases.map((caseObj) => ({
           case: caseObj.name, exitCode: EXIT_ENV_ERROR, error: String(error?.message ?? error),
         }));
@@ -822,22 +846,29 @@ async function finalizeRun({ ctx, session, recorder, persist, status, caseObj, f
  * pending 缓存行丢失）→ 关本 run 自建桥（共享桥由 cmdRun 收尾统一关闭）→ 关设备 → 注销在册记录。
  * @param {object} params 清理所需上下文（ctx/runHandle 可能为 null：装配早期失败）
  */
-async function cleanupRun({ device, ctx, runHandle }) {
+async function cleanupRun(runHandle) {
+  if (!runHandle) return;
   try {
-    const { restoreNetwork } = await import('../src/state-mutations.js');
-    const restoreResult = await restoreNetwork(device, ctx ?? { stateMutations: [] });
-    if (restoreResult && restoreResult.ok === false) {
-      console.error(`[warn] 网络还原失败：设备可能仍处于异常档位，需人工恢复（${restoreResult.error}）`);
-      try { ctx?.recorder?.addRollback?.({ stepIndex: null, reason: '网络还原失败', recovered: false }); } catch { /* ignore */ }
+    try {
+      const { restoreNetwork } = await import('../src/state-mutations.js');
+      const restoreResult = await restoreNetwork(runHandle.device, runHandle.ctx ?? { stateMutations: [] });
+      if (restoreResult && restoreResult.ok === false) {
+        console.error(`[warn] 网络还原失败：设备可能仍处于异常档位，需人工恢复（${restoreResult.error}）`);
+        try { runHandle.ctx?.recorder?.addRollback?.({ stepIndex: null, reason: '网络还原失败', recovered: false }); } catch { /* ignore */ }
+      }
+    } catch (error) {
+      console.error(`[warn] 网络还原异常：${error?.message ?? error}`);
     }
-  } catch (error) {
-    console.error(`[warn] 网络还原异常：${error?.message ?? error}`);
+    try { await runHandle.ctx?.locateWithCache?.flush?.(); } catch { /* 缓存 flush 失败不阻断收尾 */ }
+    try { await runHandle.session?.dispose?.(); } catch { /* ignore */ }
+    // 只关本 run 自建的桥；cmdRun 级共享桥由其收尾统一关闭（runHandle.bridge 为 null）
+    try { await runHandle.bridge?.close?.(); } catch { /* ignore */ }
+    try { await runHandle.device?.close?.(); } catch { /* ignore */ }
+  } finally {
+    // 正常收尾只注销在册记录，不在这里放锁：runDeviceGroup 是锁的唯一正常释放者，
+    // 避免同 runtime 下一 worker 已取锁后被上一 worker 的迟到清理误删。
+    activeRuns.delete(runHandle);
   }
-  try { await ctx?.locateWithCache?.flush?.(); } catch { /* 缓存 flush 失败不阻断收尾 */ }
-  // 只关本 run 自建的桥；cmdRun 级共享桥由其收尾统一关闭（runHandle.bridge 为 null）
-  try { if (runHandle?.bridge) await runHandle.bridge.close?.(); } catch { /* ignore */ }
-  try { await device.close(); } catch { /* ignore */ }
-  if (runHandle) activeRuns.delete(runHandle);
 }
 
 // 单条用例执行：锁 → createDevice → RunRecorder → createAskSession → 逐步 prompt → finish
@@ -849,19 +880,18 @@ async function cleanupRun({ device, ctx, runHandle }) {
  * @param {{flags: object, serial: string, bridge?: object|null}} params 执行参数
  * @returns {Promise<number>} 退出码（0 通过 / 1 断言失败 / 2 环境错误）
  */
-async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
-  const { openDataset } = await import('../src/store/dataset.js');
-  const { createRunContext } = await import('../src/session/create.js');
-  const { resolveModelConfig } = await import('../src/session/model.js');
-
-  const { opts, runDeadline } = buildRunOptions(flags, caseObj);
-
-  const device = await assembleDevice(caseObj, serial, flags);
-  if (!device) return EXIT_ENV_ERROR;
-
-  let ctx = null;        // 提到 try 外：finally 的网络还原用本 run 自己的 ctx（不用共享指针）
-  let runHandle = null;  // 在 activeRuns 中占位的本 run 记录
+async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, runtimeKey = null }) {
+  // runDeviceGroup 已取锁；设备创建前即登记，信号/未捕获异常在任意装配阶段都能找到同一记录。
+  const runHandle = { ctx: null, device: null, bridge: null, session: null, serial, lockKey: runtimeKey ?? serial };
+  activeRuns.add(runHandle);
   try {
+    const { openDataset } = await import('../src/store/dataset.js');
+    const { createRunContext } = await import('../src/session/create.js');
+    const { resolveModelConfig } = await import('../src/session/model.js');
+    const { opts, runDeadline } = buildRunOptions(flags, caseObj);
+
+    runHandle.device = await assembleDevice(caseObj, serial, flags);
+    if (!runHandle.device) return EXIT_ENV_ERROR;
     const modelConfig = resolveModelConfig(flags);
     // 配置缺失早失败：若继续跑完整条用例只打一条 warn，会浪费真机时间且
     // agent 轮全程无模型可用。缺 url/key/name 任一即退出码 2（环境/配置错误）。
@@ -870,34 +900,33 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
       return EXIT_ENV_ERROR;
     }
     const store = openDataset({ dataDir: WORKSPACE.datasetDir });
-    const recorder = await assembleRecorder(caseObj, device, modelConfig);
-    ctx = createRunContext({ device, recorder, store, opts }); ctx.stateDir = WORKSPACE.stateDir;
+    runHandle.recorder = await assembleRecorder(caseObj, runHandle.device, modelConfig);
+    const ctx = createRunContext({ device: runHandle.device, recorder: runHandle.recorder, store, opts });
+    runHandle.ctx = ctx;
+    ctx.stateDir = WORKSPACE.stateDir;
     ctx.runStartMs = Date.now();
-    runHandle = { ctx, device, bridge: null, serial };  // 信号处理用（§2.6.2 ④）；Set 支持并行多 run
-    activeRuns.add(runHandle);
     if (!opts.yes && process.stdin.isTTY) ctx.confirm = makeConfirm; // 交互确认钩子（§13.3）
 
     const { bridge, ownedBridge } = await resolveRunMcpBridge(sharedBridge, flags);
     if (bridge) ctx.mcp = bridge;
     runHandle.bridge = ownedBridge; // 共享桥时为 null：由 cmdRun 收尾关闭，runOne 不得关
 
-    await applyPregrant(caseObj, device, flags, ctx.platform);
+    await applyPregrant(caseObj, runHandle.device, flags, ctx.platform);
 
-    // APP 初始化：确保目标应用在首页干净状态（force-stop → 可选 pm clear → launch → 等待 → 清弹窗）
-    // 仅 android：web 目标是 URL，无 force-stop/pm clear 语义（spec §3 terminate=导空白页）。
+    // APP 初始化仅适用于 Android；小程序首页恢复由显式 launch 页面路径步骤负责。
     const initPackageName = ctx.platform?.name === 'android' ? resolveTargetPackage(caseObj) : null;
     if (initPackageName) {
       const { initializeApp } = await import('../src/device/android/app-init.js');
       const appInitConfig = caseObj.appInit || {};
       const shouldClearData = flags['clean-data'] === true || appInitConfig.clearData === true;
-      const initResult = await initializeApp(device, {
+      const initResult = await initializeApp(runHandle.device, {
         packageName: initPackageName,
         clearData: shouldClearData,
         launchWaitMs: appInitConfig.launchWaitMs,
-        resetAccessibility: () => device.resetUia2(),
+        resetAccessibility: () => runHandle.device.resetUia2(),
         dismissPopups: async () => {
           const { cleanLaunchPopups } = await import('../src/tools/action.js');
-          await cleanLaunchPopups(ctx, device);
+          await cleanLaunchPopups(ctx, runHandle.device);
         },
       });
       if (!initResult.ok) {
@@ -908,26 +937,25 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null }) {
       }
     }
 
-    ctx.appVersion = await collectAppVersion(caseObj, device, ctx.platform);
+    ctx.appVersion = await collectAppVersion(caseObj, runHandle.device, ctx.platform);
 
     const { persist, sessionManager } = await assembleSessionPersistence(caseObj, flags);
     const { model, modelRuntime } = await assembleModelClient(ctx, modelConfig);
-    const deviceFacts = await collectFactsAndSelfCheck(device, serial, ctx.platform);
-    // targetPackage 注入 L2 设备事实，模型可用 {{TARGET_PACKAGE}} 获知被测包名
-    if (deviceFacts && caseObj) deviceFacts.targetPackage = resolveTargetPackage(caseObj) || null;
+    const deviceFacts = await collectFactsAndSelfCheck(runHandle.device, serial, ctx.platform);
+    // targetPackage 是 Android 包语义；小程序 appId 是页面路径，不能把首段 pages 当包名注入。
+    if (deviceFacts && caseObj && ctx.platform.name === 'android') deviceFacts.targetPackage = resolveTargetPackage(caseObj) || null;
     const { session, toolMap, governor, planCache } = await assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, model, modelRuntime });
+    runHandle.session = session;
 
     // —— 逐步执行编排（runCaseLoop）——
-    // run-loop 的逐步进度日志（console.log）只认 flags.quiet；--json 时合并 quiet
-    // 等效抑制其人读 stdout（在调用点注入，不改 run-loop 本身）。
+    // run-loop 的逐步进度日志只认 flags.quiet；--json 时合并 quiet 抑制其人读 stdout。
     const loopFlags = flags.json ? { ...flags, quiet: true } : flags;
     const { status } = await runCaseLoop({
-      ctx, session, recorder, toolMap, planCache, gov: governor, flags: loopFlags, caseObj, runDeadline, modelCfg: modelConfig,
+      ctx, session, recorder: runHandle.recorder, toolMap, planCache, gov: governor, flags: loopFlags, caseObj, runDeadline, modelCfg: modelConfig,
     });
-
-    return await finalizeRun({ ctx, session, recorder, persist, status, caseObj, flags });
+    return await finalizeRun({ ctx, session, recorder: runHandle.recorder, persist, status, caseObj, flags });
   } finally {
-    await cleanupRun({ device, ctx, runHandle });
+    await cleanupRun(runHandle);
   }
 }
 
@@ -1035,19 +1063,26 @@ async function cmdAsk({ positional, flags }) {
   const { openDataset } = await import('../src/store/dataset.js');
   const { createRunContext } = await import('../src/session/create.js');
 
-  const serialList = await resolveSerials(flags);
-  if (!serialList.length) fail('未找到在线设备（adb devices），请用 --device <serial> 指定');
-  const serial = serialList[0];
-  // ask 是只读问答：用 shared 读锁，与 run 的 exclusive 锁互斥，但多个 ask 可并发读同设备
-  const lock = acquireLock(WORKSPACE.lockRoot, serial, { mode: 'shared' });
+  const platformName = await normalizeCommandPlatform(flags.platform);
+  const serialList = await resolveSerials(flags, { platform: platformName, firstOnlineSerial });
+  if (!serialList.length) fail(noSerialMessage(platformName));
+  const runtime = describeRuntime(platformName, serialList[0]);
+  const serial = runtime.serial;
+  // ask 是只读问答：与 run 使用同一 runtime 锁身份，避免 serial 别名绕过互斥。
+  const lock = acquireLock(WORKSPACE.lockRoot, runtime.runtimeKey, { mode: 'shared' });
   if (!lock.ok) fail(lock.reason);
-  heldSharedLock = { root: WORKSPACE.lockRoot, serial };
+  heldSharedLock = { root: WORKSPACE.lockRoot, serial: runtime.runtimeKey };
   let device;
   let ctx = null; // 提升到 try 外：finally 的坐标缓存 flush 需要可见
-  try { device = await createDevice({ platform: flags.platform || 'android', serial, probeFile: WORKSPACE.probeFile }); } catch (error) { fail(`设备连接失败（${serial}）：${error.message}`); }
+  let askHandle = null;
+  try { device = await createDevice({ platform: platformName, serial, probeFile: WORKSPACE.probeFile }); } catch (error) { fail(`设备连接失败（${serial}）：${error.message}`); }
+  // 登记到统一清理集合：后续 fail()/SIGINT/SIGTERM 也能关闭设备（uia2 会话/adb forward）。
+  askHandle = { device, ctx: null, bridge: null, lockKey: null };
+  activeRuns.add(askHandle);
   try {
     const store = openDataset({ dataDir: WORKSPACE.datasetDir });
-    ctx = createRunContext({ device, recorder: null, store, opts: { yes: true, timeoutMs: Number(flags.timeout || ASK_DEFAULT_TIMEOUT_SECONDS) * 1000, vlmLocate: !!flags['vlm-locate'], platform: flags.platform || 'android' } }); ctx.stateDir = WORKSPACE.stateDir;
+    ctx = createRunContext({ device, recorder: null, store, opts: { yes: true, timeoutMs: Number(flags.timeout || ASK_DEFAULT_TIMEOUT_SECONDS) * 1000, vlmLocate: !!flags['vlm-locate'], platform: platformName } }); ctx.stateDir = WORKSPACE.stateDir;
+    askHandle.ctx = ctx;
     const { model, modelRuntime } = await assembleAskModel(ctx, flags);
     const { session, governor } = await assembleAskSession({ ctx, device, serial, model, modelRuntime });
     const answer = await askWithNudge(session, governor, question);
@@ -1057,9 +1092,10 @@ async function cmdAsk({ positional, flags }) {
     else console.log(answer || '(无回答)');
     return answer ? EXIT_PASS : EXIT_EMPTY_ANSWER;
   } finally {
+    if (askHandle) activeRuns.delete(askHandle);
     try { await ctx?.locateWithCache?.flush?.(); } catch { /* ignore */ }
     try { await device?.close?.(); } catch { /* ignore */ }
-    releaseLock(WORKSPACE.lockRoot, serial, { mode: 'shared' });
+    releaseLock(WORKSPACE.lockRoot, runtime.runtimeKey, { mode: 'shared' });
     heldSharedLock = null; // 正常路径已释放，避免后续 fail() 再重复释放
   }
 }
@@ -1224,6 +1260,7 @@ async function findKnownWebAnchorBounds(device) {
  * @returns {Promise<object>} 检查结果条目 { item: 'probe-family', ok, ... }
  */
 async function checkProbeFamily(flags) {
+  const platformName = await normalizeCommandPlatform(flags.platform);
   const { resolveModelConfig } = await import('../src/session/model.js');
   const modelConfig = resolveModelConfig(flags);
   if (!modelConfig.url || !modelConfig.key || !modelConfig.name) {
@@ -1234,10 +1271,11 @@ async function checkProbeFamily(flags) {
     const { createDevice } = await import('../src/device/index.js');
     const { createChatClient } = await import('../src/tools/ai.js');
     const { probeFamily } = await import('../src/device/coord/probe.js');
-    const serials = await resolveSerials(flags);
-    const serial = serials[0];
-    device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}), probeFile: WORKSPACE.probeFile });
-    const isWeb = String(flags.platform || '').toLowerCase() === 'web';
+    const serials = await resolveSerials(flags, { platform: platformName, firstOnlineSerial });
+    const serial = serials.length ? describeRuntime(platformName, serials[0]).serial : null;
+    if (!serial) return { item: 'probe-family', ok: false, error: noSerialMessage(platformName) };
+    device = await createDevice({ platform: platformName, serial, probeFile: WORKSPACE.probeFile });
+    const isWeb = platformName === 'web';
     if (isWeb) {
       // web 无 Android 导航栏「返回」箭头：先导航到稳定公开页，用页面恒在元素做已知锚点。
       await device.launch('https://news.ycombinator.com/').catch(() => null);
@@ -1326,15 +1364,19 @@ async function checkWebDevice() {
 async function checkDevice(flags) {
   if (String(flags.platform || 'android').toLowerCase() === 'web') return checkWebDevice();
   const { createDevice } = await import('../src/device/index.js');
+  let device = null;
   try {
-    const serial = flags.device === true ? undefined : flags.device;
-    const device = await createDevice({ platform: flags.platform || 'android', ...(serial ? { serial } : {}) });
+    const platformName = await normalizeCommandPlatform(flags.platform);
+    const serials = await resolveSerials(flags, { platform: platformName, firstOnlineSerial });
+    if (!serials.length) return { item: 'device', ok: false, error: noSerialMessage(platformName) };
+    const serial = describeRuntime(platformName, serials[0]).serial;
+    device = await createDevice({ platform: platformName, serial });
     const screenSize = await device.screenSize().catch((error) => ({ error: error.message }));
-    const entry = { item: 'device', ok: !screenSize.error, serial: serial || '(auto)', size: screenSize };
-    await device.close();
-    return entry;
+    return { item: 'device', ok: !screenSize.error, serial, size: screenSize };
   } catch (error) {
     return { item: 'device', ok: false, error: error.message };
+  } finally {
+    try { await device?.close(); } catch { /* ignore */ }
   }
 }
 
@@ -1483,15 +1525,11 @@ async function main() {
 }
 
 main().then((exitCode) => process.exit(exitCode ?? EXIT_PASS)).catch(async (error) => {
-  console.error(error?.stack || error?.message || error);
-  // 未捕获异常路径必须释放设备锁：否则设备被锁住直到 stale 超时（10 分钟）。
-  // 信号退出走 gracefulExit（已释放），纯异常路径也须释放，否则锁泄漏。
-  try {
-    for (const activeRun of activeRuns) {
-      if (activeRun.serial) {
-        try { releaseLock(WORKSPACE.lockRoot, activeRun.serial); } catch { /* ignore */ }
-      }
-    }
-  } catch { /* ignore */ }
+  console.error(redactDiagnostics(error?.stack || error?.message || error));
+  // 未捕获异常路径必须清理在册 run（还原网络、落 recorder 终态、关设备并放锁），
+  // 只放锁会留下未关闭的设备与半截记录；drainActiveRuns 有界多轮，最后再兜底放锁。
+  await drainActiveRuns().catch(() => {});
+  releaseActiveLocks();
+  releaseHeldSharedLock();
   process.exit(EXIT_ENV_ERROR);
 });

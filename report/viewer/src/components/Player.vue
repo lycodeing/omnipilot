@@ -51,8 +51,8 @@ function prewarmUpcoming(segmentIndex) {
       const img = new Image()
       img.src = src
       if (typeof img.decode === 'function') {
-        const p = img.decode()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
+        // decode() 返回 Promise：显式 void + catch，避免把 Promise 当布尔值判断。
+        void Promise.resolve(img.decode()).catch(() => {})
       }
     } catch {
       /* 预热失败不影响播放 */

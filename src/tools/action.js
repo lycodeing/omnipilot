@@ -29,6 +29,8 @@ const LAUNCH_CLEAN_POPUP_MAX_ROUNDS = 3;
 const ANSWER_ROW_TITLE_MAX_LENGTH = 24;
 /** swipe from/to 可直接透传给设备层的屏幕区域名（无需语义定位） */
 const SWIPE_REGION_NAMES = ['bottom', 'top', 'left', 'right'];
+// 主包与分包页面路径都接受（分包形如 packageA/pages/foo/bar）。
+const MINIPROGRAM_PAGE_PATH_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+(?:\?[A-Za-z0-9_%.=&+\/-]+)?$/;
 /** key 工具支持的系统按键名白名单 */
 const SUPPORTED_KEY_NAMES = ['back', 'home', 'enter', 'recent'];
 // web 门面键集（device/web/action.js key 实现）：back/enter + EDIT_KEYS 扩展键；
@@ -111,10 +113,10 @@ function actedResult(target, locate, deviceResult) {
  * @param {object} device 设备门面
  */
 async function handlePopupBeforeAction(ctx, device) {
-  // 平台包声明了 systemDialogPackagePattern=null（web）→ 无"弹窗包"判定依据，整体跳过。
-  // ctx.platform 缺失（旧式裸 ctx）按 android 兜底，与 createRunContext 缺省同口径。
+  // 平台包声明了 systemDialogPackagePattern=null（web）或非 android（小程序）→ 无“系统弹窗包”
+  // 判定依据，整体跳过；ctx.platform 缺失（旧式裸 ctx）按 android 兜底。
   const platform = ctx.platform ?? resolvePlatform('android');
-  if (platform.systemDialogPackagePattern === null) return;
+  if (platform.name !== 'android' || platform.systemDialogPackagePattern === null) return;
   try {
     const { detectDialog, dismissDialog } = await import('../device/android/popup.js');
     const detection = await detectDialog(device);
@@ -144,7 +146,7 @@ async function handlePopupBeforeAction(ctx, device) {
  * @param {(locate: object, deviceResult: object) => object} deps.buildResponse 动作结果 → 工具响应
  * @returns {Promise<object>} 工具结果（denied / LOCATE_MISS / 动作响应三选一）
  */
-async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse }) {
+async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse, allowCenter = false }) {
   const gate = await confirmWrite(ctx, toolName, target);
   if (!gate.allowed) return denied(toolName);
   await handlePopupBeforeAction(ctx, device);
@@ -166,7 +168,15 @@ async function executeLocatedAction({ ctx, device, locateWithCache, toolName, ta
       locate = await locateWithCache(target, { vlm: ctx.vlm });
     }
   }
-  if (!locate.ok || !locate.bounds) return locateMiss(target, locate.error, { ...missOptions, loc: locate });
+  const zeroArea = Array.isArray(locate.bounds)
+    && (locate.bounds[2] <= locate.bounds[0] || locate.bounds[3] <= locate.bounds[1]);
+  const hasPoint = Boolean(locate.bounds) || (allowCenter && Boolean(locate.center));
+  if (!locate.ok || !hasPoint || zeroArea) {
+    const error = zeroArea
+      ? `目标 "${target}" 的 bounds 为零面积，无法确定可点击坐标`
+      : locate.error;
+    return locateMiss(target, error, { ...missOptions, loc: locate });
+  }
   let deviceResult = await performAction(locate);
   // 动作失败且定位来自缓存树时重试一次：页面加载中布局会位移，旧缓存坐标会打偏。
   if (deviceResult?.ok === false && locate.treeCacheHit) {
@@ -255,16 +265,10 @@ function makeAnswerRecorder(ctx) {
     try {
       let screenshotBuffer = info.buffer;
       if (!screenshotBuffer) { const shot = await ctx.device.screencap(); screenshotBuffer = shot.buffer; }
-      // R3：与工具步 withRecording → redactShot 同口径——按缓存树 password 节点遮罩后入档；
-      // 无缓存树/遮罩失败用原图（尽力而为，不阻断作答取证）。
       try {
-        const cached = ctx.device.cachePeek?.();
-        if (cached?.nodes) {
-          const { redactScreenshot } = await import('../device/screenshot-redact.js');
-          const { flattenNodes } = await import('../device/uitree.js');
-          screenshotBuffer = redactScreenshot(screenshotBuffer, flattenNodes(cached.nodes));
-        }
-      } catch { /* 遮罩失败用原图（尽力而为） */ }
+        const { redactScreenshotForDevice } = await import('../device/screenshot-redact.js');
+        screenshotBuffer = await redactScreenshotForDevice(screenshotBuffer, ctx.device);
+      } catch { /* 遮罩失败用原图 */ }
       ctx.recorder.attachScreenshot(handle.index, screenshotBuffer);
       handle.end({ result: info.ok ? 'ok' : 'failed', error: info.ok ? null : '像素验证未确认（可能已滚动出屏）' });
     } catch { try { handle.end({ result: 'ok' }); } catch { /* ignore */ } }
@@ -334,8 +338,13 @@ async function runSelectorAnswerMode(ctx, params) {
  * @param {string} appId 包名或 包名/activity
  * @returns {string|null} 非法时返回错误消息；合法返回 null
  */
-function validateLaunchAppId(appId) {
+function validateLaunchAppId(appId, platform = null) {
   const trimmedId = String(appId ?? '').trim();
+  if (platform?.name === 'miniprogram') {
+    return MINIPROGRAM_PAGE_PATH_PATTERN.test(trimmedId)
+      ? null
+      : `非法小程序页面路径: ${trimmedId}（应为 pages/<目录>/<页面>，可带安全查询串）`;
+  }
   const [packageName, activityName] = trimmedId.split('/');
   try {
     assertSafePackage(packageName);
@@ -370,7 +379,7 @@ function validateWebUrl(url) {
  * @param {object} device 设备门面
  */
 export async function cleanLaunchPopups(ctx, device) {
-  // 平台包未声明判定（如未来 web 平台无"弹窗包"概念）→ 关一轮即停，不空转
+  if (ctx.platform?.name !== 'android') return;
   const dialogPkgPattern = ctx.platform?.systemDialogPackagePattern ?? null;
   for (let round = 0; round < LAUNCH_CLEAN_POPUP_MAX_ROUNDS; round++) {
     await handlePopupBeforeAction(ctx, device);
@@ -400,7 +409,8 @@ export function buildActionTools(ctx) {
       toolName: 'tap',
       target: params.target,
       missOptions: { hint: true },
-      performAction: (locate) => device.tap(locate.bounds),
+      allowCenter: true,
+      performAction: (locate) => device.tap(locate.bounds ?? locate.center),
       buildResponse: (locate, deviceResult) => actedResult(params.target, locate, deviceResult),
     }),
   });
@@ -443,7 +453,8 @@ export function buildActionTools(ctx) {
       ctx, device, locateWithCache,
       toolName: 'long_press',
       target: params.target,
-      performAction: (locate) => device.longPress(locate.bounds, params.durationMs ?? DEFAULT_LONG_PRESS_DURATION_MS),
+      allowCenter: true,
+      performAction: (locate) => device.longPress(locate.bounds ?? locate.center, params.durationMs ?? DEFAULT_LONG_PRESS_DURATION_MS),
       buildResponse: (locate, deviceResult) => actedResult(params.target, locate, deviceResult),
     }),
   });
@@ -462,7 +473,19 @@ export function buildActionTools(ctx) {
       toolName: 'input',
       target: params.target,
       missOptions: { fallback: '未找到输入框' },
-      performAction: (locate) => device.inputText(locate.bounds, params.value, { clear: params.clear !== false }),
+      performAction: (locate) => {
+        // 密码框的输入值按凭据处理：登记 secret 后，transcript/session 在收尾时会删除或脱敏。
+        if (locate.password && params.value != null) {
+          ctx.secretCalls?.push({
+            tool: 'input',
+            provider: 'device',
+            key: String(params.target),
+            value: String(params.value),
+            stepIndex: ctx.currentStepIndex ?? null,
+          });
+        }
+        return device.inputText(locate.bounds, params.value, { clear: params.clear !== false });
+      },
       buildResponse: (locate, deviceResult) => ({
         content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
         // error 带进 details，否则上层只记成笼统的 "failed"，诊断信息丢失
@@ -604,8 +627,10 @@ export function buildActionTools(ctx) {
       clean: Type.Optional(Type.Boolean({ description: '启动后自动清弹窗（detectDialog + dismissDialog 最多 3 轮）' })),
     }),
     execute: async (_id, params) => {
-      // 目标白名单（第一道防线）：android 包名 / web URL 协议（spec §3）
-      const validationError = isWeb ? validateWebUrl(params.appId) : validateLaunchAppId(params.appId);
+      // 目标白名单（第一道防线）：web URL 协议 / 小程序页面路径 / android 包名
+      const validationError = isWeb
+        ? validateWebUrl(params.appId)
+        : validateLaunchAppId(params.appId, ctx.platform);
       if (validationError) return textResult({ ok: false, error: validationError });
       const gate = await confirmWrite(ctx, 'launch', params.appId);
       if (!gate.allowed) return denied('launch');
