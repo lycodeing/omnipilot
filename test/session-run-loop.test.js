@@ -703,3 +703,13 @@ test('特征：引擎步 ${var} 插值——rows/tap 等字符串字段同样生
   const doc = await recorder.finish(status);
   assert.equal(doc.steps[0].target, '点击热榜', '引擎步定位目标应已插值（target 取整段 step.text）');
 });
+
+test('aiAssert 图：断言/催答/兜底统一 640 PNG，避免 2 的幂缩到 320 或 JPEG 丢字', () => {
+  const src = fs.readFileSync(new URL('../src/session/run-loop.js', import.meta.url), 'utf8');
+  assert.match(src, /ASSERT_IMAGE_MAX_WIDTH\s*=\s*640/);
+  const assertShots = src.split('\n').filter((line) => line.includes('ASSERT_IMAGE_MAX_WIDTH') && line.includes('captureCompressedScreen'));
+  assert.ok(assertShots.length >= 3, '断言输入、催答图与 chat 兜底图都应使用断言专用宽度');
+  for (const line of assertShots) {
+    assert.match(line, /preferPng:\s*true/, `断言相关截图必须用 PNG，JPEG 会丢小字：${line.trim()}`);
+  }
+});
