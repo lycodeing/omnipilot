@@ -96,6 +96,8 @@ function makeFakeRecorder() {
     addRollback() {},
     setExtracts() {},
     setContextLayers() {},
+    attachScreenshot() {},
+    trackPending() {},
     finish() {},
   };
 }

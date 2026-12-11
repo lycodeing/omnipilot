@@ -45,7 +45,10 @@ function nodeSummary(n) {
   // 密码节点：a11y text 有时是明文，进模型上下文/报告前必须掩码。
   const text = n.password ? '\u2022'.repeat(String(n.text ?? '').length) : n.text;
   const contentDesc = n.password ? '' : n.contentDesc;
-  return { index: n.index, text, cls: n.cls, resourceId: n.resourceId, contentDesc, clickable: n.clickable, bounds: n.bounds, center: n.center };
+  // placeholder：Web 输入框的可见定位锚。模型必须先看到原文才能用 text=<placeholder> 定位，
+  // 不序列化它等于让模型猜一个树里看不到的串。密码框一律不输出。
+  const placeholder = n.password ? '' : (n.placeholder ?? '');
+  return { index: n.index, text, cls: n.cls, resourceId: n.resourceId, contentDesc, ...(placeholder ? { placeholder } : {}), clickable: n.clickable, bounds: n.bounds, center: n.center };
 }
 
 // 统一文本响应：content 放**紧凑** JSON（进模型上下文，缩进纯浪费 token：

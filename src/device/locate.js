@@ -179,15 +179,23 @@ function rawHitsForReason(flat, parsed) {
 /**
  * 节点级 selector 匹配（tools/perception.js 的 matchSelector 同源逻辑，设备层自用）：
  * 'text=' 精确 | 'text*=' 包含 | 'resourceId='/'id=' | 'class=#index=' | 're:' 正则
+ * 可定位文本 = text / contentDesc / placeholder 三者（placeholder 是 Web 输入框
+ * 常有的唯一可见锚：label+placeholder 的框也能用 text=<placeholder> 命中）。
  */
 export function matchNodeSelector(node, sel) {
   const selector = String(sel ?? '').trim();
   const indexOnly = /^index=(\d+)$/.exec(selector);
   if (indexOnly) return Number(node.index) === Number(indexOnly[1]);
-  if (selector.startsWith('text*=')) return String(node.text || '').includes(selector.slice(TEXT_CONTAINS_PREFIX_LEN));
+  if (selector.startsWith('text*=')) {
+    // 包含匹配维持原语义（只查 text），仅额外认 Web 的 placeholder——
+    // 不加入 contentDesc：其常是「主容器 + 全部子项」的拼接串，纳入会让
+    // text*= 命中父容器（android tapEachRow 等已依赖「只查 text」的口径）。
+    const needle = selector.slice(TEXT_CONTAINS_PREFIX_LEN);
+    return String(node.text || '').includes(needle) || String(node.placeholder || '').includes(needle);
+  }
   if (selector.startsWith('text=')) {
     const expected = selector.slice(TEXT_EXACT_PREFIX_LEN);
-    return node.text === expected || node.contentDesc === expected;
+    return node.text === expected || node.contentDesc === expected || node.placeholder === expected;
   }
   if (selector.startsWith('resourceId=')) return node.resourceId === selector.slice(RESOURCE_ID_PREFIX_LEN);
   if (selector.startsWith('id=')) return node.resourceId === selector.slice(ID_PREFIX_LEN);
@@ -200,25 +208,26 @@ export function matchNodeSelector(node, sel) {
   if (selector.startsWith('re:')) {
     const regex = compileSafeRegex(selector.slice(REGEX_PREFIX_LEN));   // 嵌套量词等危险模式会被拒绝（ReDoS 防护）
     if (!regex) return false;
-    return regex.test(String(node.text || '')) || regex.test(String(node.contentDesc || ''));
+    return regex.test(String(node.text || '')) || regex.test(String(node.contentDesc || '')) || regex.test(String(node.placeholder || ''));
   }
   return false;
 }
 
 // ─── 基础查找器 ────────────────────────────────────────────────────────────
-/** 精确文本匹配：text 或 contentDesc 全等。 */
+/** 精确文本匹配：text / contentDesc / placeholder 任一全等（placeholder 是 Web 输入框的可见锚）。 */
 export function findByExactText(flat, text) {
-  return flat.filter((node) => node.text === text || node.contentDesc === text);
+  return flat.filter((node) => node.text === text || node.contentDesc === text || node.placeholder === text);
 }
 
-/** 包含匹配（大小写不敏感）：field='contentDesc' 时只查 contentDesc，否则 text/contentDesc 任一命中。 */
+/** 包含匹配（大小写不敏感）：field='contentDesc' 时只查 contentDesc，否则 text/contentDesc/placeholder 任一命中。 */
 export function findByContains(flat, text, field = null) {
   const query = String(text).toLowerCase();
   return flat.filter((node) => {
     const inText = node.text && node.text.toLowerCase().includes(query);
     const inDesc = node.contentDesc && node.contentDesc.toLowerCase().includes(query);
+    const inPlaceholder = node.placeholder && node.placeholder.toLowerCase().includes(query);
     if (field === 'contentDesc') return inDesc;
-    return inText || inDesc;
+    return inText || inDesc || inPlaceholder;
   });
 }
 

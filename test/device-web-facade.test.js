@@ -793,17 +793,27 @@ test('inputText：焦点不在输入控件（ok:false）仍置脏', async () => 
   } finally { await device.close(); }
 });
 
-test('inputText：焦点被转移到别的框（coversPoint=false）如实报错，不拿 B 框值冒充回读', async () => {
-  // 探针场景：点 A 框文本进了 B 框，B 框值恰等于期望——不得误判 ok:true
+test('inputText：焦点转移但回读值一致 → ok:true 并附 warning', async () => {
+  // 页面脚本把焦点转到包装层（coversPoint=false）但值已正确写入：以「值」为准判成功，
+  // 否则 agent 会重输覆盖已填内容。
   const { device, calls } = await makeDevice({ readInfo: { value: '期望文本', isPassword: false, coversPoint: false } });
+  try {
+    const result = await device.inputText([8, 60, 68, 88], '期望文本');
+    assert.equal(result.ok, true);
+    assert.equal(result.readBack, '期望文本');
+    assert.match(result.warning, /回读值与预期一致/);
+    // 回读 evaluate 须收到目标点位参数（供页面内 rect 覆盖判定）
+    const readCall = calls.filter(([name, arg]) => name === 'evaluate' && Array.isArray(arg)).pop();
+    assert.deepEqual(readCall[1], [38, 74], '回读须传点击点位');
+  } finally { await device.close(); }
+});
+
+test('inputText：焦点转移且回读值不一致 → ok:false 如实报错', async () => {
+  const { device } = await makeDevice({ readInfo: { value: '别的值', isPassword: false, coversPoint: false } });
   try {
     const result = await device.inputText([8, 60, 68, 88], '期望文本');
     assert.equal(result.ok, false);
     assert.match(result.error, /焦点已不在目标输入框/);
-    assert.equal(result.readBack, null);
-    // 回读 evaluate 须收到目标点位参数（供页面内 rect 覆盖判定）
-    const readCall = calls.filter(([name, arg]) => name === 'evaluate' && Array.isArray(arg)).pop();
-    assert.deepEqual(readCall[1], [38, 74], '回读须传点击点位');
   } finally { await device.close(); }
 });
 

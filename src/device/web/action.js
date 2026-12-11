@@ -5,6 +5,7 @@
 // 下一次读树（locate/read/assert）同时完成「确认上一步」与「定位当前元素」。
 
 import { resolvePoint } from '../point.js';
+import { basename, isAbsolute, relative, resolve as resolvePath } from 'node:path';
 
 /** 长按默认时长（毫秒），与 Android 门面同值 */
 export const DEFAULT_LONG_PRESS_DURATION_MS = 800;
@@ -121,13 +122,18 @@ export async function inputText({ page, getSize, onActionSent = null }, bounds, 
       return { value, isPassword, coversPoint };
     }, [x, y]);
     if (readInfo == null) return { ok: false, readBack: null, error: '回读失败：焦点不在输入控件上' };
-    if (!readInfo.coversPoint) return { ok: false, readBack: null, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     const readBack = readInfo.isPassword ? '•'.repeat(readInfo.value.length) : readInfo.value;
-    const ok = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    const valueMatches = readInfo.isPassword ? readInfo.value.length === expected.length : readInfo.value === expected;
+    // 值已正确写入时以「值」为准判成功：焦点可能被页面脚本转到包装层，
+    // 判失败会让 agent 重输覆盖已填内容。
+    if (!readInfo.coversPoint && valueMatches) {
+      return { ok: true, readBack, error: null, warning: '焦点落点与目标不完全一致，但回读值与预期一致' };
+    }
+    if (!readInfo.coversPoint) return { ok: false, readBack, error: '回读失败：焦点已不在目标输入框（页面脚本转移了焦点）' };
     return {
-      ok,
+      ok: valueMatches,
       readBack,
-      error: ok ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
+      error: valueMatches ? null : (readInfo.isPassword ? '密码框回读长度不一致（掩码比对）' : `回读不一致: 期望「${expected}」实际「${readBack}」`),
     };
   } catch (error) {
     return { ok: false, readBack: null, error: String(error?.message ?? error) };
@@ -238,4 +244,152 @@ export async function key(page, name) {
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }
+}
+export function fileNameOf(filePath) {
+  // basename 跨平台识别 / 与 \ 两种分隔符：此前按 / 切分，Windows 路径
+  // C:\tmp\a.png 会把整串路径当文件名返回（回执里显示错误文件名）。
+  return basename(String(filePath)) || null;
+}
+
+/**
+ * 路径约束：filePath 来自模型/外部胶水层，等于「外部输入 → 本地文件读取」直连通道。
+ * 未配置 allowRoots 时（默认）拒绝绝对路径，只允许相对当前工作目录（上传目录）；
+ * 配置 allowRoots（数组，绝对目录）时，文件必须落在其中某个根内（resolve 后比较，
+ * 阻断 .. 逃逸与符号链接外的路径拼接式穿越）。
+ * @param {string} filePath 待上传路径
+ * @param {string[]|null} allowRoots 允许的根目录列表（绝对路径）；null=只允许工作区内相对路径
+ * @returns {{ok:boolean, resolved:string|null, error:string|null}}
+ */
+export function constrainFilePath(filePath, allowRoots = null) {
+  const raw = String(filePath ?? '').trim();
+  if (!raw) return { ok: false, resolved: null, error: '上传路径为空' };
+  const roots = Array.isArray(allowRoots) && allowRoots.length
+    ? allowRoots.map((r) => resolvePath(String(r)))
+    : [process.cwd()];
+  if (!allowRoots && isAbsolute(raw)) {
+    return { ok: false, resolved: null, error: `上传路径必须是工作区内的相对路径（收到绝对路径 ${raw}）：如需上传任意目录请显式配置 allowRoots` };
+  }
+  const target = isAbsolute(raw) ? resolvePath(raw) : resolvePath(roots[0], raw);
+  const inside = roots.some((root) => {
+    const rel = relative(root, target);
+    return rel === '' ? false : !rel.startsWith('..') && !isAbsolute(rel);
+  });
+  if (!inside) {
+    return { ok: false, resolved: null, error: `上传路径不在允许目录内（${roots.join(', ')}）：${raw}` };
+  }
+  return { ok: true, resolved: target, error: null };
+}
+
+/**
+ * upload.apply：把本地文件塞进页面的 input[type=file]（Playwright setInputFiles）。
+ * 原生文件选择框是系统对话框，VLM 点不到，只能走 DOM 层。
+ * 定位策略按顺序尝试：spec.css → spec.label（按可见标签文本找最近的含 file-input 容器）
+ * → 页面第一个 input[type=file]。
+ * 用 label 时必须取「最小容器」：祖先容器也含同一段文本，会把多张图塞进第一个框。
+ * CSS / label 命中多个控件时一律报歧义错误（不静默落到「页面第一个 file input」），
+ * 多上传框页面下静默兜底会传错控件。
+ * @param {string|object} selectors - 选择器字符串，或 {css?, label?, within?}
+ * @param {string} filePath - 本地文件路径（受 allowRoots 约束，见 constrainFilePath）
+ * @param {object} page - Playwright page
+ * @param {{allowRoots?: string[]}} [opts] - allowRoots：允许上传的绝对目录根列表
+ * @returns {Promise<{ok:boolean,error:string|null,fileName:string|null}>}
+ */
+export const upload = {
+  async apply(selectors, filePath, page, opts = {}) {
+    const spec = typeof selectors === 'string' ? { css: selectors } : (selectors || {});
+    // 路径约束先行：不合规直接拒绝，不发任何网络/文件读请求。
+    const constrained = constrainFilePath(filePath, opts.allowRoots ?? null);
+    if (!constrained.ok) return { ok: false, error: constrained.error, fileName: null };
+    const resolvedPath = constrained.resolved;
+    const fileName = fileNameOf(resolvedPath);
+
+    // 1) 显式 CSS 选择器：命中多个控件时报歧义（strict），不静默取首个。
+    if (spec.css) {
+      let count = 0;
+      try { count = await page.locator(spec.css).count().catch(() => 0); } catch { count = 0; }
+      if (count > 1) {
+        return { ok: false, error: `CSS 选择器 "${spec.css}" 命中 ${count} 个文件控件，请用更精确的选择器或 label/within 限定`, fileName: null };
+      }
+      if (count === 1) {
+        try {
+          await page.locator(spec.css).setInputFiles(resolvedPath, { timeout: 15000 });
+          return { ok: true, error: null, fileName };
+        } catch (error) {
+          return { ok: false, error: `CSS 命中控件但设置文件失败: ${String(error?.message ?? error)}`, fileName: null };
+        }
+      }
+    }
+
+    // 2) 按标签文本：用 TreeWalker 找到文本节点的最小含 file-input 祖先容器，
+    //    只对该容器内的 input 设置文件。scope 可选（within 选择器）。
+    //    命中多个不同控件说明标签不唯一，报歧义而不是静默用第一个。
+    if (spec.label) {
+      try {
+        const scope = spec.within ? page.locator(spec.within) : page.locator('body');
+        const handles = await scope.evaluateHandle((root, label) => {
+          const found = [];
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            if (!node.textContent || !node.textContent.includes(label)) continue;
+            let el = node.parentElement;
+            while (el && el !== root.parentElement) {
+              const input = el.querySelector('input[type=file]');
+              if (input) { if (!found.includes(input)) found.push(input); break; }
+              el = el.parentElement;
+            }
+          }
+          return found;
+        }, spec.label);
+        const matched = await handles.evaluate((list) => (Array.isArray(list) ? list.length : 0)).catch(() => 0);
+        if (matched > 1) {
+          handleDispose(handles);
+          return { ok: false, error: `标签 "${spec.label}" 命中 ${matched} 个文件控件，请用更精确的 label 或 within 限定`, fileName: null };
+        }
+        if (matched === 1) {
+          // 直接对容器内的唯一 input 设置文件
+          const element = await scope.evaluateHandle((root, label) => {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              if (!node.textContent || !node.textContent.includes(label)) continue;
+              let el = node.parentElement;
+              while (el && el !== root.parentElement) {
+                const input = el.querySelector('input[type=file]');
+                if (input) return input;
+                el = el.parentElement;
+              }
+            }
+            return null;
+          }, spec.label);
+          try {
+            await element.asElement().setInputFiles(resolvedPath, { timeout: 15000 });
+            return { ok: true, error: null, fileName };
+          } finally {
+            handleDispose(element);
+            handleDispose(handles);
+          }
+        }
+        handleDispose(handles);
+      } catch (error) {
+        return { ok: false, error: `按标签 "${spec.label}" 定位文件控件失败: ${String(error?.message ?? error)}`, fileName: null };
+      }
+    }
+
+    // 3) 兜底：页面恰有 1 个 file input 才用；多个时报歧义（多上传框页面不得盲传第一个）。
+    try {
+      const all = page.locator('input[type=file]');
+      const total = await all.count().catch(() => 0);
+      if (total === 0) return { ok: false, error: '未找到可用的文件输入控件', fileName: null };
+      if (total > 1) return { ok: false, error: `页面有 ${total} 个文件控件，兜底路径无法确定目标：请提供 css 或 label 定位`, fileName: null };
+      await all.first().setInputFiles(resolvedPath, { timeout: 15000 });
+      return { ok: true, error: null, fileName };
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error), fileName: null };
+    }
+  },
+};
+
+function handleDispose(handle) {
+  try { handle?.dispose?.(); } catch { /* 释放失败不影响结果 */ }
 }

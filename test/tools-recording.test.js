@@ -144,13 +144,15 @@ test('screen 工具 image 截图入档前按 password 节点遮罩', async () =>
   const px = Buffer.alloc(w * h * 4, 255); // 全白 RGBA，密码框区域本可泄明文
   const png = encodePng(w, h, px, 6);
   const nodes = [{ password: true, bounds: [2, 2, 6, 6] }];
-  const device = { cachePeek: () => ({ nodes, hash: 'fake' }) };
+  // screen 分支现在重新 screencap 取原始 PNG 入档，假 device 需提供 screencap
+  const device = { cachePeek: () => ({ nodes, hash: 'fake' }), screencap: async () => ({ buffer: png, size: { w, h } }) };
 
   const shots = [];
+  const pending = [];
   const recorder = {
     startStep: () => ({ index: 0, end: () => {} }),
     attachScreenshot: (index, buf) => shots.push({ index, buf }),
-    trackPending: () => {},
+    trackPending: (p) => pending.push(p),
     registerSecret: () => {},
   };
   const ctx = createRunContext({ device, recorder, store: null, opts: { yes: true } });
@@ -162,6 +164,7 @@ test('screen 工具 image 截图入档前按 password 节点遮罩', async () =>
     }),
   };
   await withRecording(screenTool, ctx).execute('t1', {});
+  await Promise.all(pending);
 
   assert.equal(shots.length, 1, 'screen 分支应入档一张截图');
   // redactShot 用 device/uitree.js 的 flattenNodes(cached.nodes)（扁平数组为恒等），

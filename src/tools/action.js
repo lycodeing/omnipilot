@@ -19,6 +19,10 @@ const DEFAULT_SCROLL_MAX_STEPS = 5;
 const EDGE_SCROLL_MAX_STEPS = 20;
 /** scroll until=<selector> 小步滚动的最大滚动次数缺省值，与 device.scrollUntil 缺省一致 */
 const SELECTOR_SCROLL_MAX_STEPS = 12;
+/** 定位 MISS 后等待元素出现的默认毫秒数（页面可能还在渲染） */
+const LOCATE_MISS_WAIT_MS = 8000;
+/** 定位 MISS 后的轮询间隔（毫秒） */
+const LOCATE_MISS_RETRY_INTERVAL_MS = 500;
 /** launch clean=true 时清弹窗循环的最大轮数（弹窗消失或前台离开弹窗包即提前停） */
 const LAUNCH_CLEAN_POPUP_MAX_ROUNDS = 3;
 /** tap_each_row 逐题取证子步骤标题中题目文本的截断长度（字符） */
@@ -140,23 +144,59 @@ async function handlePopupBeforeAction(ctx, device) {
  * @param {{hint?: boolean, fallback?: string}} [deps.missOptions] 定位失败响应的定制项
  * @param {(locate: object) => Promise<object>} deps.performAction 拿到定位记账后执行的设备动作
  * @param {(locate: object, deviceResult: object) => object} deps.buildResponse 动作结果 → 工具响应
+ * @param {boolean} [deps.allowCenter=false] 目标只有 center（VLM point）时是否视为可定位
+ * @param {boolean} [deps.idempotent=false] 动作失败是否允许自动重试一次（仅 tap/long_press 这类
+ *   重复执行无副作用的动作；input 会追加文本，必须 false）
  * @returns {Promise<object>} 工具结果（denied / LOCATE_MISS / 动作响应三选一）
  */
-async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse, allowCenter = false }) {
+async function executeLocatedAction({ ctx, device, locateWithCache, toolName, target, missOptions = {}, performAction, buildResponse, allowCenter = false, idempotent = false }) {
   const gate = await confirmWrite(ctx, toolName, target);
   if (!gate.allowed) return denied(toolName);
   await handlePopupBeforeAction(ctx, device);
-  const locate = await locateWithCache(target);
+  // Web 定位顺序：先「只等树、禁用 VLM」定位与轮询重定位，仍 MISS 才启用 VLM 兜底。
+  // 刚跳转时元素还在渲染，此时开 VLM 只会看一张「元素不存在」的截图返回 NOT_FOUND。
+  const isWeb = ctx?.platform?.name === 'web';
+  // 「有可点坐标」：bounds 为四元组，或（allowCenter 且）仅有 center（VLM point）。
+  // 只看 bounds 会把 main 支持的 center-only 结果误判成 MISS。
+  const hasPoint = (l) => Boolean(l.bounds) || (allowCenter && Boolean(l.center));
+  let locate = await locateWithCache(target, isWeb ? { vlm: null } : {});
+  if ((!locate.ok || !hasPoint(locate)) && isWeb) {
+    const waitMs = Number(ctx?.opts?.locateMissWaitMs) >= 0
+      ? Number(ctx.opts.locateMissWaitMs)
+      : LOCATE_MISS_WAIT_MS;
+    const deadline = Date.now() + waitMs;
+    // 轮询期间强制重新 dump：Web 树缓存 TTL 4s，不失效会一直读同一棵旧树，轮询无效。
+    while ((!locate.ok || !hasPoint(locate)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, LOCATE_MISS_RETRY_INTERVAL_MS));
+      try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+      locate = await locateWithCache(target, { vlm: null });
+    }
+    // 等树仍 MISS：元素可能确实不在树里，这时才让 VLM 看一眼
+    if ((!locate.ok || !hasPoint(locate)) && ctx?.vlm) {
+      locate = await locateWithCache(target, { vlm: ctx.vlm });
+    }
+  }
   const zeroArea = Array.isArray(locate.bounds)
     && (locate.bounds[2] <= locate.bounds[0] || locate.bounds[3] <= locate.bounds[1]);
-  const hasPoint = Boolean(locate.bounds) || (allowCenter && Boolean(locate.center));
-  if (!locate.ok || !hasPoint || zeroArea) {
+  if (!locate.ok || !hasPoint(locate) || zeroArea) {
     const error = zeroArea
       ? `目标 "${target}" 的 bounds 为零面积，无法确定可点击坐标`
       : locate.error;
     return locateMiss(target, error, { ...missOptions, loc: locate });
   }
-  const deviceResult = await performAction(locate);
+  let deviceResult = await performAction(locate);
+  // 动作失败重试**只对幂等动作**（tap/long_press）：input 的 ok:false 可能只是回读
+  // 不一致，文本其实已写入，重试会把同一段文本再追加一次。非幂等动作不重试。
+  // 重试前失效缓存树：动作后布局位移，旧坐标会打偏；同时保证读的是新树。
+  if (idempotent && deviceResult?.ok === false) {
+    try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+    const fresh = await locateWithCache(target);
+    if (fresh?.ok && hasPoint(fresh)
+      && JSON.stringify(fresh.bounds ?? fresh.center) !== JSON.stringify(locate.bounds ?? locate.center)) {
+      locate = fresh;
+      deviceResult = await performAction(locate);
+    }
+  }
   return buildResponse(locate, deviceResult);
 }
 
@@ -380,6 +420,8 @@ export function buildActionTools(ctx) {
       target: params.target,
       missOptions: { hint: true },
       allowCenter: true,
+      // 点击幂等：动作失败可安全重试（重复点同一点无副作用，与 input 追加文本不同）。
+      idempotent: true,
       performAction: (locate) => device.tap(locate.bounds ?? locate.center),
       buildResponse: (locate, deviceResult) => actedResult(params.target, locate, deviceResult),
     }),
@@ -424,6 +466,8 @@ export function buildActionTools(ctx) {
       toolName: 'long_press',
       target: params.target,
       allowCenter: true,
+      // 长按幂等：重复长按同一点无副作用，可安全重试。
+      idempotent: true,
       performAction: (locate) => device.longPress(locate.bounds ?? locate.center, params.durationMs ?? DEFAULT_LONG_PRESS_DURATION_MS),
       buildResponse: (locate, deviceResult) => actedResult(params.target, locate, deviceResult),
     }),
@@ -443,6 +487,8 @@ export function buildActionTools(ctx) {
       toolName: 'input',
       target: params.target,
       missOptions: { fallback: '未找到输入框' },
+      // 与 tap/long_press 同口径：VLM 只给 center 时也可定位（否则 center-only 会被误判 MISS）。
+      allowCenter: true,
       performAction: (locate) => {
         // 密码框的输入值按凭据处理：登记 secret 后，transcript/session 在收尾时会删除或脱敏。
         if (locate.password && params.value != null) {
@@ -454,7 +500,7 @@ export function buildActionTools(ctx) {
             stepIndex: ctx.currentStepIndex ?? null,
           });
         }
-        return device.inputText(locate.bounds, params.value, { clear: params.clear !== false });
+        return device.inputText(locate.bounds ?? locate.center, params.value, { clear: params.clear !== false });
       },
       buildResponse: (locate, deviceResult) => ({
         content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
