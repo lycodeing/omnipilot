@@ -1,6 +1,6 @@
 // 设备门面工厂（契约 §1.1）：工具层只认 createDevice，不直接 import 平台实现内部模块。
 //
-// 平台分发缝：createDevice({ platform }) 按平台名选实现工厂。当前只有 android；
+// 平台分发缝：createDevice({ platform }) 按平台名选实现工厂。
 // 新增 web/iOS/桌面 = 在 FACTORIES 注册一行 + 对应子目录实现同一门面契约，
 // 引擎（session/tools）零改——它们只消费门面方法，不感知传输层。
 //
@@ -12,6 +12,7 @@
 
 const FACTORIES = {
   android: () => import('./android/index.js'),
+  miniprogram: () => import('./miniprogram/index.js'),
 };
 
 /**

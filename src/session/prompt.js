@@ -44,7 +44,7 @@ function netSectionText(netSupported) {
 }
 
 // L2 占位符填充：facts 由调用方采集传入；缺省/残缺时降级为查询提示并 warn（不虚构设备事实）
-function fillDeviceFacts(l2, facts, warnings) {
+function fillDeviceFacts(l2, facts, warnings, platform = null) {
   const has = facts != null && typeof facts === 'object';
   const size = has && facts.screenSize && Number(facts.screenSize.w) > 0 && Number(facts.screenSize.h) > 0
     ? `${Number(facts.screenSize.w)}×${Number(facts.screenSize.h)}` : null;
@@ -54,10 +54,12 @@ function fillDeviceFacts(l2, facts, warnings) {
   const net = has && typeof facts.netSupported === 'boolean' ? facts.netSupported : null;
   const targetPkg = has ? nonEmpty(facts.targetPackage) : null;
 
+  // 只对平台真实声明的事实判缺：小程序没有 getprop，不该每次装配都误报缺 Android 字段。
+  const declared = new Set((platform?.factsProps ?? []).map((fact) => fact.key));
   const missing = [];
   if (!size) missing.push('screenSize');
-  if (!ver) missing.push('androidVersion');
-  if (!model) missing.push('deviceModel');
+  if (!ver && declared.has('androidVersion')) missing.push('androidVersion');
+  if (!model && declared.has('deviceModel')) missing.push('deviceModel');
   if (net === null) missing.push('netSupported');
   if (missing.length) {
     warnings.push(`设备事实未采集完整（缺 ${missing.join('/')}），L2 对应内容已降级为查询提示`);
@@ -96,7 +98,7 @@ export function assemblePrompt({
 
   let l2 = readIfExists(path.join(projectRoot, p.l2PromptFile));
   if (l2) {
-    l2 = fillDeviceFacts(l2, facts, warnings);
+    l2 = fillDeviceFacts(l2, facts, warnings, p);
     layers.push({ name: l2Name, content: l2 });
   } else {
     warnings.push(`${p.l2PromptFile} 不存在，L2 缺失`);
@@ -133,7 +135,7 @@ export function assemblePrompt({
       const l2 = layers.find((l) => l.name === l2Name);
       if (l2) {
         const cut = Math.min(remaining, l2.content.length);
-        l2.content = trimMiddle(l2.content, l2.content.length - cut, '安卓段');
+        l2.content = trimMiddle(l2.content, l2.content.length - cut, p.name === 'android' ? '安卓段' : `${p.name} 段`);
         remaining -= cut;
       }
     }

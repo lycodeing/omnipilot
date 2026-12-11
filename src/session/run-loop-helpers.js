@@ -30,7 +30,15 @@ export function makeAttachStepShot(device, recorder) {
   return (stepIndex) => {
     try {
       const chain = device.screencap()
-        .then((shot) => recorder.attachScreenshot(stepIndex, shot.buffer))
+        // 直记账截图不能绕过密码遮罩：与工具层统一走设备缓存树遮罩入口。
+        .then(async (shot) => {
+          let buffer = shot.buffer;
+          try {
+            const { redactScreenshotForDevice } = await import('../device/screenshot-redact.js');
+            buffer = await redactScreenshotForDevice(buffer, device);
+          } catch { /* 遮罩失败用原图 */ }
+          return recorder.attachScreenshot(stepIndex, buffer);
+        })
         .catch(() => { /* 取证截图失败不影响 */ });
       recorder.trackPending?.(chain);
     } catch { /* 截图失败不影响 */ }

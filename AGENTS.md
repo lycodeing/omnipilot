@@ -13,8 +13,9 @@
 
 - Node ≥22，纯 ESM（`"type": "module"`），测试用内置 `node --test`，无第三方测试框架。
 - 运行时依赖仅 3 个：Pi SDK（agent 底座）、MCP SDK、typebox。**新增依赖须先说明理由并获确认**。
-- 架构分层：`src/device/`（平台工厂 + android 适配器）、`src/session/`、`src/tools/`、
-  `src/store/` + `src/recorder/`、`src/cli/`。平台差异只允许出现在设备层适配器内。
+- 架构分层：`src/device/`（平台工厂 + android / miniprogram 适配器）、`src/session/`、`src/tools/`、
+  `src/store/` + `src/recorder/`、`src/cli/`。平台差异集中在设备层适配器，上层只保留必要的平台守卫。
+- 小程序只 attach 已开放的 CDP 端点；case 按规范化 runtime 独占、组内串行，不自动启动或多开开发者工具。真实 CDP/多项目隔离验证须单独确认。
 - 用例 DSL 平台无关：步骤命令与 selector 不携带平台语义；坐标由设备层换算，
   **用例禁止写像素坐标**（lint 强制，行内豁免必须附理由）。
 - 报告形状受契约约束：改 run.json / dump / HTML 任一端前先读 `report/CONTRACT.md`，三端同步改。

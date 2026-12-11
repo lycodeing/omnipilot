@@ -9,7 +9,7 @@ function decodeXml(s) {
   return s
     .replace(/&(lt|gt|quot|apos|nbsp|#x?[0-9a-fA-F]+);/g, (m, code) => {
       if (code[0] === '#') {
-        const n = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+        const n = code[1] === 'x' || code[1] === 'X' ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
         return Number.isFinite(n) ? String.fromCodePoint(n) : m;
       }
       return ENTITIES[code] ?? m;
@@ -17,12 +17,17 @@ function decodeXml(s) {
     .replace(/&amp;/g, '&');
 }
 
-// 按 </hierarchy> 截断，去掉 "UI hierchary dumped to: ..." 等尾缀杂质
+// 按 </hierarchy> 截断，并去掉 "UI hierchary dumped to: ..." 等首尾杂质。
+// file 回退通道会把 uiautomator dump 的 stdout 提示行拼在 XML 前面，落盘前必须从
+// <?xml 或 <hierarchy 开始截取，否则产出的文件不是合法 XML。
 export function truncateAtHierarchyEnd(text) {
   const s = String(text ?? '');
-  const i = s.indexOf('</hierarchy>');
-  if (i === -1) return s;
-  return s.slice(0, i + '</hierarchy>'.length);
+  const end = s.indexOf('</hierarchy>');
+  if (end === -1) return s;
+  const xmlDecl = s.indexOf('<?xml');
+  const hierarchy = s.indexOf('<hierarchy');
+  const start = xmlDecl !== -1 && (hierarchy === -1 || xmlDecl < hierarchy) ? xmlDecl : hierarchy;
+  return s.slice(start === -1 ? 0 : start, end + '</hierarchy>'.length);
 }
 
 export function parseBounds(s) {
@@ -44,6 +49,11 @@ function makeNode(attrs) {
     // 密码框：uiautomator 的 password="true" 标记。凭据图像面（截图遮罩）与
     // 回读面（readTextAt 掩码）靠它识别；缺省/非 "true" 一律 false。
     password: attrs.password === 'true',
+    // 状态类属性：复选框/单选项/按钮的选中与可用状态变化不进 text，但必须能改变树 hash，
+    // 否则 wait_idle/screen_diff 会把"只勾选了一个框"误判为画面未变。
+    checked: attrs.checked === 'true',
+    selected: attrs.selected === 'true',
+    scrollable: attrs.scrollable === 'true',
     // 附加字段（契约 §1.1 之外的增量）：节点所属包名。uiautomator XML 每节点自带 package=，
     // 根节点 package 即前台应用包——供弹窗检测从树派生前台，省一次 dumpsys 往返（性能审计 #2）。
     pkg: attrs.package ?? '',
@@ -101,11 +111,13 @@ export function flattenNodes(nodes) {
   return out;
 }
 
-// 稳定 hash：扁平化后的 (text, resourceId, cls, clickable, bounds) 序列 sha1 前 16 位
+// 稳定 hash：扁平化后的 (text, contentDesc, resourceId, cls, clickable, enabled,
+// password, checked, selected, scrollable, bounds) 序列 sha256 前 16 位。
+// 状态字段必须入 hash：只切换 checked/selected 或只改 content-desc 时，树 hash 也要变化。
 export function treeHash(nodes) {
-  const h = createHash('sha1');
+  const h = createHash('sha256');
   for (const n of flattenNodes(nodes)) {
-    h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}\u0002`);
+    h.update(`${n.text}\u0001${n.contentDesc ?? ''}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.enabled === false ? 0 : 1}\u0001${n.password ? 1 : 0}\u0001${n.checked ? 1 : 0}\u0001${n.selected ? 1 : 0}\u0001${n.scrollable ? 1 : 0}\u0001${n.bounds.join(',')}\u0002`);
   }
   return h.digest('hex').slice(0, 16);
 }

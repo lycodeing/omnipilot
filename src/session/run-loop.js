@@ -331,13 +331,15 @@ async function verifyScreenChanged(device, beforeShot) {
 async function attemptVlmFallback({ ctx, device, step, interpStep, call, stepIndex, engineFailedBefore, flags }) {
   try {
     const locateResult = await device.locate(interpStep.text ?? step.text, { vlm: ctx.vlm });
-    if (locateResult?.ok && locateResult.bounds) {
+    if (locateResult?.ok && (locateResult.bounds || locateResult.center)) {
       // 点击前截屏：点击后比对像素留证据（画面变化≠点对了，不能当硬门槛）
       let beforeShot = null;
       try { beforeShot = await device.screencap(); } catch { /* 取图失败跳过校验 */ }
+      // point 模式（DeepSeek/Kimi 等 family）只返回 center；tap/longPress 都接受 [x,y]。
+      const point = locateResult.bounds ?? locateResult.center;
       const actionResult = call.tool === 'long_press'
-        ? await device.longPress(locateResult.bounds, Number(step.durationMs) || DEFAULT_LONG_PRESS_DURATION_MS)
-        : await device.tap(locateResult.bounds);
+        ? await device.longPress(point, Number(step.durationMs) || DEFAULT_LONG_PRESS_DURATION_MS)
+        : await device.tap(point);
       const verified = await verifyScreenChanged(device, beforeShot);
       ctx.engineLog.push({ step: stepIndex, type: step.type + '+vlm-fallback', tool: call.tool, ok: actionResult?.ok !== false, error: actionResult?.error ?? null, verified });
       // VLM 降级成功 = 本步最终完成，只撤销本步的失败标记；降级仍失败则保留（终态判 fail）
@@ -526,18 +528,21 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
   const selector = (step.selector && String(step.selector).trim())
     ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
     : waitSelectorFromText(stepText);
+  let confirmed;
   if (selector) {
-    const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway });
+    const outcome = await waitForElementWithVisualConfirm({ device, session, selector, timeoutMs, foldForGateway });
+    confirmed = outcome.confirmed;
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
-    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${confirmRounds} 轮）`);
+    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${selector}，视觉确认 ${outcome.confirmRounds} 轮）`);
   } else {
     // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
-    const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
+    confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
     handle.end({ result: confirmed ? 'ok' : 'failed' });
     attachStepShot(handle.index);
     if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
   }
+  return { confirmed };
 }
 
 /**
@@ -926,7 +931,14 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       const stepText = interpolate(step.text, ctx.vars);
 
       if (step.type === 'aiWaitFor') {
-        await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway });
+        const { confirmed } = await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway });
+        // 等待超时/条件未满足是真实失败：不能只把 step 记 failed 而让 run 终态仍 pass。
+        // stopOnFailure:false 是用例显式允许继续，保持既有语义（不改终态）。
+        if (!confirmed && caseObj.stopOnFailure !== false) {
+          engineFailed = true;
+          status = 'fail';
+          break;
+        }
         continue;
       }
 

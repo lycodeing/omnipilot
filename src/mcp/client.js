@@ -44,7 +44,9 @@ export async function connectServer(server, { timeoutMs = CONNECT_TIMEOUT_MS } =
     }));
     return { client, tools };
   } catch (e) {
-    try { transport?.close?.(); } catch { /* ignore */ }
+    // 关闭是异步的：必须 await（并限时），否则关闭动作会与返回/进程退出竞争，
+    // 其拒绝还会变成 unhandledRejection；限时避免连接超时后 close 本身也挂住。
+    try { await withTimeout(Promise.resolve(transport?.close?.()), 1_000, 'MCP 连接关闭'); } catch { /* ignore */ }
     return { error: e.message || String(e) };
   }
 }

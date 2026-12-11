@@ -60,10 +60,16 @@ export function buildEnvTools(ctx) {
       quiet: Type.Optional(Type.Number({ description: '静默次数，默认 2' })),
     }),
     execute: async (_id, params) => {
-      const r = await device.waitIdle({
-        quiet: params.quiet ?? 2,
-        timeoutMs: params.timeoutMs ?? 10_000,
-      });
+      const timeoutMs = params.timeoutMs ?? 10_000;
+      const r = await device.waitIdle({ quiet: params.quiet ?? 2, timeoutMs });
+      // 未稳定不是成功终态：必须把 stable:false 如实交给模型/记账层，不能包装成 ok:true。
+      if (!r.stable) {
+        const error = `画面未在 ${timeoutMs}ms 内稳定（dump ${r.dumps} 次），请改用 wait_element 等标志元素或延长超时`;
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ ok: false, code: 'WAIT_IDLE_TIMEOUT', error, ...r }) }],
+          details: { ok: false, stable: false, code: 'WAIT_IDLE_TIMEOUT' },
+        };
+      }
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, ...r }) }], details: { ok: true, stable: r.stable } };
     },
   });
@@ -97,9 +103,13 @@ export function buildEnvTools(ctx) {
   const assertNoCrash = defineTool({
     name: 'assert_no_crash',
     label: 'assert_no_crash',
-    description: '断言目标应用未崩溃：前台包 + 进程存活。弱网/异常场景后必调。',
+    description: ctx.platform?.name === 'miniprogram'
+      ? '断言小程序未崩溃：页面栈非空且当前页面存在。expectedPackage 只在明确知道目标页面路径时传；不确定请省略，不要猜路径。'
+      : '断言目标应用未崩溃：前台包 + 进程存活。弱网/异常场景后必调。',
     parameters: Type.Object({
-      expectedPackage: Type.Optional(Type.String({ description: '期望的前台包名，缺省则只查当前前台进程存活' })),
+      expectedPackage: Type.Optional(Type.String({
+        description: ctx.platform?.name === 'miniprogram' ? '期望的小程序页面路径，缺省则只检查页面栈非空' : '期望的前台包名，缺省则只查当前前台进程存活',
+      })),
     }),
     execute: async (_id, params) => {
       // 只认工具参数：opts.expectedPackage 从未被任何地方写入（全仓库零写入点），

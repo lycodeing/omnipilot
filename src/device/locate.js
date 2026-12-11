@@ -95,10 +95,15 @@ export function inScreen(bounds, size, flatNodes) {
   if (!Array.isArray(bounds) || bounds.length !== BOUNDS_LENGTH) return false;
   const [left, top, right, bottom] = bounds;
   const isZeroArea = right <= left || bottom <= top;
-  // WebView 壳内零面积 = 渲染器特性（几何未知），不是隐藏节点 → 放行
+  // WebView 壳内零面积 = 渲染器特性（几何未知），不是隐藏节点 → 放行（由动作层拒绝点击）
   if (isZeroArea && flatNodes && hasWebViewContainer(flatNodes)) return true;
-  // 非零面积才做严格的四边在屏 + 面积检查
-  return left >= 0 && top >= 0 && right <= size.w && bottom <= size.h && !isZeroArea;
+  if (isZeroArea) return false;
+  // 中心点在屏内即可定位：列表项/底部按钮常只露出一半，四边全包含会把它们误过滤；
+  // 点击最终落在 center，center 不可达时本来也无法安全点击。1px 容差吸收 CSS 浮点误差。
+  const cx = (left + right) / 2;
+  const cy = (top + bottom) / 2;
+  const EPS = 1;
+  return cx >= -EPS && cx <= size.w + EPS && cy >= -EPS && cy <= size.h + EPS;
 }
 
 /**
@@ -175,6 +180,8 @@ function rawHitsForReason(flat, parsed) {
  */
 export function matchNodeSelector(node, sel) {
   const selector = String(sel ?? '').trim();
+  const indexOnly = /^index=(\d+)$/.exec(selector);
+  if (indexOnly) return Number(node.index) === Number(indexOnly[1]);
   if (selector.startsWith('text*=')) return String(node.text || '').includes(selector.slice(TEXT_CONTAINS_PREFIX_LEN));
   if (selector.startsWith('text=')) {
     const expected = selector.slice(TEXT_EXACT_PREFIX_LEN);
@@ -184,7 +191,7 @@ export function matchNodeSelector(node, sel) {
   if (selector.startsWith('id=')) return node.resourceId === selector.slice(ID_PREFIX_LEN);
   if (selector.startsWith('class=')) {
     const [className, indexPart] = selector.slice(CLASS_PREFIX_LEN).split('#index=');
-    if (node.cls !== className) return false;
+    if (!classMatches(node, className)) return false;
     if (indexPart !== undefined) return Number(node.index) === Number(indexPart);
     return true;
   }
@@ -359,10 +366,18 @@ export function findByResourceId(flat, idSpec) {
   return flat.filter((node) => node.resourceId && (node.resourceId.toLowerCase() === query || node.resourceId.toLowerCase().endsWith(`/${query}`)));
 }
 
-/** 类名匹配（大小写不敏感全等）。 */
+/** 类名匹配（大小写不敏感）：精确全等，或 class token 命中。
+ * 小程序节点的 cls 是 "tag className" 全串（如 "view t-tab-bar-item"），
+ * 模型按 class=t-tab-bar-item 查询时必须命中 token，不能要求整串相等。 */
 export function findByClass(flat, cls) {
+  return flat.filter((node) => classMatches(node, cls));
+}
+
+function classMatches(node, cls) {
   const query = String(cls).toLowerCase();
-  return flat.filter((node) => node.cls.toLowerCase() === query);
+  const value = String(node?.cls ?? '').toLowerCase();
+  if (value === query) return true;
+  return value.split(/\s+/).includes(query);
 }
 
 /** 类名 + 下标选取：越界返回空数组（严格下标语义，不静默回退首个）。 */
@@ -642,6 +657,7 @@ function buildHitResult(result, matched, strategy, flat) {
     center: hit.center,
     strategy,
     identity: nodeIdentity(hit),
+    password: Boolean(hit.password),
     ...(hitInWebView ? { inWebView: true } : {}),
     ...(warning ? { warning } : {}),
   };
@@ -767,7 +783,16 @@ export function createLocator({ getTree, getSize, screencap, vlmCache = new Map(
       strategy = chain.strategy;
     }
 
-    if (matched) return buildHitResult(result, matched, strategy, flat);
+    if (matched) {
+      const hit = buildHitResult(result, matched, strategy, flat);
+      // 零面积 WebView 节点的 bounds/center 不可信（center 常是 [0,0]）：
+      // 不能把 ok:true 交给动作层直接点左上角。有 VLM 时继续走视觉兜底拿真实坐标；
+      // 无 VLM 时返回结构化失败，让上层转 VLM/诊断。
+      if (!hit.inWebView) return hit;
+      if (!vlm) {
+        return { ...hit, ok: false, code: 'ZERO_AREA_BOUNDS', error: `目标 "${target}" 位于 WebView 且 bounds 为零面积，无法确定可点击坐标` };
+      }
+    }
 
     // ② VLM 兜底：只在 vlm 注入函数存在时启用
     if (vlm) {

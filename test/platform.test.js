@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolvePlatform, listPlatforms } from '../src/platform/index.js';
 import { androidPlatform } from '../src/platform/android.js';
+import { miniprogramPlatform } from '../src/platform/miniprogram.js';
+import { assemblePrompt } from '../src/session/prompt.js';
 
 test('resolvePlatform：缺省 android，未知平台报错', () => {
   assert.equal(resolvePlatform().name, 'android');
@@ -26,8 +28,20 @@ test('androidPlatform：清弹窗判定正则收敛在平台包（tools/action.j
   assert.ok(!re.test('com.daimajia.gold'), '普通 App 包不得命中');
 });
 
-test('listPlatforms：当前只有 android', () => {
-  assert.deepEqual(listPlatforms(), ['android']);
+test('listPlatforms：注册 android 与 miniprogram', () => {
+  assert.deepEqual(listPlatforms(), ['android', 'miniprogram']);
+});
+
+test('miniprogramPlatform：平台知识与 L2 装配一致', () => {
+  assert.equal(resolvePlatform('MINIPROGRAM'), miniprogramPlatform);
+  assert.equal(miniprogramPlatform.systemDialogPackagePattern, null);
+  assert.ok(miniprogramPlatform.lintPlatformFragments.includes('miniprogram:'));
+  const assembled = assemblePrompt({ platform: miniprogramPlatform, facts: { screenSize: { w: 390, h: 844 }, netSupported: false } });
+  assert.ok(assembled.contextLayers.some((layer) => layer.name === 'L2-miniprogram'));
+  assert.match(assembled.systemPrompt, /390×844/);
+  assert.match(assembled.systemPrompt, /pages\/home\/home/);
+  assert.match(assembled.systemPrompt, /不支持 `net`/);
+  assert.doesNotMatch(assembled.systemPrompt, /{{SCREEN_SIZE}}|{{NET_PROFILE_SECTION}}/);
 });
 
 // —— 设备门面工厂缝（createDevice 平台分发）——

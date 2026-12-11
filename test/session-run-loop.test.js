@@ -201,3 +201,25 @@ test('runCaseLoop：locateCode=TREE_UNAVAILABLE 时跳过 batchGround（不多�
   await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
   assert.equal(dumpCalls, 3, `应为弹窗检测固有的 3 次 dump，多出说明 batchGround 被触发（实际 ${dumpCalls}）`);
 });
+
+test('aiWaitFor 超时未满足：默认终态 fail，stopOnFailure:false 保持 pass', async (t) => {
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: false, dumps: 1 }) });
+  const make = (stopOnFailure) => {
+    const caseObj = { name: 'wait', stopOnFailure, steps: [{ type: 'aiWaitFor', selector: 'text=不存在', timeout: 60 }] };
+    const env = setup(t, { device, caseObj });
+    return { ...env, caseObj };
+  };
+  const strict = make(true);
+  const strictOut = await runCaseLoop({
+    ctx: strict.ctx, session: strict.session, recorder: strict.recorder, toolMap: strict.toolMap, gov: strict.gov,
+    flags: { yes: true, quiet: true }, caseObj: strict.caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} },
+  });
+  assert.equal(strictOut.status, 'fail', '等待条件未满足必须让 run 失败，不能只把 step 记 failed');
+
+  const lenient = make(false);
+  const lenientOut = await runCaseLoop({
+    ctx: lenient.ctx, session: lenient.session, recorder: lenient.recorder, toolMap: lenient.toolMap, gov: lenient.gov,
+    flags: { yes: true, quiet: true }, caseObj: lenient.caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} },
+  });
+  assert.equal(lenientOut.status, 'pass', 'stopOnFailure:false 是用例显式允许继续');
+});

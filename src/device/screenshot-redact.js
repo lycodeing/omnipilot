@@ -44,3 +44,16 @@ export function redactScreenshot(pngBuffer, nodes) {
   }
   try { return encodePng(width, height, outPixels, outColorType); } catch { return pngBuffer; }
 }
+
+// 统一入口：按设备最近一次树缓存遮罩。所有入档路径（screen 工具、直记账取证、逐题取证）
+// 都必须走这里，避免新增一条截图路径就漏掉遮罩。
+export async function redactScreenshotForDevice(pngBuffer, device) {
+  try {
+    const cached = device?.cachePeek?.();
+    if (!cached?.nodes) return pngBuffer;
+    const { flattenNodes } = await import('./uitree.js');
+    return redactScreenshot(pngBuffer, flattenNodes(cached.nodes));
+  } catch {
+    return pngBuffer; // 遮罩失败用原图（尽力而为）
+  }
+}

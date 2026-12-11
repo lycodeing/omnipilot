@@ -86,11 +86,12 @@ VLM 坐标策略按模型家族适配（qwen-vl / gpt / gemini / glm / doubao / 
 | 平台 | 感知通道 | 操作通道 | 状态 |
 |---|---|---|:---:|
 | **Android** | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am`/`monkey` | ✅ |
+| **微信小程序** | CDP 渲染层 DOM 树 + 逻辑层页面状态 + CSS 视口截图 | IDE 输入桥坐标事件；页面路径导航 | 🚧 |
 | **Web** | 页面截图 + DOM/a11y 树（CDP / Playwright） | `dispatchMouseEvent`、`insertText` | 🚧 |
 | **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 📋 |
 | **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 📋 |
 
-<sub>✅ 已落地（全部验证基于此） · 🚧 架构缝已就绪 · 📋 规划中</sub>
+<sub>✅ 已落地并完成真机验证 · 🚧 离线实现/架构缝已就绪，待真实环境验收 · 📋 规划中</sub>
 
 可移植性由三条设计约束保证：步骤命令与 selector 语法不携带平台语义；坐标由设备层换算；
 run.json 报告形状平台无关，跨端结果可直接对比。
@@ -113,7 +114,7 @@ busy 页面（WebView 模态态）下 uia2 快通道 157-958ms 出树，对比 l
 ## 🧩 工程底座
 
 - 📦 **产物分离** — 用例/run/报告/数据集统一落工作区 `<ASK_HOME>/<日期>/<实例>/`，项目树保持干净
-- 🔀 **多机并发** — `--parallel N --devices a:5555,b:5556` 轮转分配，设备独占锁按 serial 全局互斥
+- 🔀 **case 级调度 + runtime 独占** — case 列表轮转分配、组内串行；Android 按 serial 互斥，小程序按规范化 `cdp:host:port` 互斥。相同端点的多个写法自动归并，不能借多 serial 绕过同项目锁
 - 🌍 **远程设备** — adb over TCP 直接吃 `host:port` 序列号，断连自动重连；云真机/设备农场可作 serial 源接入
 - 🧠 **会话治理** — 上下文窗口压缩（保近摘要远）、动作计划缓存、坐标探测缓存，长马拉松不膨胀
 - 🔐 **凭据安全** — secret 调用触发 transcript 自动销毁；截图脱敏；包名白名单校验防注入
@@ -154,7 +155,8 @@ omnipilot run cases/s1-hotlist.yaml --yes
 
 - **弱网档位（net_profile）**：依赖设备侧 `/system/bin/net` 脚本（redroid 镜像自带）。普通模拟器/真机无此脚本时返回 `ok=false`（属预期），报告网络时间线为空。
 - **uia2 快通道**：依赖设备预装 Appium uiautomator2 server APK。未预装时自动降级 legacy dump 通道（慢但可用）。
-- **多机并发（--parallel）**：实现已落地但未在真实多机环境实测，设备农场接入前请先小规模验证。
+- **Android 多机并发（--parallel）**：既有实现未在真实多机环境全面实测，设备农场接入前请先小规模验证。
+- **小程序调度**：只 attach 已手动开放远程调试的开发者工具，不自动启动/关闭 IDE，也不把多开 IDE 当并发基础。单项目严格串行；只有显式提供不同 CDP 端点时才形成独立 runtime，`--parallel` 不得超过归一化后的资源数。多项目隔离尚待真机验收，当前不应据此开放生产并发；大规模扩展优先使用多 runner 或云测。
 
 </details>
 
@@ -163,7 +165,7 @@ omnipilot run cases/s1-hotlist.yaml --yes
 
 | 命令 | 用途 |
 |---|---|
-| `run <file...>` | 执行 YAML 用例（`--parallel N --devices a,b,c` 批量并发） |
+| `run <file...>` | 执行 YAML case 列表；`--parallel N --devices a,b,c` 按独立 runtime 分组，组内始终串行 |
 | `do "<task>"` | 自然语言任务（agent 自主决策、可点击） |
 | `ask "<question>"` | 只读问答（读屏/查数据，不点击） |
 | `data list\|show\|query\|export\|diff\|clear` | 数据集操作 |

@@ -85,7 +85,7 @@ test('XML 实体解码与 parent 指针', () => {
 
 test('自闭合与空树边界', () => {
   assert.deepEqual(parseXmlDump('<hierarchy><node index="0" text="s" class="A" bounds="[1,2][3,4]"/></hierarchy>'), [
-    { index: 0, text: 's', cls: 'A', resourceId: '', contentDesc: '', clickable: false, enabled: true, password: false, pkg: '', bounds: [1, 2, 3, 4], center: [2, 3], children: [] },
+    { index: 0, text: 's', cls: 'A', resourceId: '', contentDesc: '', clickable: false, enabled: true, password: false, checked: false, selected: false, scrollable: false, pkg: '', bounds: [1, 2, 3, 4], center: [2, 3], children: [] },
   ]);
   assert.deepEqual(parseXmlDump(''), []);
 });
@@ -96,4 +96,27 @@ test('makeNode：password 属性解析（true/false）', () => {
   assert.equal(nodes[0].password, true);
   const xml2 = '<hierarchy><node index="0" text="x" class="android.widget.EditText" password="false" bounds="[0,0][100,50]"/></hierarchy>';
   assert.equal(parseXmlDump(xml2)[0].password, false);
+});
+
+test('treeHash：contentDesc/checked/selected/enabled/password 任一变化都必须改变 hash', () => {
+  const base = {
+    text: 'x', contentDesc: '', resourceId: '', cls: 'A', clickable: false,
+    enabled: true, password: false, checked: false, selected: false, scrollable: false,
+    bounds: [0, 0, 10, 10], children: [],
+  };
+  const h0 = treeHash([base]);
+  for (const patch of [
+    { contentDesc: '描述' },
+    { checked: true },
+    { selected: true },
+    { enabled: false },
+    { password: true },
+  ]) {
+    assert.notEqual(treeHash([{ ...base, ...patch }]), h0, `${Object.keys(patch)[0]} 变化必须改变 hash`);
+  }
+});
+
+test('truncateAtHierarchyEnd：同时去掉前导 dump 提示行', () => {
+  const noisy = 'UI hierchary dumped to: /sdcard/window_dump.xml\n<?xml version="1.0" encoding="UTF-8"?><hierarchy></hierarchy>\n';
+  assert.equal(truncateAtHierarchyEnd(noisy), '<?xml version="1.0" encoding="UTF-8"?><hierarchy></hierarchy>');
 });

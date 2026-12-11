@@ -94,7 +94,13 @@ export function resolvePoint(p, size) {
 // 不检查就会把失败当成功返回——引擎据此以为点击成功，进而报出
 // renderer_unresponsive 之类指向错误方向的诊断。
 async function runWrite(adb, cmd, { timeoutMs } = {}) {
-  const { code, stdout, stderr } = await adb.shell(cmd, { timeoutMs, withCode: true, withStderr: true });
+  // 写命令断连后不自动重试：命令可能已送达并产生副作用，重放会点两次/退两页。
+  const { code, stdout, stderr } = await adb.shell(cmd, {
+    timeoutMs,
+    withCode: true,
+    withStderr: true,
+    retryOnDisconnect: false,
+  });
   if (code !== 0) {
     const detail = String(stderr || stdout || '').trim();
     throw new Error(`设备侧命令失败(exit ${code}): ${cmd}${detail ? ` — ${detail}` : ''}`);

@@ -7,6 +7,7 @@
 import zlib from 'node:zlib';
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_PIXELS = 50_000_000;
 
 // PNG filter 反解（每行首字节是 filter 类型）
 function unfilter(raw, width, height, bpp) {
@@ -91,7 +92,6 @@ export function decodePng(buf) {
   // 分配像素缓冲——一个 68 字节的伪造 PNG 头声明 20000×20000 就能触发 1.5GB 分配
   // （可成功分配）→ 进程 OOM。截图来源虽是 adb screencap，但本模块是通用解析器。
   if (width === 0 || height === 0) throw new Error(`PNG 尺寸非法: ${width}×${height}`);
-  const MAX_PIXELS = 50_000_000;   // 5000 万像素（≈6000×8000，远超常见截图）
   if (width * height > MAX_PIXELS) {
     throw new Error(`PNG 尺寸过大: ${width}×${height}（上限 ${MAX_PIXELS} 像素）`);
   }
@@ -159,6 +159,81 @@ export function downscale(png, { factor = 2 } = {}) {
   const dec = decodePng(png);
   const small = downscalePixels(dec, { factor });
   return { buffer: encodePng(small.width, small.height, small.pixels, small.colorType), width: small.width, height: small.height };
+}
+
+function assertPositiveIntegerSize(width, height) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new RangeError(`PNG 目标宽高必须是正整数，实际: ${width}×${height}`);
+  }
+  if (width * height > MAX_PIXELS) throw new RangeError(`PNG 目标尺寸过大: ${width}×${height}（上限 ${MAX_PIXELS} 像素）`);
+}
+
+// 任一支持的输入格式统一展开为 RGBA，保证裁剪/缩放不会把通道偏移当成像素值。
+function decodeRgba(png) {
+  const { width, height, bpp, pixels } = decodePng(png);
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    const src = i * bpp;
+    const dst = i * 4;
+    if (bpp === 1) {
+      rgba[dst] = pixels[src];
+      rgba[dst + 1] = pixels[src];
+      rgba[dst + 2] = pixels[src];
+    } else {
+      rgba[dst] = pixels[src];
+      rgba[dst + 1] = pixels[src + 1];
+      rgba[dst + 2] = pixels[src + 2];
+    }
+    rgba[dst + 3] = bpp === 4 ? pixels[src + 3] : 255;
+  }
+  return { width, height, pixels: rgba };
+}
+
+export function cropPng(png, { left, top, width, height } = {}) {
+  assertPositiveIntegerSize(width, height);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) throw new RangeError('PNG 裁剪 left/top 必须是有限数');
+  const source = decodeRgba(png);
+  const startX = Math.trunc(left);
+  const startY = Math.trunc(top);
+  const out = Buffer.alloc(width * height * 4);
+  const copyLeft = Math.max(0, startX);
+  const copyTop = Math.max(0, startY);
+  const copyRight = Math.min(source.width, startX + width);
+  const copyBottom = Math.min(source.height, startY + height);
+  for (let y = copyTop; y < copyBottom; y++) {
+    const targetStart = ((y - startY) * width + copyLeft - startX) * 4;
+    const sourceStart = (y * source.width + copyLeft) * 4;
+    source.pixels.copy(out, targetStart, sourceStart, sourceStart + (copyRight - copyLeft) * 4);
+  }
+  return encodePng(width, height, out, 6);
+}
+
+export function resizePng(png, { width, height } = {}) {
+  assertPositiveIntegerSize(width, height);
+  const source = decodeRgba(png);
+  const out = Buffer.alloc(width * height * 4);
+  const scaleX = source.width / width;
+  const scaleY = source.height / height;
+  const pixelAt = (x, y, channel) => source.pixels[(y * source.width + x) * 4 + channel];
+  for (let y = 0; y < height; y++) {
+    const sourceY = (y + 0.5) * scaleY - 0.5;
+    const y0 = Math.max(0, Math.min(source.height - 1, Math.floor(sourceY)));
+    const y1 = Math.max(0, Math.min(source.height - 1, y0 + 1));
+    const fy = Math.max(0, Math.min(1, sourceY - y0));
+    for (let x = 0; x < width; x++) {
+      const sourceX = (x + 0.5) * scaleX - 0.5;
+      const x0 = Math.max(0, Math.min(source.width - 1, Math.floor(sourceX)));
+      const x1 = Math.max(0, Math.min(source.width - 1, x0 + 1));
+      const fx = Math.max(0, Math.min(1, sourceX - x0));
+      const target = (y * width + x) * 4;
+      for (let channel = 0; channel < 4; channel++) {
+        const topValue = pixelAt(x0, y0, channel) * (1 - fx) + pixelAt(x1, y0, channel) * fx;
+        const bottomValue = pixelAt(x0, y1, channel) * (1 - fx) + pixelAt(x1, y1, channel) * fx;
+        out[target + channel] = Math.round(topValue * (1 - fy) + bottomValue * fy);
+      }
+    }
+  }
+  return encodePng(width, height, out, 6);
 }
 
 // 便捷：按目标最大宽度降采样（选 2 的幂因子，返回原图或缩小图）。
