@@ -7,8 +7,15 @@
 import { classifyTransportError } from '../errors.js';
 
 const UIA2_BACKOFF = { transientMs: 5_000, fatalMs: 60_000 };
+// 动画 / WebView 重绘期 uiautomator idle 是间歇性失败（同屏立刻手动 dump 正常）。
+// 单轮三通道不够：轮间渐进退避补试（600ms 抓"刚结束的动画"，1500ms 抓"更长的转场"）。
+// 间隙受剩余预算守卫：剩余不够「睡满间隙 + 下一轮最小通道 500ms」时不空等，
+// 否则预算被 sleep 吃光、下一轮 cap() 直接报"预算耗尽"，契约语义被击穿。
+const LEGACY_RETRY_GAPS_MS = [600, 1500];
+const MIN_CHANNEL_BUDGET_MS = 500;
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function createDumpChannels({ adb, uia2 }) {
+export function createDumpChannels({ adb, uia2, sleep = defaultSleep }) {
   let dumpChannel = null; // 'execout' | 'shell' | 'file' | null(未探测)
   let uia2DeadUntil = 0;
   let lastUia2Error = '';
@@ -114,11 +121,12 @@ export function createDumpChannels({ adb, uia2 }) {
     };
     // 粘性通道直走；失败则按 execout → shell → file 顺序重探。
     // WebView 模态态下 uiautomator idle 等待是**间歇性**失败（同一通道时好时坏），
-    // 单轮全败后隔 600ms 再补一轮（file 形式绕开 tty pipe 限制，弹窗态稳定可用）
+    // 单轮全败后按 LEGACY_RETRY_GAPS_MS 渐进退避再补（file 形式绕开 tty pipe 限制，
+    // 弹窗态稳定可用）。间隙受剩余预算守卫，预算紧张时不空等。
     if (dumpChannel) {
       try { return await tryChannel[dumpChannel](); } catch { dumpChannel = null; }
     }
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; ; pass++) {
       for (const ch of ['execout', 'shell', 'file']) {
         try {
           const xml = await tryChannel[ch]();
@@ -126,7 +134,14 @@ export function createDumpChannels({ adb, uia2 }) {
           return xml;
         } catch { /* 试下一通道 */ }
       }
-      if (pass === 0) await new Promise((r) => setTimeout(r, 600));
+      const gap = LEGACY_RETRY_GAPS_MS[pass];
+      if (gap == null) break;
+      if (budgetMs != null) {
+        // 剩余不够「睡满间隙 + 下一轮最小通道」时不再空等：睡完也过不了 cap()
+        const remainMs = remain();
+        if (remainMs <= gap + MIN_CHANNEL_BUDGET_MS) break;
+      }
+      await sleep(gap);
     }
     // 全败：客户端超时只会杀 adb 进程，设备侧 uiautomator 可能已成孤儿并**持有 a11y 锁**，
     // 毒化后续所有 dump（孤儿存在时 uia2 建会话报 "Got null UiAutomation"）。
