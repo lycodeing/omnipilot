@@ -220,18 +220,22 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   // 纯容器减噪：generic/none/presentation 无文本且不可点 → 不产出节点（children 上提）
   if (CONTAINER_ROLES.has(role) && !text && !clickable) return null;
   const ariaLabel = anchor?.ariaLabel ?? '';
-  const placeholder = anchor?.placeholder ?? '';
+  const placeholder = String(anchor?.placeholder ?? '').trim();
   // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填。
-  // placeholder 兜底——Web 输入框常只有 placeholder，不纳入则按 placeholder 定位必然 MISS。
-  const descCandidate = isValueRole
-    ? (ariaLabel || name || placeholder)
-    : (ariaLabel || placeholder);
+  // placeholder 不并入 contentDesc：并入会把「标签 + placeholder」拼成一串，text=/desc=
+  // 的精确/包含语义都被污染（label+placeholder 的框用 placeholder 反而命中不到）。
+  // placeholder 独立成字段，由定位匹配链（text=/text*=/re:）单独认账。
+  const descCandidate = isValueRole ? (ariaLabel || name) : ariaLabel;
   const node = {
     index,
     text,
     cls: `${WEB_CLASS_PREFIX}${role}`,
     // resourceId：DOM id 优先，data-testid 兜底（§4.2 identity 锚）
     resourceId: String(anchor?.id || anchor?.testid || ''),
+    // placeholder：Web 输入框最常用的可见定位锚（常无 id/aria-label/label）。
+    // 独立字段而非塞进 contentDesc，使「只有 placeholder」与「label+placeholder」两种框
+    // 都能用 text=<placeholder> 命中（见 locate.js findByExactText/findByContains）。
+    placeholder,
     contentDesc: descCandidate && descCandidate !== text ? descCandidate : '',
     clickable,
     enabled: ariaNode.disabled !== true,
