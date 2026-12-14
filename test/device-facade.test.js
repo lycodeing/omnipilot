@@ -22,6 +22,11 @@ const FIXTURE_PASSWORD = FIXTURE.replace(
   '<node index="2" text="" resource-id="com.example:id/search_input"',
   '<node index="2" text="••••" password="true" resource-id="com.example:id/search_input"'
 );
+// uni-app WebView 变体：输入框 focused 且 text 恒空（文本不进 uiautomator 树）
+const FIXTURE_FOCUSED_EMPTY = FIXTURE.replace(
+  '<node index="2" text="" resource-id="com.example:id/search_input"',
+  '<node index="2" text="" focused="true" resource-id="com.example:id/search_input"'
+);
 
 const DUMPSYS = '  mResumedActivity: ActivityRecord{948c168 u0 com.example.app/io.dcloud.PandoraEntryActivity t123}\n';
 
@@ -223,6 +228,39 @@ test('inputText：password 节点掩码回读，长度一致即 ok，不泄明�
   assert.equal(r.ok, true, '掩码长度 4 = 输入长度 4 → ok');
   assert.equal(r.readBack, '••••');
   assert.ok(!JSON.stringify(r).includes('abcd'), '结果不得含明文');
+  await device.close();
+});
+
+test('inputText：uni-app WebView 空回读 + 目标聚焦 → 放行（清单 #2）', async () => {
+  // uni-app WebView 输入框文本不进 uiautomator 树 → readTextAt 恒空；
+  // 节点 focused=true 说明输入确实落在目标框，不应判回读失败。
+  const exec = makeExec({ dumpScript: [FIXTURE_FOCUSED_EMPTY] });
+  const device = await createDeviceWithExecutor({ serial: 'test', exec });
+  const r = await device.inputText([16, 1140, 704, 1220], '最近频繁打喷嚏、流鼻涕');
+  assert.equal(r.ok, true, '空回读但目标聚焦 → 放行');
+  assert.equal(r.readBack, '');
+  assert.equal(r.verified, false, '树里读不到文字，verified 必须标记为未核实');
+  assert.match(r.strategy ?? '', /focus/, '策略应标注焦点兜底');
+  assert.ok(!exec.calls.some((c) => c.includes('input text')), '中文不走 ASCII input text 降级');
+  await device.close();
+});
+
+test('inputText：空回读但未聚焦 → 仍判失败（假成功防线不放宽）', async () => {
+  // 普通 dump：search_input 无 focused 标记 → 不能因为空回读就放行
+  const device = await makeDevice();
+  const r = await device.inputText([16, 1140, 704, 1220], '中文测试');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /回读不一致/);
+  await device.close();
+});
+
+test('inputText：回读到别的文本 → 仍判失败（焦点兜底只救空回读）', async () => {
+  // FIXTURE_INPUT 的 search_input text=中文测试 ≠ 输入「别的文字」，且未聚焦
+  const exec = makeExec({ dumpScript: [FIXTURE_INPUT] });
+  const device = await createDeviceWithExecutor({ serial: 'test', exec });
+  const r = await device.inputText([16, 1140, 704, 1220], '别的文字');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /回读不一致/);
   await device.close();
 });
 
