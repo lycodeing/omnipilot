@@ -22,6 +22,19 @@ const FIXTURE_PASSWORD = FIXTURE.replace(
   '<node index="2" text="" resource-id="com.example:id/search_input"',
   '<node index="2" text="••••" password="true" resource-id="com.example:id/search_input"'
 );
+// uni-app WebView 变体：输入框 focused 且 text 恒空（文本不进 uiautomator 树）
+const FIXTURE_FOCUSED_EMPTY = FIXTURE.replace(
+  '<node index="2" text="" resource-id="com.example:id/search_input"',
+  '<node index="2" text="" focused="true" resource-id="com.example:id/search_input"'
+);
+// 同上，但整屏是 WebView 壳（uni-app 真实形态）：焦点兜底只允许在 WebView 壳内生效
+const FIXTURE_WEBVIEW_FOCUSED_EMPTY = FIXTURE_FOCUSED_EMPTY.replace(
+  '</hierarchy>',
+  '  <node index="9" text="" resource-id="" class="android.webkit.WebView" package="com.example.app" content-desc="" clickable="false" enabled="true" bounds="[0,128][720,1280]"/>\n</hierarchy>'
+);
+// 原生 EditText（无 WebView 壳）focused + 空回读：yadb 注入静默失败的真失败形态，
+// 焦点兜底绝不能放行（回读校验是假成功防线）
+const FIXTURE_NATIVE_FOCUSED_EMPTY = FIXTURE_FOCUSED_EMPTY;
 
 const DUMPSYS = '  mResumedActivity: ActivityRecord{948c168 u0 com.example.app/io.dcloud.PandoraEntryActivity t123}\n';
 
@@ -223,6 +236,51 @@ test('inputText：password 节点掩码回读，长度一致即 ok，不泄明�
   assert.equal(r.ok, true, '掩码长度 4 = 输入长度 4 → ok');
   assert.equal(r.readBack, '••••');
   assert.ok(!JSON.stringify(r).includes('abcd'), '结果不得含明文');
+  await device.close();
+});
+
+test('inputText：uni-app WebView 空回读 + 目标聚焦 → 放行（清单 #2）', async () => {
+  // uni-app WebView 输入框文本不进 uiautomator 树 → readTextAt 恒空；
+  // WebView 壳内节点 focused=true 说明输入确实落在目标框，不应判回读失败。
+  const exec = makeExec({ dumpScript: [FIXTURE_WEBVIEW_FOCUSED_EMPTY] });
+  const device = await createDeviceWithExecutor({ serial: 'test', exec });
+  const r = await device.inputText([16, 1140, 704, 1220], '最近频繁打喷嚏、流鼻涕');
+  assert.equal(r.ok, true, 'WebView 壳内空回读 + 聚焦 → 放行');
+  assert.equal(r.readBack, '');
+  assert.equal(r.verified, false, '树里读不到文字，verified 必须标记为未核实');
+  assert.match(r.strategy ?? '', /focus/, '策略应标注焦点兜底');
+  assert.ok(!exec.calls.some((c) => c.includes('input text')), '中文不走 ASCII input text 降级');
+  await device.close();
+});
+
+test('inputText：原生控件聚焦+空回读 → 仍判失败（yadb 静默失败防线）', async () => {
+  // 原生 EditText 的 text 会进 uiautomator 树，空回读 = yadb 注入静默失败。
+  // 焦点兜底只允许在 WebView 壳内生效，原生控件必须继续判失败。
+  const exec = makeExec({ dumpScript: [FIXTURE_NATIVE_FOCUSED_EMPTY] });
+  const device = await createDeviceWithExecutor({ serial: 'test', exec });
+  const r = await device.inputText([16, 1140, 704, 1220], '中文测试');
+  assert.equal(r.ok, false, '原生控件空回读必须失败，不能因 focused 放行');
+  assert.match(r.error, /回读不一致/);
+  assert.notEqual(r.strategy, 'focus-readback-fallback', '不得走焦点兜底');
+  await device.close();
+});
+
+test('inputText：空回读但未聚焦 → 仍判失败（假成功防线不放宽）', async () => {
+  // 普通 dump：search_input 无 focused 标记 → 不能因为空回读就放行
+  const device = await makeDevice();
+  const r = await device.inputText([16, 1140, 704, 1220], '中文测试');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /回读不一致/);
+  await device.close();
+});
+
+test('inputText：回读到别的文本 → 仍判失败（焦点兜底只救空回读）', async () => {
+  // FIXTURE_INPUT 的 search_input text=中文测试 ≠ 输入「别的文字」，且未聚焦
+  const exec = makeExec({ dumpScript: [FIXTURE_INPUT] });
+  const device = await createDeviceWithExecutor({ serial: 'test', exec });
+  const r = await device.inputText([16, 1140, 704, 1220], '别的文字');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /回读不一致/);
   await device.close();
 });
 

@@ -49,6 +49,9 @@ function makeNode(attrs) {
     // 密码框：uiautomator 的 password="true" 标记。凭据图像面（截图遮罩）与
     // 回读面（readTextAt 掩码）靠它识别；缺省/非 "true" 一律 false。
     password: attrs.password === 'true',
+    // 输入焦点：uni-app WebView 输入文本不进 a11y 树，回读恒空；focused 标记
+    // 是「输入确实落在目标框」的唯一树侧证据（祖先链也认，WebView 常把焦点挂容器上）。
+    focused: attrs.focused === 'true',
     // 状态类属性：复选框/单选项/按钮的选中与可用状态变化不进 text，但必须能改变树 hash，
     // 否则 wait_idle/screen_diff 会把"只勾选了一个框"误判为画面未变。
     checked: attrs.checked === 'true',
@@ -125,6 +128,7 @@ export function treeHash(nodes) {
     if (n.contentDesc) extra += `\u0001d:${n.contentDesc}`;
     if (n.enabled === false) extra += '\u0001e:0';
     if (n.password) extra += '\u0001p:1';
+    if (n.focused) extra += '\u0001f:1';
     h.update(`${n.text}\u0001${n.resourceId}\u0001${n.cls}\u0001${n.clickable ? 1 : 0}\u0001${n.bounds.join(',')}${extra}\u0002`);
   }
   return h.digest('hex').slice(0, 16);
