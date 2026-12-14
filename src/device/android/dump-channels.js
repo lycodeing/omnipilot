@@ -9,8 +9,10 @@ import { classifyTransportError } from '../errors.js';
 const UIA2_BACKOFF = { transientMs: 5_000, fatalMs: 60_000 };
 // 动画 / WebView 重绘期 uiautomator idle 是间歇性失败（同屏立刻手动 dump 正常）。
 // 单轮三通道不够：轮间渐进退避补试（600ms 抓"刚结束的动画"，1500ms 抓"更长的转场"）。
-// 间隙受剩余预算守卫：剩余不够「睡满间隙 + 下一轮最小通道 500ms」时不空等，
-// 否则预算被 sleep 吃光、下一轮 cap() 直接报"预算耗尽"，契约语义被击穿。
+// 实录主形态是**慢失败**（失败步 1951~59535ms：通道挂满 cap 才报错），
+// 此时预算已被吃光——若间隙/补试受剩余预算守卫，重试在真实场景下一次都不会触发。
+// 故：间隙是纯等待、不占设备预算；预算耗尽后每通道仍有 MIN_CHANNEL_BUDGET_MS 地板，
+// 保证重试真的发生。总超支有界：间隙 2.1s + 地板 500ms × 3 通道 × 2 轮。
 const LEGACY_RETRY_GAPS_MS = [600, 1500];
 const MIN_CHANNEL_BUDGET_MS = 500;
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -85,13 +87,19 @@ export function createDumpChannels({ adb, uia2, sleep = defaultSleep }) {
     const tw = (sec) => (timeoutSupported ? `timeout ${sec} ` : '');
     // 预算裁剪：预算必须**跨通道共享递减**，否则 3 通道 × 2 轮各取满预算
     // → budgetMs=10000 时最坏 61s（6 倍超支），"最多等 N 毫秒"的契约被击穿。
-    // cap() 取当前**剩余**预算与通道固有上限的较小者；剩余耗尽则直接失败。
+    // cap() 取当前**剩余**预算与通道固有上限的较小者；首轮剩余耗尽则直接失败。
+    // 补试轮（retryFloor）例外：预算已被慢失败吃光时仍给每通道 MIN_CHANNEL_BUDGET_MS
+    // 地板，否则重试在真实失败形态下一次都不会发生（见 LEGACY_RETRY_GAPS_MS 注释）。
     const remain = () => (budgetMs != null ? budgetMs - (Date.now() - dumpT0) : Infinity);
+    let retryFloor = false;
     const cap = (ms) => {
       if (budgetMs == null) return ms;
       const r = remain();
-      if (r <= 0) throw new Error(`dump 预算耗尽（${budgetMs}ms 内未取到树）`);
-      return Math.max(500, Math.min(ms, r));
+      if (r <= 0) {
+        if (retryFloor) return MIN_CHANNEL_BUDGET_MS;
+        throw new Error(`dump 预算耗尽（${budgetMs}ms 内未取到树）`);
+      }
+      return Math.max(MIN_CHANNEL_BUDGET_MS, Math.min(ms, r));
     };
     const tryExecOut = async () => {
       const cmd = timeoutSupported
@@ -122,7 +130,8 @@ export function createDumpChannels({ adb, uia2, sleep = defaultSleep }) {
     // 粘性通道直走；失败则按 execout → shell → file 顺序重探。
     // WebView 模态态下 uiautomator idle 等待是**间歇性**失败（同一通道时好时坏），
     // 单轮全败后按 LEGACY_RETRY_GAPS_MS 渐进退避再补（file 形式绕开 tty pipe 限制，
-    // 弹窗态稳定可用）。间隙受剩余预算守卫，预算紧张时不空等。
+    // 弹窗态稳定可用）。间隙是纯等待、不占设备预算；补试轮开 retryFloor，
+    // 预算被慢失败吃光后仍给每通道最小地板——重试必须真的发生。
     if (dumpChannel) {
       try { return await tryChannel[dumpChannel](); } catch { dumpChannel = null; }
     }
@@ -136,12 +145,8 @@ export function createDumpChannels({ adb, uia2, sleep = defaultSleep }) {
       }
       const gap = LEGACY_RETRY_GAPS_MS[pass];
       if (gap == null) break;
-      if (budgetMs != null) {
-        // 剩余不够「睡满间隙 + 下一轮最小通道」时不再空等：睡完也过不了 cap()
-        const remainMs = remain();
-        if (remainMs <= gap + MIN_CHANNEL_BUDGET_MS) break;
-      }
       await sleep(gap);
+      retryFloor = true;
     }
     // 全败：客户端超时只会杀 adb 进程，设备侧 uiautomator 可能已成孤儿并**持有 a11y 锁**，
     // 毒化后续所有 dump（孤儿存在时 uia2 建会话报 "Got null UiAutomation"）。
