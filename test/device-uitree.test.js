@@ -85,7 +85,7 @@ test('XML 实体解码与 parent 指针', () => {
 
 test('自闭合与空树边界', () => {
   assert.deepEqual(parseXmlDump('<hierarchy><node index="0" text="s" class="A" bounds="[1,2][3,4]"/></hierarchy>'), [
-    { index: 0, text: 's', cls: 'A', resourceId: '', contentDesc: '', clickable: false, enabled: true, password: false, checked: false, selected: false, scrollable: false, pkg: '', bounds: [1, 2, 3, 4], center: [2, 3], children: [] },
+    { index: 0, text: 's', cls: 'A', resourceId: '', contentDesc: '', clickable: false, enabled: true, password: false, focused: false, checked: false, selected: false, scrollable: false, pkg: '', bounds: [1, 2, 3, 4], center: [2, 3], children: [] },
   ]);
   assert.deepEqual(parseXmlDump(''), []);
 });
@@ -98,10 +98,16 @@ test('makeNode：password 属性解析（true/false）', () => {
   assert.equal(parseXmlDump(xml2)[0].password, false);
 });
 
-test('treeHash：contentDesc/checked/selected/enabled/password 任一变化都必须改变 hash', () => {
+test('makeNode：focused 属性解析（uni-app WebView 回读兜底依赖）', () => {
+  const xml = '<hierarchy><node index="0" text="" class="android.widget.EditText" focused="true" bounds="[0,0][100,50]"/></hierarchy>';
+  assert.equal(parseXmlDump(xml)[0].focused, true);
+  assert.equal(parseXmlDump('<hierarchy><node index="0" text="x" bounds="[0,0][10,10]"/></hierarchy>')[0].focused, false);
+});
+
+test('treeHash：contentDesc/checked/selected/enabled/password/focused 任一变化都必须改变 hash', () => {
   const base = {
     text: 'x', contentDesc: '', resourceId: '', cls: 'A', clickable: false,
-    enabled: true, password: false, checked: false, selected: false, scrollable: false,
+    enabled: true, password: false, focused: false, checked: false, selected: false, scrollable: false,
     bounds: [0, 0, 10, 10], children: [],
   };
   const h0 = treeHash([base]);
@@ -111,6 +117,7 @@ test('treeHash：contentDesc/checked/selected/enabled/password 任一变化都�
     { selected: true },
     { enabled: false },
     { password: true },
+    { focused: true },
   ]) {
     assert.notEqual(treeHash([{ ...base, ...patch }]), h0, `${Object.keys(patch)[0]} 变化必须改变 hash`);
   }

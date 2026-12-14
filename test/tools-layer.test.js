@@ -245,6 +245,30 @@ describe('action tools', () => {
     const body = getContent(r);
     assert.equal(body.ok, true);
     assert.equal(body.readBack, '你好 world');
+    // 正常回读：不应带 verified:false / strategy（不污染模型上下文）
+    assert.equal(body.verified, undefined, '正常回读不带 verified:false');
+    assert.equal(body.strategy, undefined, '正常回读不带 strategy');
+    assert.equal(r.details.verified, true);
+  });
+
+  test('input 焦点兜底：ok=true 但必须让模型看到 verified=false', async () => {
+    // uni-app WebView：树里读不到文字，ok=true 全靠焦点证据。
+    // 不透传 verified/strategy 的话，模型看到 {ok:true, readBack:""} 无法区分
+    // "读到了且一致"与"什么都没读到"。
+    const ctx = makeCtx({
+      device: makeFakeDevice({
+        inputText: async () => ({ ok: true, readBack: '', verified: false, error: null, strategy: 'focus-readback-fallback' }),
+      }),
+    });
+    const input = buildTools(ctx).find((t) => t.name === 'input');
+    const r = await input.execute('id1', { target: '搜索框', value: '中文' }, undefined, undefined, {});
+    const body = getContent(r);
+    assert.equal(body.ok, true);
+    assert.equal(body.readBack, '');
+    assert.equal(body.verified, false, '焦点兜底必须让模型看到未核实');
+    assert.equal(body.strategy, 'focus-readback-fallback');
+    assert.equal(r.details.verified, false, 'details 也要带，供报告/诊断');
+    assert.equal(r.details.strategy, 'focus-readback-fallback');
   });
 
   test('key 校验按键名', async () => {

@@ -529,9 +529,19 @@ export function buildActionTools(ctx) {
         return device.inputText(locate.bounds ?? locate.center, params.value, { clear: params.clear !== false });
       },
       buildResponse: (locate, deviceResult) => ({
-        content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, target: params.target, readBack: deviceResult.readBack, match: deviceResult.ok, error: deviceResult.error }) }],
+        // verified/strategy 必须回给模型：uni-app WebView 焦点兜底时 ok=true 但 readBack=""
+        // （树里读不到文字），不带这两个字段模型无法区分"读到了且一致"与"什么都没读到"。
+        content: [{ type: 'text', text: JSON.stringify({
+          ok: deviceResult.ok,
+          target: params.target,
+          readBack: deviceResult.readBack,
+          match: deviceResult.ok,
+          ...(deviceResult.verified === false ? { verified: false } : {}),
+          ...(deviceResult.strategy ? { strategy: deviceResult.strategy } : {}),
+          error: deviceResult.error,
+        }) }],
         // error 带进 details，否则上层只记成笼统的 "failed"，诊断信息丢失
-        details: { ok: deviceResult.ok, locate, error: deviceResult.error ?? null },
+        details: { ok: deviceResult.ok, locate, error: deviceResult.error ?? null, verified: deviceResult.verified ?? true, strategy: deviceResult.strategy ?? null },
       }),
     }),
   });

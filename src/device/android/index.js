@@ -392,6 +392,19 @@ function readBackMatches(readBack, expectedText, isPassword) {
 }
 
 /**
+ * 输入焦点判定：目标节点自身 focused，或其任一祖先 focused。
+ * uni-app WebView 常把焦点标记挂在容器上而非叶子输入框，两者都要认。
+ * @param {object|null} node - findNodeAtPoint 命中的节点（带 parent 链）
+ * @returns {boolean}
+ */
+function isTargetFocused(node) {
+  for (let n = node; n; n = n.parent) {
+    if (n.focused === true) return true;
+  }
+  return false;
+}
+
+/**
  * 构造原生 `input text` 降级命令的参数（ASCII 降级路径专用）。
  * 转义集贴合 AOSP `input text` 的真实协议（Input.sendText 的 escapeFlag 机制）：
  *   - 空格 → `%s`（设备端 %s 解码为空格）
@@ -457,23 +470,49 @@ async function inputTextImpl({ adb, yadb, getSize, cache, dumpTree, beforeAction
     // 非 ASCII 不降级（input text 对中文静默失败）。密码框不走降级：降级会二次输入，
     // 且掩码回读无法证伪，反而把凭据重放一遍。
     let usedFallback = false;
-    if (!readBackMatches(readBack, expectedText, isPassword) && !isPassword && PRINTABLE_ASCII_PATTERN.test(expectedText)) {
+    // uni-app WebView：输入文本不进 uiautomator 树 → 回读恒空串。WebView 壳内
+    // 节点/祖先 focused 即「输入确实落在目标框」，放行（参考密码框的掩码兜底）。
+    // **限定 WebView 壳**：原生 EditText 的 text 会进树，空回读就是 yadb 注入
+    // 静默失败的真失败，放行会击穿「回读校验是假成功防线」（§5.4.5）。
+    // 只救空回读：回读到别的文本仍是真不一致；未聚焦照旧走失败/降级。
+    const focusPass = (nodes, node) => !isPassword
+      && hasWebViewContainer(nodes)
+      && isTargetFocused(node)
+      && readBack === ''
+      && expectedText !== '';
+    const passNow = focusPass(flatNodes, nodeAtPoint);
+    if (!readBackMatches(readBack, expectedText, isPassword) && !passNow
+      && !isPassword && PRINTABLE_ASCII_PATTERN.test(expectedText)) {
       await adb.shell(`input text ${buildInputTextArgument(expectedText)}`, { retryOnDisconnect: false }).catch(() => {});
       usedFallback = true;
       beforeAction();
       tree = await dumpTree({ fresh: true, timeoutMs: 15_000 });
       flatNodes = flattenNodes(tree.nodes);
       readBack = readTextAt(flatNodes, point);
+      // 降级重试后重新判焦点兜底（第二次树可能才带上 focused）
+      const nodeAfter = findNodeAtPoint(flatNodes, point);
+      if (focusPass(flatNodes, nodeAfter)) {
+        return {
+          ok: true,
+          readBack,
+          verified: false,
+          error: null,
+          strategy: 'focus-readback-fallback',
+        };
+      }
     }
-    const ok = readBackMatches(readBack, expectedText, isPassword);
+    const ok = passNow || readBackMatches(readBack, expectedText, isPassword);
     // 密码框 a11y text 恒空时无法核验长度：仍判成功，但明确标记 verified=false。
-    const verified = !(isPassword && (readBack == null || readBack === ''));
+    // 焦点兜底放行同样 verified=false：树里读不到文字，只是有焦点证据。
+    const verified = !(isPassword && (readBack == null || readBack === ''))
+      && !(ok && readBack === '' && !isPassword && expectedText !== '');
     return {
       ok,
       readBack,
       verified,
       error: ok ? null : inputReadBackError(readBack, text, isPassword),
       ...(usedFallback ? { strategy: 'input-text-fallback' } : {}),
+      ...(ok && passNow && !usedFallback ? { strategy: 'focus-readback-fallback' } : {}),
     };
   } catch (error) {
     return { ok: false, readBack: null, error: errorMessage(error) };
