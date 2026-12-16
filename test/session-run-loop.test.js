@@ -704,10 +704,44 @@ test('特征：引擎步 ${var} 插值——rows/tap 等字符串字段同样生
   assert.equal(doc.steps[0].target, '点击热榜', '引擎步定位目标应已插值（target 取整段 step.text）');
 });
 
-test('aiAssert 图：断言/催答/兜底统一 640 PNG，避免 2 的幂缩到 320 或 JPEG 丢字', () => {
+// —— 评审修复：aiWaitFor web 不得以「页面稳定」冒充条件成立 ——
+// 旧实现：启发式 selector 失败 → webStableFallback 判页面稳定即通过。登录失败页/错误弹窗页
+// 同样稳定，于是假通过。现改为：树里找到条件的关键词证据才算成立；无证据判未确认（fail）。
+
+test('aiWaitFor(web)：页面稳定但条件证据不存在 → 终态 fail（不以稳定冒充通过）', async (t) => {
+  // dumpTree 返回一棵稳定但无「登录成功」字样的树；waitIdle 恒稳定（旧实现会因此假通过）
+  const stableTree = [{ index: 0, text: '账号或密码错误', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] }];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: stableTree, hash: 'stable', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-web-false-pass', steps: [{ type: 'aiWaitFor', text: '等待登录完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '无「登录」成功类证据时不得判通过（旧实现会假通过）');
+});
+
+test('aiWaitFor(web)：树里出现条件关键词 → pass（树证据确认成立）', async (t) => {
+  const tree = [{ index: 0, text: '登录成功，正在跳转', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] }];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: tree, hash: 'ok', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-web-pass', steps: [{ type: 'aiWaitFor', text: '等待登录完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+});
+
+test('aiAssert 图：断言/催答/兜底统一 900 PNG，避免 2 的幂缩到 320 或 JPEG 丢字', () => {
+  const primitives = fs.readFileSync(new URL('../src/session/loop-primitives.js', import.meta.url), 'utf8');
   const src = fs.readFileSync(new URL('../src/session/run-loop.js', import.meta.url), 'utf8');
-  assert.match(src, /ASSERT_IMAGE_MAX_WIDTH\s*=\s*640/);
-  const assertShots = src.split('\n').filter((line) => line.includes('ASSERT_IMAGE_MAX_WIDTH') && line.includes('captureCompressedScreen'));
+  assert.match(primitives, /ASSERT_IMAGE_MAX_WIDTH\s*=\s*900/);
+  const assertShots = src.split('\n').filter((line) => !line.includes('import') && line.includes('ASSERT_IMAGE_MAX_WIDTH') && line.includes('captureCompressedScreen'));
   assert.ok(assertShots.length >= 3, '断言输入、催答图与 chat 兜底图都应使用断言专用宽度');
   for (const line of assertShots) {
     assert.match(line, /preferPng:\s*true/, `断言相关截图必须用 PNG，JPEG 会丢小字：${line.trim()}`);

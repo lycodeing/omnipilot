@@ -51,7 +51,8 @@ export function createCachedLocate({ device, store, opts = {}, ctx = null }) {
     flushTimer = setTimeout(() => { flushTimer = null; void flush(); }, FLUSH_DEBOUNCE_MS);
   }
 
-  const locateWithCache = async function locateWithCache(target) {
+  // opts.vlm 可覆盖 ctx.vlm：Web 定位先只等树（禁用 VLM），仍 MISS 才启用 VLM 兜底
+  const locateWithCache = async function locateWithCache(target, opts = {}) {
     let hintBounds = null;
     let hintIdentity = null;
     let cacheRow = null;
@@ -78,7 +79,8 @@ export function createCachedLocate({ device, store, opts = {}, ctx = null }) {
     }
 
     // vlm 兜底由调用方注入（--vlm-locate 时 ctx.vlm 为视觉定位函数；缺省 null 不启用）
-    const res = await device.locate(target, { hintBounds, hintIdentity, vlm: ctx?.vlm ?? null });
+    const effectiveVlm = 'vlm' in opts ? opts.vlm : (ctx?.vlm ?? null);
+    const res = await device.locate(target, { hintBounds, hintIdentity, vlm: effectiveVlm });
 
     // 定位成功 → 记入 pending（命中 cache 时不重复写，避免无效 IO）
     if (res.ok && res.bounds && store && res.strategy !== 'cache') {
