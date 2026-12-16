@@ -6,10 +6,10 @@ export const SCROLL_TARGET_TOLERANCE_PX = 60;
 // 该上界在真实闭环中不可达（评审代数证明），保留仅为防止未来改动引入无界猛推。
 const MAX_COMPENSATION_FACTOR = 2;
 
-// 输入：
+// 输入（轴无关；字段名沿用纵向命名，横向调用方传水平轴等效值）：
 //   deltaY            首轮请求的带符号目标距离（sign 即方向）
-//   startTop          本次 scroll 调用的起点 scrollTop
-//   currentTop        最近一次已收敛的 scrollTop 读数
+//   startTop          本次 scroll 调用的起点滚动位置（scrollTop 或 scrollLeft）
+//   currentTop        最近一次已收敛的滚动位置读数
 //   previousRoundTop  上一轮的收敛读数（null 表示尚无上一轮）
 //   lastRequestedDelta 上一轮实际派发的请求量（null 表示按首轮目标距离估计）
 //   measuredRounds    已完成派发并测得终位的轮数

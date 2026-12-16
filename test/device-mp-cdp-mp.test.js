@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectCdpMp } from '../src/device/miniprogram/cdp/cdp-mp.js';
-import { buildProbeExpression } from '../src/device/miniprogram/cdp/cdp-scripts.js';
+import { buildProbeExpression, scrollablePointExpr } from '../src/device/miniprogram/cdp/cdp-scripts.js';
 import { encodePng, decodePng } from '../src/image/png.js';
 
 function transportError(code, delivery, method = 'Input.dispatchMouseEvent') {
@@ -91,6 +91,7 @@ function createHarness({ pressDelivery = null, releaseDelivery = null, failIdeRe
         }
         if (targetId.startsWith('render') && method === 'Runtime.evaluate') {
           if (params.expression.includes('scrollTop')) return valueResult(42);
+          if (params.expression.includes('scrollLeft')) return valueResult(24);
           if (params.expression.includes('elementFromPoint')) return valueResult({ chain: [], neighbors: [] });
           if (params.expression.includes('scrollHeight')) {
             return valueResult({ innerWidth: 2, innerHeight: 3, clientHeight: 3, scrollHeight: 20 });
@@ -462,7 +463,7 @@ test('I-1 动作坐标探测：逻辑层不可读时 tapXY/scrollAt/screenshotNa
   logicReadable = false;
   frames.pop();
   await assert.rejects(mp.tapXY(1, 1), /路由|routeHint|逻辑层|bbox/);
-  await assert.rejects(mp.scrollAt(1, 1, 120), /路由|routeHint|逻辑层|bbox/);
+  await assert.rejects(mp.scrollAt(1, 1, { deltaY: 120 }), /路由|routeHint|逻辑层|bbox/);
   await assert.rejects(mp.screenshotNative(), /路由|routeHint|逻辑层|bbox/);
   assert.equal(harness.ideEvents.length, 0, '探测失败绝不允许派发任何输入事件');
   await mp.disconnect();
@@ -572,7 +573,7 @@ test('坐标探测指定 routeHint 时绝不读取其它 pageframe 几何', () =
   assert.deepEqual(JSON.parse(evaluate('')).bbox, { x: 1, y: 2, w: 400, h: 600 });
 });
 
-test('连接三 target，并读取页面、data、scrollTop、tabBar 与渲染层状态', async () => {
+test('连接三 target，并读取页面、data、scrollTop/scrollLeft、tabBar 与渲染层状态', async () => {
   const harness = createHarness();
   const mp = await connectCdpMp(harness.options);
   assert.deepEqual(harness.created.map((client) => client.targetId), ['ide-1', 'render-1', 'logic-1']);
@@ -582,6 +583,7 @@ test('连接三 target，并读取页面、data、scrollTop、tabBar 与渲染�
   assert.deepEqual(await page.data(), { filter: { type: 'all' } });
   assert.equal(await page.data('filter.type'), 'all');
   assert.equal(await page.scrollTop(), 42);
+  assert.equal(await page.scrollLeft(), 24);
   assert.deepEqual(await page.size(), { width: 2, height: 20 });
   assert.deepEqual(await mp.readTabBarConfig(), { list: [{ text: '首页', pagePath: 'pages/home/index' }] });
   assert.deepEqual(await mp.evalRender('test-expression'), { targetId: 'render-1', ok: true });
@@ -693,7 +695,8 @@ test('输入、清场、回车与滚轮命令使用 IDE 顶层输入通道', asy
   const mp = await connectCdpMp(harness.options);
   assert.deepEqual(await mp.typeXY(1, 1, '混合 text', { clear: true }), { ok: true, delivery: 'acknowledged' });
   await mp.pressEnter();
-  await mp.scrollAt(1, 1, 120);
+  await mp.scrollAt(1, 1, { deltaY: 120 });
+  await mp.scrollAt(2, 3, { deltaX: 80 });
   const ideCalls = harness.created[0].calls;
   const selectAllModifier = process.platform === 'darwin' ? 4 : 2;
   const selectAllKeys = ideCalls.filter((call) => call.method === 'Input.dispatchKeyEvent' && call.params.key === 'a');
@@ -702,8 +705,30 @@ test('输入、清场、回车与滚轮命令使用 IDE 顶层输入通道', asy
   assert.equal(selectAllKeys[1].params.modifiers, selectAllModifier);
   assert.ok(ideCalls.some((call) => call.method === 'Input.insertText' && call.params.text === '混合 text'));
   assert.equal(ideCalls.filter((call) => call.params.key === 'Enter').length, 2);
-  assert.ok(harness.ideEvents.some((event) => event.type === 'mouseWheel' && event.deltaY === 120));
+  assert.ok(harness.ideEvents.some((event) => event.type === 'mouseWheel' && event.deltaY === 120 && event.deltaX === 0));
+  assert.ok(harness.ideEvents.some((event) => event.type === 'mouseWheel' && event.deltaX === 80 && event.deltaY === 0));
   await mp.disconnect();
+});
+
+test('scrollablePointExpr 按轴探测可滚动容器：横向认 overflowX/scrollWidth，纵向不误认', () => {
+  const rect = { x: 0, y: 0, width: 390, height: 200, left: 0, top: 0, right: 390, bottom: 200 };
+  const horizontalBox = {
+    nodeType: 1, parentElement: null,
+    scrollWidth: 800, clientWidth: 390, scrollHeight: 200, clientHeight: 200,
+    getBoundingClientRect: () => rect,
+  };
+  const child = { nodeType: 1, parentElement: horizontalBox, getBoundingClientRect: () => rect };
+  const document = { body: {}, elementFromPoint: () => child, querySelectorAll: () => [horizontalBox] };
+  const window = {
+    getComputedStyle: (el) => el === horizontalBox
+      ? { overflowX: 'auto', overflowY: 'visible' }
+      : { overflowX: 'visible', overflowY: 'visible' },
+  };
+  const evaluate = (expr) => Function('document', 'window', `return (${expr})`)(document, window);
+
+  assert.deepEqual(evaluate(scrollablePointExpr(100, 100, 'x')), { x: 195, y: 100 });
+  assert.equal(evaluate(scrollablePointExpr(100, 100)), null, '默认纵向不得误认仅横向可滚动容器');
+  assert.equal(evaluate(scrollablePointExpr(100, 100, 'y')), null);
 });
 
 test('原生截图不依赖 sharp，按 bbox×dpr 裁剪并任意比例缩放', async () => {

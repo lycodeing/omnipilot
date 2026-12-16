@@ -17,6 +17,7 @@ import { createCoordMapper } from './coord-mapping.js';
 import {
   CURRENT_PAGE_EXPR,
   SCROLL_TOP_EXPR,
+  SCROLL_LEFT_EXPR,
   VIEWPORT_EXPR,
   TABBAR_EXPR,
   pageDataExpr,
@@ -502,6 +503,11 @@ async function connectCdpMp(options = {}) {
         // 表达式内部异常返回 null：保持 NaN 让上层按「测量失败」处理，不能压成 0 冒充到顶。
         return v == null ? Number.NaN : Number(v);
       },
+      // scrollLeft()：走渲染层，与 scrollTop() 同口径
+      async scrollLeft() {
+        const v = await evalRender(SCROLL_LEFT_EXPR);
+        return v == null ? Number.NaN : Number(v);
+      },
       // size()：文档尺寸（高度供 observe/scroll）
       async size() {
         const vp = await evalRender(VIEWPORT_EXPR);
@@ -635,20 +641,21 @@ async function connectCdpMp(options = {}) {
     return dispatchPointerGesture(x, y, clickSettleMs, 'tap');
   }
 
-  // wheel 自身就是副作用提交；unknown 时只重连，不重放滚轮，由上层检查 scrollTop 后态。
-  async function scrollAt(x, y, deltaY) {
-    // 视口中心不一定是滚动区域：先在渲染层找中心点所属的可滚动容器，落到它的中心。
+  // wheel 自身就是副作用提交；unknown 时只重连，不重放滚轮，由上层检查滚动位置后态。
+  async function scrollAt(x, y, { deltaX = 0, deltaY = 0 } = {}) {
+    // 视口中心不一定是滚动区域：先在渲染层按非零轴找中心点所属的可滚动容器，落到它的中心。
     // 找不到时回退原坐标（document 滚动）。
+    const axis = deltaX !== 0 ? 'x' : 'y';
     let target = null;
-    try { target = await evalRender(scrollablePointExpr(x, y)); } catch { /* 探测失败回退原坐标 */ }
+    try { target = await evalRender(scrollablePointExpr(x, y, axis)); } catch { /* 探测失败回退原坐标 */ }
     const px = Number(target?.x);
     const py = Number(target?.y);
     const sx = Number.isFinite(px) ? px : x;
     const sy = Number.isFinite(py) ? py : y;
     const { ideX, ideY } = await mapper.toIdeCoord(sx, sy);
     await sendIdeCommit('Input.dispatchMouseEvent', {
-      type: 'mouseWheel', x: ideX, y: ideY, deltaX: 0, deltaY,
-    }, 'scroll.wheel', { ideX, ideY, deltaY });
+      type: 'mouseWheel', x: ideX, y: ideY, deltaX, deltaY,
+    }, 'scroll.wheel', { ideX, ideY, deltaX, deltaY });
     return { ideX, ideY, delivery: 'acknowledged' };
   }
 
