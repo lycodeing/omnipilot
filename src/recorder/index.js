@@ -73,13 +73,19 @@ function pickModel(model) {
 // 双向动态 import 环（评审循环 import 硬伤）。此处 re-export 保持旧路径兼容，
 // 外部消费方可继续从本模块或公共模块拿同一份 buildRedactor/redactDeep。
 import { buildRedactor, redactDeep } from './redact.js';
+import { EVENTS_PROTOCOL_VERSION } from './events.js';
 export { buildRedactor, redactDeep } from './redact.js';
 
 export class RunRecorder {
   // reportDir：HTML 报告的落点（工作区布局下的 <instance>/report/）。
   // 缺省与 runsDir 同级（历史行为：报告落在 run 目录内）。传入时报告写到该目录——
   // 与 README/工作区布局承诺的 "report/ 生成 HTML 报告" 一致。
-  constructor({ runsDir = 'runs', reportDir = null, caseName = null, device = null, model = null } = {}) {
+  // caseSnapshot：用例身份快照（src/session/case-snapshot.js 的 buildCaseSnapshot 产物）。
+  // 缺省 null → run.json 不落该键，旧 run.json 形状不变（报告契约的可选字段）。
+  // eventSinkFactory：(runId) => sink（src/recorder/events.js 的 createEventSink 产物）。
+  // 用工厂而非直接传 sink：runId 在本构造内生成，而 file 模式的事件文件路径依赖 runId，
+  // 调用方无法在构造前拿到它。缺省 null → 不发事件，记账行为与旧版逐字节一致。
+  constructor({ runsDir = 'runs', reportDir = null, caseName = null, device = null, model = null, caseSnapshot = null, eventSinkFactory = null } = {}) {
     this.runId = `run-${stamp(new Date())}-${crypto.randomBytes(2).toString('hex')}`;
     this._runsDir = runsDir;
     this._reportDir = reportDir ?? runsDir;
@@ -90,6 +96,7 @@ export class RunRecorder {
     this._startMs = Date.now();
     this._startedAt = localIso(this._startMs);
     this._caseName = caseName ?? null;
+    this._caseSnapshot = caseSnapshot ?? null;
     this._device = device;
     this._model = pickModel(model);
     this._steps = [];
@@ -110,6 +117,37 @@ export class RunRecorder {
     this._partialTimer = null;
     this._partialWriting = null;
     this._partialPending = false;
+    // 进度事件流（旁路）：seq 单调递增，平台据此发现丢行。
+    // 工厂在建目录之后调用——file 模式的事件文件落在 runsDir，目录此时已就绪。
+    // 工厂抛错只降级为「无事件」，不中断 run：事件是旁路，run.json 才是权威结果。
+    // （模式合法性由 CLI 侧显式校验并响亮报错，这里只兜运行期 IO 类失败。）
+    this._eventSink = null;
+    this._eventSeq = 0;
+    if (eventSinkFactory) {
+      try { this._eventSink = eventSinkFactory(this.runId) ?? null; } catch { this._eventSink = null; }
+    }
+    // run_start 在构造末尾发：平台拿到 runId 即可开始跟踪本 run。
+    this._emit('run_start', { case: this._caseName, stepCount: this._caseSnapshot?.stepCount ?? null });
+  }
+
+  // 发一条进度事件。旁路语义：sink 写失败绝不能影响 run（run.json 才是权威结果）。
+  // 事件体过一遍 redactDeep 兜底——error/target 可能夹带明文 secret，
+  // 而 step.result 的强制脱敏只覆盖 result 字段。
+  _emit(type, payload = {}) {
+    if (!this._eventSink) return;
+    try {
+      const event = {
+        v: EVENTS_PROTOCOL_VERSION,
+        runId: this.runId,
+        seq: this._eventSeq++,
+        at: Date.now() - this._startMs,
+        type,
+        ...payload,
+      };
+      const redact = buildRedactor(this._secrets);
+      if (redact) redactDeep(event, redact);
+      this._eventSink.write(event);
+    } catch { /* 事件发送失败不影响 run */ }
   }
 
   // 去抖触发一次增量快照落盘（崩溃安全）。timer 不可靠（进程可能随时被杀），
@@ -239,6 +277,7 @@ export class RunRecorder {
     };
     this._steps.push(step);
     this._stepStarts.push(absStart);
+    this._emit('step_start', { index, stepType: type, target });
     return {
       index,
       end: (opts = {}) => {
@@ -257,6 +296,17 @@ export class RunRecorder {
           if (secret.value != null) this.registerSecret(secret);
         }
         this._schedulePartial();
+        // 事件在脱敏之后发出：step.result 已替换，且 _emit 还会过一遍 redactDeep 兜底。
+        // locate 只透传 strategy/bounds：完整对象含缓存字段，单行体积不可控。
+        this._emit('step_end', {
+          index,
+          stepType: step.type,
+          result: step.result,
+          durationMs: step.durationMs,
+          error: step.error,
+          strategy: locate?.strategy ?? null,
+          bounds: locate?.bounds ?? null,
+        });
       },
     };
   }
@@ -300,16 +350,19 @@ export class RunRecorder {
     if (nudges > 0) a.nudges = nudges;
     this._assertions.push(a);
     this._schedulePartial();
+    this._emit('assert', { text, passed: a.passed, reason, evidenceSource });
   }
 
   addNetworkEvent({ at, profile } = {}) {
     this._network.push({ at, profile });
     this._schedulePartial();
+    this._emit('network', { profile });
   }
 
   addRollback({ stepIndex, reason, recovered } = {}) {
     this._rollbacks.push({ stepIndex, reason, recovered });
     this._schedulePartial();
+    this._emit('rollback', { stepIndex, reason, recovered });
   }
 
   // 引擎直执行步骤的 run 内记录（ctx.engineLog）落 run.json：失败步（含降级后仍失败）
@@ -357,6 +410,9 @@ export class RunRecorder {
     };
     // 增量快照标记：崩溃后据此判断 run 未正常收尾（最终态会覆写去掉该标记）
     if (partial) doc._partial = true;
+    // 用例身份快照：可选字段，缺省不落键——旧调用点与旧 run.json 形状不变。
+    // 深拷贝：快照须与运行期可能被改写的步骤对象解耦（报告端 redactDump 会原地改写）。
+    if (this._caseSnapshot) doc.caseSnapshot = structuredClone(this._caseSnapshot);
     return doc;
   }
 
@@ -414,6 +470,12 @@ export class RunRecorder {
       await fsp.rename(tmp, this._jsonPath);
     } catch (e) {
       console.warn(`[report] HTML 报告生成失败（run.json 已保存）：${e?.message ?? e}`);
+    }
+    // run_end 在 run.json 最终写盘之后发出：平台收到即可读完整结果，不会读到半成品。
+    // 随后关闭 sink（jsonl-file 模式等缓冲落盘，否则进程退出可能截断末尾事件）。
+    this._emit('run_end', { status, exitCode, durationMs: doc.durationMs });
+    if (this._eventSink) {
+      try { await this._eventSink.close(); } catch { /* 事件流关闭失败不影响 run */ }
     }
     return doc;
   }
