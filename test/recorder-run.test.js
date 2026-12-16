@@ -321,3 +321,41 @@ test('attachAssertionShot：断言截图落盘 assert-<i>，路径回填 addAsse
   assert.equal(doc.assertions[0].screenshotId, rel);
   assert.ok(fs.existsSync(path.resolve(runsDir, rel)));
 });
+
+// —— 用例身份快照（caseSnapshot）：可选字段，缺省不落键 ——
+
+test('caseSnapshot 落 run.json 顶层：source/sha/stepCount/steps 齐备', async (t) => {
+  const runsDir = tmpRuns(t);
+  const snap = {
+    source: 'cases/s1-hotlist.yaml',
+    sha: 'a1b2c3d4e5',
+    stepCount: 2,
+    steps: [{ type: 'aiTap', text: '热榜' }, { type: 'aiScroll', text: 'down', distancePct: 80 }],
+  };
+  const rec = new RunRecorder({ runsDir, caseName: 's1-hotlist.yaml', caseSnapshot: snap });
+  const doc = await rec.finish('pass');
+  assert.deepEqual(doc.caseSnapshot, snap);
+  // 落盘形状一致（不只是返回值）
+  const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
+  assert.deepEqual(onDisk.caseSnapshot, snap);
+});
+
+test('caseSnapshot 缺省：run.json 不落该键（旧形状不变）', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'legacy.yaml' });
+  const doc = await rec.finish('pass');
+  assert.equal('caseSnapshot' in doc, false);
+  const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
+  assert.equal('caseSnapshot' in onDisk, false);
+});
+
+test('caseSnapshot 与运行期步骤解耦：finish 后改快照不影响已落盘内容', async (t) => {
+  const runsDir = tmpRuns(t);
+  const snap = { source: 'x.yaml', sha: 'ffffffff00', stepCount: 1, steps: [{ type: 'ai', text: '原文本' }] };
+  const rec = new RunRecorder({ runsDir, caseName: 'x.yaml', caseSnapshot: snap });
+  await rec.finish('pass');
+  // finish 后再改传入的快照对象：落盘内容不应跟着变（_buildDoc 做了深拷贝）
+  snap.steps[0].text = 'MUTATED';
+  const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
+  assert.equal(onDisk.caseSnapshot.steps[0].text, '原文本');
+});
