@@ -32,6 +32,19 @@ const RESOURCE_IDLE_QUIET_MS = 300;
 const PAGE_PATH_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+$/;
 const PAGE_QUERY_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+(?:\?[A-Za-z0-9_%.=&+\/-]+)?$/;
 const SLEEP = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+/** 内容语义滚动方向 → 轴与符号：right/down 为正向（看右侧/下方内容），与 Web WHEEL_SIGNS 同向 */
+const SCROLL_DIRECTIONS = {
+  down: { axis: 'y', sign: 1 },
+  up: { axis: 'y', sign: -1 },
+  right: { axis: 'x', sign: 1 },
+  left: { axis: 'x', sign: -1 },
+};
+
+/** 归一化滚动方向：非法 direction 兜底 down，与 Android/Web normalizeScrollDirection 同口径 */
+function normalizeScrollDirection(direction) {
+  const key = String(direction ?? 'down').toLowerCase();
+  return Object.hasOwn(SCROLL_DIRECTIONS, key) ? key : 'down';
+}
 
 function errorMessage(error) {
   return String(error?.message ?? error);
@@ -185,9 +198,9 @@ async function pollForElement(selectors, options, { dumpTree, screenSize, multip
   return { appeared: false, dumps, matched: null };
 }
 
-async function waitForSettledScroll(previousTop, readTop, { timeoutMs = DEFAULT_SCROLL_STEP_TIMEOUT_MS } = {}) {
+async function waitForSettledScroll(previousPosition, readPosition, { timeoutMs = DEFAULT_SCROLL_STEP_TIMEOUT_MS, label = 'scrollTop' } = {}) {
   const startedAt = Date.now();
-  let lastTop = null;
+  let lastPosition = null;
   let stableRun = 0;
   let moved = false;
   let failures = 0;
@@ -196,23 +209,23 @@ async function waitForSettledScroll(previousTop, readTop, { timeoutMs = DEFAULT_
     // 先睡后读：保证相邻两次读数至少间隔一个轮询周期，避免微任务背靠背双读
     // 在迟到位移落地前就凑出「连续同值」假稳定。
     await SLEEP(DEFAULT_SCROLL_POLL_INTERVAL_MS);
-    const currentTop = await readTop().catch(() => null);
-    if (currentTop !== null && Number.isFinite(currentTop)) {
+    const currentPosition = await readPosition().catch(() => null);
+    if (currentPosition !== null && Number.isFinite(currentPosition)) {
       reads++;
-      moved ||= currentTop !== previousTop;
-      stableRun = currentTop === lastTop ? stableRun + 1 : 1;
+      moved ||= currentPosition !== previousPosition;
+      stableRun = currentPosition === lastPosition ? stableRun + 1 : 1;
       // 位移发生后连续两次读数相同，才可把当前值当作本轮终位；
-      // 全程零位移需连续五次同值（约 200ms）才判边界无变化：wheel 提交与 scrollTop 落地之间
+      // 全程零位移需连续五次同值（约 200ms）才判边界无变化：wheel 提交与滚动位置落地之间
       // 可能因 IDE/渲染进程繁忙延迟上百毫秒，过早判「无变化」会把迟到位移留给下一次调用。
-      if (stableRun >= (moved ? 2 : 5)) return { currentTop, moved, settled: true, error: null };
-      lastTop = currentTop;
+      if (stableRun >= (moved ? 2 : 5)) return { currentPosition, moved, settled: true, error: null };
+      lastPosition = currentPosition;
     } else { stableRun = 0; failures++; }
   }
   // settled=false 不是成功终态：调用方必须停止并上报，不得把中间值当结果。
   const error = reads === 0
-    ? `滚动后 scrollTop 测量持续失败（${failures} 次读取均失败）`
-    : `滚动位移未在 ${timeoutMs}ms 内收敛到稳定读数（settled=false，最后读数 ${lastTop}）`;
-  return { currentTop: lastTop, moved, settled: false, error };
+    ? `滚动后 ${label} 测量持续失败（${failures} 次读取均失败）`
+    : `滚动位移未在 ${timeoutMs}ms 内收敛到稳定读数（settled=false，最后读数 ${lastPosition}）`;
+  return { currentPosition: lastPosition, moved, settled: false, error };
 }
 
 // 轮间静默确认：上一轮的延迟位移可能恰在「连续两次同值」判定之后才落地，
@@ -222,11 +235,11 @@ async function waitForSettledScroll(previousTop, readTop, { timeoutMs = DEFAULT_
 // 而不是靠轮间长等把全部迟到位移一次性并入进度导致提前停止。
 // 仍在动时返回最后观测值而非旧终位：宁可让下一轮按较新进度保守补差，
 // 也不把已观测到的位移藏起来导致过量派发。
-async function confirmRoundQuiet(readTop, lastTop) {
-  let previous = lastTop;
+async function confirmRoundQuiet(readPosition, lastPosition) {
+  let previous = lastPosition;
   for (let attempt = 0; attempt < 2; attempt++) {
     await SLEEP(DEFAULT_SCROLL_POLL_INTERVAL_MS);
-    const current = await readTop().catch(() => null);
+    const current = await readPosition().catch(() => null);
     if (current === null || !Number.isFinite(current)) return previous; // 读不到时保守沿用已知终位
     if (current === previous) return current; // 一对同值：本轮真正静默
     previous = current;
@@ -391,40 +404,56 @@ export async function createDevice({
     return mp.currentPage().then((page) => page.scrollTop());
   }
 
+  async function readScrollLeft() {
+    return mp.currentPage().then((page) => page.scrollLeft());
+  }
+
   async function scroll(direction, { max = DEFAULT_SCROLL_MAX, stopWhenNoChange = true, distancePct = null } = {}) {
     if (!Number.isInteger(max) || max < 0) throw new RangeError('scroll max 必须是非负整数');
     const size = await screenSize();
-    const normalized = String(direction ?? 'down').toLowerCase();
-    if (!['down', 'up'].includes(normalized)) return { scrolls: 0, changed: false, error: `小程序当前只支持纵向 scroll（down/up），实际: ${direction}` };
+    const normalized = normalizeScrollDirection(direction);
+    const { axis, sign } = SCROLL_DIRECTIONS[normalized];
+    const horizontal = axis === 'x';
     if (distancePct != null && !(Number.isFinite(Number(distancePct)) && Number(distancePct) > 0)) {
       throw new RangeError('scroll distancePct 必须是正有限数');
     }
-    const sign = normalized === 'up' ? -1 : 1;
     const fraction = Math.max(1, Math.min(100, Number(distancePct ?? DEFAULT_SCROLL_DISTANCE_PCT))) / 100;
-    const deltaY = Math.max(1, Math.round(size.h * fraction)) * sign;
+    const delta = Math.max(1, Math.round((horizontal ? size.w : size.h) * fraction)) * sign;
+    const readPosition = horizontal ? readScrollLeft : readScrollTop;
+    const positionLabel = horizontal ? 'scrollLeft' : 'scrollTop';
     const point = [Math.floor(size.w / 2), Math.floor(size.h / 2)];
-    // 每轮滚动前后核对页面路径：路由变化立即报错，绝不沿用旧页 scrollTop/hash。
+    // 每轮滚动前后核对页面路径：路由变化立即报错，绝不沿用旧页滚动位置/hash。
     const startPath = normalizeRoute((await mp.currentPage())?.path);
     const assertSamePage = async () => {
       const path = normalizeRoute((await mp.currentPage())?.path);
       if (path !== startPath) throw new Error(`滚动中页面路由变化: ${startPath || '(未知)'} → ${path || '(空栈)'}，停止滚动`);
     };
-    let currentTop = await readScrollTop();
-    const startTop = currentTop;
+    let currentPosition = await readPosition();
+    const startPosition = currentPosition;
     let previousHash = lastTreeHash ?? (await dumpTree()).hash;
-    let previousRoundTop = null;
+    let previousRoundPosition = null;
     let lastRequestedDelta = null;
     let measuredRounds = 0;
     let scrolls = 0;
     let changed = false;
     let error = null;
     // 开环滚轮的实际倍率随页面变化：补差交给纯决策 planScrollDelta（保守、有界、同向，禁止 -gap 反向震荡）。
+    // planScrollDelta 字段名沿用纵向命名，横向把水平轴等效值传入同名槽位。
     while (scrolls < max) {
-      const plan = planScrollDelta({ deltaY, startTop, currentTop, previousRoundTop, lastRequestedDelta, measuredRounds });
+      const plan = planScrollDelta({
+        deltaY: delta,
+        startTop: startPosition,
+        currentTop: currentPosition,
+        previousRoundTop: previousRoundPosition,
+        lastRequestedDelta,
+        measuredRounds,
+      });
       if (plan.action === 'stop') break;
       try {
         await assertSamePage();
-        await mp.scrollAt(point[0], point[1], plan.delta);
+        await mp.scrollAt(point[0], point[1], horizontal
+          ? { deltaX: plan.delta, deltaY: 0 }
+          : { deltaX: 0, deltaY: plan.delta });
       } catch (caught) {
         error = errorMessage(caught);
         if (caught?.code === 'ACTION_COMMIT_UNCERTAIN') break; // unknown 不重放
@@ -432,7 +461,7 @@ export async function createDevice({
       }
       markTreeDirty();
       scrolls++;
-      const settled = await waitForSettledScroll(currentTop, readScrollTop);
+      const settled = await waitForSettledScroll(currentPosition, readPosition, { label: positionLabel });
       try { await assertSamePage(); }
       catch (caught) { return { scrolls, changed, error: errorMessage(caught) }; }
       if (!settled.settled) {
@@ -449,12 +478,12 @@ export async function createDevice({
       const moved = settled.moved || currentHash !== previousHash;
       if (moved) changed = true;
       else if (stopWhenNoChange) break;
-      // 内层 scroll-view 页面 document.scrollTop 恒为 0，wheel 只改树内容：这种情况下不能把
-      // 上一轮 scrollTop 当作「无进展」基线，否则补差会被 planScrollDelta 提前停止。
+      // 内层 scroll-view 页面 document.scrollTop/scrollLeft 恒为 0，wheel 只改树内容：这种情况下不能把
+      // 上一轮滚动位置当作「无进展」基线，否则补差会被 planScrollDelta 提前停止。
       const progressedOnlyByTree = !settled.moved && currentHash !== previousHash;
       // 迟到位移归属本轮：静默确认后再更新终位与倍率基准，避免污染下一轮估计。
-      previousRoundTop = progressedOnlyByTree ? null : currentTop; // 上一轮终位：必须在更新 currentTop 之前记录；树单独前进时不给「无进展」基线
-      currentTop = await confirmRoundQuiet(readScrollTop, settled.currentTop);
+      previousRoundPosition = progressedOnlyByTree ? null : currentPosition; // 上一轮终位：必须在更新 currentPosition 之前记录；树单独前进时不给「无进展」基线
+      currentPosition = await confirmRoundQuiet(readPosition, settled.currentPosition);
       try { await assertSamePage(); } // confirm 短确认窗口（~80ms）内也可能换页，循环退出/下一轮 plan 前必须核对
       catch (caught) { return { scrolls, changed, error: errorMessage(caught) }; }
       lastRequestedDelta = plan.delta; // 下一轮倍率估计以本轮实际请求量为基准
@@ -463,7 +492,7 @@ export async function createDevice({
     }
     if (scrolls > 0 && !changed && !error) {
       // 不把“滚了但画面没动”包装成完全成功：模型据此会以为还有更多内容已加载。
-      return { scrolls, changed, error, warning: '滚动后树与 scrollTop 均未变化：可能已到边界，或滚动区域不在视口中心' };
+      return { scrolls, changed, error, warning: `滚动后树与 ${positionLabel} 均未变化：可能已到边界，或滚动区域不在视口中心` };
     }
     return { scrolls, changed, error };
   }

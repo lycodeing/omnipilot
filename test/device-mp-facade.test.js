@@ -14,7 +14,7 @@ function makeConnection(overrides = {}) {
   const calls = [];
   const state = {
     path: 'pages/home/home', value: '初始值', data: { filter: { type: 'all' } },
-    scrollTop: 0, scrollDelta: null, navOk: true, nativeFails: false, disconnected: false,
+    scrollTop: 0, scrollLeft: 0, scrollDelta: null, navOk: true, nativeFails: false, disconnected: false,
     activeInput: { id: 'keyword', tagName: 'INPUT', bounds: { x: 20, y: 100, width: 200, height: 40 } },
   };
   const page = {
@@ -26,6 +26,7 @@ function makeConnection(overrides = {}) {
       return value;
     },
     async scrollTop() { return state.pageScrollTop ? state.pageScrollTop() : state.scrollTop; },
+    async scrollLeft() { return state.pageScrollLeft ? state.pageScrollLeft() : state.scrollLeft; },
     async size() { return { width: 390, height: 1600 }; },
   };
   const connection = {
@@ -44,10 +45,13 @@ function makeConnection(overrides = {}) {
     async tapXY(x, y) { calls.push(['tapXY', x, y]); },
     async longpressXY(x, y, holdMs) { calls.push(['longpressXY', x, y, holdMs]); },
     async typeXY(x, y, value, options) { calls.push(['typeXY', x, y, value, options]); },
-    async scrollAt(x, y, deltaY) {
-      calls.push(['scrollAt', x, y, deltaY]);
-      if (state.scrollAtImpl) return state.scrollAtImpl(deltaY);
-      if (state.scrollDelta !== false) state.scrollTop += deltaY;
+    async scrollAt(x, y, { deltaX = 0, deltaY = 0 } = {}) {
+      calls.push(['scrollAt', x, y, { deltaX, deltaY }]);
+      if (state.scrollAtImpl) return state.scrollAtImpl({ deltaX, deltaY });
+      if (state.scrollDelta !== false) {
+        state.scrollTop += deltaY;
+        state.scrollLeft += deltaX;
+      }
     },
     async pressEnter() { calls.push(['pressEnter']); },
     async reLaunch(path) { calls.push(['reLaunch', path]); if (state.navOk) state.path = path.replace(/^\//, ''); return state.navOk ? { ok: true } : { ok: false, msg: '页面不存在' }; },
@@ -324,7 +328,7 @@ test('scroll 双信号任一变化都继续，dispatch unknown 不重放且返�
 
 test('scroll 等待延迟位移及连续两次相同读数，scrollUntil 不再提前退出', async () => {
   const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
-  state.scrollAtImpl = (deltaY) => {
+  state.scrollAtImpl = ({ deltaY }) => {
     setTimeout(() => { state.scrollTop += Math.round(deltaY * 0.3); }, 30);
   };
   state.scrollTopReads = 0;
@@ -364,7 +368,6 @@ test('scroll 无既有基线先取树，边界无变化即停', async () => {
     warning: '滚动后树与 scrollTop 均未变化：可能已到边界，或滚动区域不在视口中心',
   });
   assert.equal(device.cacheStats().dumps, 2, '无基线时滚轮前一棵、滚动后一棵，双信号均无变化才停止');
-  assert.deepEqual(await device.scroll('left'), { scrolls: 0, changed: false, error: '小程序当前只支持纵向 scroll（down/up），实际: left' });
   await device.close();
 });
 
@@ -378,6 +381,87 @@ test('内层 scroll-view 页面：scrollTop 恒 0 但树在变化时不得提前
   const result = await device.scroll('down', { max: 3 });
   assert.equal(result.changed, true);
   assert.equal(result.scrolls, 3, '树持续变化时必须继续派发补差轮');
+  await device.close();
+});
+
+test('scroll right/left 横向按视口宽度派发 deltaX 并读取 scrollLeft', async () => {
+  const { device, state, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
+  const right = await device.scroll('right', { max: 1, distancePct: 50 });
+  assert.equal(right.error, null);
+  assert.equal(right.changed, true);
+  assert.equal(state.scrollLeft, 195);
+  assert.deepEqual(calls.filter(([name]) => name === 'scrollAt').map(([, , , d]) => d), [{ deltaX: 195, deltaY: 0 }]);
+  const left = await device.scroll('left', { max: 1, distancePct: 25 });
+  assert.equal(left.error, null);
+  assert.equal(left.changed, true);
+  const last = calls.filter(([name]) => name === 'scrollAt').at(-1)[3];
+  assert.equal(last.deltaX, -98);
+  assert.equal(last.deltaY, 0);
+  await device.close();
+});
+
+test('scroll 非法 direction 与 Android/Web 一致兜底 down', async () => {
+  const { device, state, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
+  const result = await device.scroll('diagonal', { max: 1, distancePct: 50 });
+  assert.equal(result.error, null);
+  assert.equal(state.scrollTop, 422);
+  const sent = calls.filter(([name]) => name === 'scrollAt').at(-1)[3];
+  assert.deepEqual(sent, { deltaX: 0, deltaY: 422 });
+  await device.close();
+});
+
+test('内层横向 scroll-view：scrollLeft 恒 0 但树在变化时不得提前停止补差', async () => {
+  const { device, state, calls } = await makeDevice({}, { async evalRender(expression) {
+    if (expression.includes('performance.getEntriesByType')) return { count: 1, idleMs: 1000, imgPending: 0 };
+    state.treeVersion = (state.treeVersion ?? 0) + 1;
+    return { nodes: [{ tag: 'view', id: 'list', text: `第 ${state.treeVersion} 屏`, bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [] }], viewport: { width: 390, height: 844 } };
+  } });
+  state.scrollDelta = false; // document.scrollLeft 不动：真实滚动发生在内层 scroll-x scroll-view
+  const result = await device.scroll('right', { max: 3 });
+  assert.equal(result.changed, true);
+  assert.equal(result.scrolls, 3, '树持续变化时必须继续派发补差轮');
+  const sent = calls.filter(([name]) => name === 'scrollAt').map(([, , , d]) => d);
+  assert.ok(sent.every((d) => d.deltaX > 0 && d.deltaY === 0), `横向补差必须同向水平，实际 ${JSON.stringify(sent)}`);
+  await device.close();
+});
+
+test('横向滚动无变化时 warning 标注 scrollLeft', async () => {
+  const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
+  state.scrollDelta = false;
+  const result = await device.scroll('right', { max: 2 });
+  assert.deepEqual(result, {
+    scrolls: 1,
+    changed: false,
+    error: null,
+    warning: '滚动后树与 scrollLeft 均未变化：可能已到边界，或滚动区域不在视口中心',
+  });
+  await device.close();
+});
+
+test('横向位置测量持续失败必须报 scrollLeft 错误', async () => {
+  const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
+  let reads = 0;
+  state.pageScrollLeft = async () => { reads++; if (reads > 1) throw new Error('scrollLeft 读取失败'); return state.scrollLeft; };
+  const result = await device.scroll('right', { max: 2 });
+  assert.ok(result.error, '测量持续失败必须返回可诊断 error');
+  assert.match(result.error, /scrollLeft|测量|读取/);
+  await device.close();
+});
+
+test('scrollUntil 横向方向派发 deltaX 并在下一屏命中', async () => {
+  const { device, state, calls } = await makeDevice();
+  state.evalRenderImpl = async () => {
+    const tree = structuredClone(TREE);
+    if (state.scrollLeft >= 100) tree.nodes[0].children[0].text = '右侧目标';
+    return tree;
+  };
+  const result = await device.scrollUntil('text=右侧目标', { direction: 'right', max: 3, distancePct: 30 });
+  assert.equal(result.found, true);
+  assert.equal(result.error, null);
+  assert.ok(result.scrolls >= 1);
+  const sent = calls.filter(([name]) => name === 'scrollAt').map(([, , , d]) => d);
+  assert.ok(sent.length >= 1, '必须至少派发一轮横向滚动');
+  assert.ok(sent.every((d) => d.deltaX > 0 && d.deltaY === 0), `scrollUntil 横向必须派发 deltaX，实际 ${JSON.stringify(sent)}`);
   await device.close();
 });
 
@@ -572,10 +656,10 @@ test('planScrollDelta 回弹与无进展停止而非反复派发', () => {
 
 test('scroll 集成：放大率>1 的页面不得反向震荡', async () => {
   const { device, state, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
-  state.scrollAtImpl = (deltaY) => { state.scrollTop += deltaY * 2; };
+  state.scrollAtImpl = ({ deltaY }) => { state.scrollTop += deltaY * 2; };
   const result = await device.scroll('down', { max: 5, distancePct: 50 });
   assert.equal(result.error, null);
-  const deltas = calls.filter(([name]) => name === 'scrollAt').map(([, , , d]) => d);
+  const deltas = calls.filter(([name]) => name === 'scrollAt').map(([, , , d]) => d.deltaY);
   assert.ok(deltas.every((d) => d > 0), `所有派发必须同向，实际 ${JSON.stringify(deltas)}`);
   assert.ok(state.scrollTop >= 422 - SCROLL_TARGET_TOLERANCE_PX, '过冲即达标，不得拉回');
   await device.close();
@@ -604,7 +688,7 @@ test('scroll 位移后读数永不收敛（settled=false）必须报错而非静
 
 test('scroll 每轮核对页面路径，路由变化立即停止并报错', async () => {
   const { device, state, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
-  state.scrollAtImpl = (deltaY) => {
+  state.scrollAtImpl = ({ deltaY }) => {
     state.scrollTop += deltaY;
     state.path = 'pages/usercenter/index'; // 滚动副作用触发跳转
   };
@@ -708,7 +792,7 @@ test('waitIdle 资源读取失败不得当作空闲', async () => {
 
 test('滚动迟到位移 150ms 落地时不得提前判无变化', async () => {
   const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
-  state.scrollAtImpl = (deltaY) => { setTimeout(() => { state.scrollTop += Math.round(deltaY * 0.3); }, 150); };
+  state.scrollAtImpl = ({ deltaY }) => { setTimeout(() => { state.scrollTop += Math.round(deltaY * 0.3); }, 150); };
   const result = await device.scroll('down', { max: 1 });
   assert.equal(result.changed, true, '迟到位移必须计入本轮变化');
   assert.ok(state.scrollTop > 0);
