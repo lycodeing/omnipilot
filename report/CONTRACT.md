@@ -118,6 +118,33 @@ task 的 `locate/thought/param/timing` 可缺省。
 assertions 项的 `screenshotId/evidenceSource/nudges` 为**可选扩展字段**（`src/recorder/index.js`
 的 `addAssertion` 仅在有值时落键），缺省即旧形状，消费方不得因缺失抛错。
 
+### 2.1 `caseSnapshot`（可选，run.json 与 dump 同名透传）
+
+用例身份快照，让报告能自证「跑的是哪版用例」——用例文件被改后，历史报告仍可回答
+「当时跑的内容是什么」，平台侧据此比对报告与当前用例。
+
+```jsonc
+"caseSnapshot": {
+  "source": "cases/s1-hotlist.yaml",   // caseObj.source（文件路径；do/纯文本形态为 'inline'）
+  "sha": "a1b2c3d4e5",                 // steps[] 的内容指纹：stableJson + sha1 前 10 位
+  "stepCount": 5,
+  "steps": [ { "type": "aiTap", "text": "热榜" } ]   // 解析后的步骤快照（深拷贝，与运行期解耦）
+}
+```
+
+**口径约定**（改动前必读 `src/session/case-snapshot.js`）：
+
+- `sha` **只覆盖 `steps[]`**，不含 `name`/`source`/`warnings`——用例改名、挪位置不算内容变更；
+  注释/空行/缩进影响不了 `steps[]`，天然稳定。
+- 序列化用 `src/store/stable-json.js` 的 `stableJson`（键按 code unit 排序），
+  不用默认 `JSON.stringify`（依赖键插入顺序，同内容不同构造路径会算出不同摘要）。
+- 长度 10 位 hex，与 `src/session/plan-cache.js` 的 `planKey` 步骤摘要同算法同长度。
+- `steps` 是**深拷贝**：快照不得与运行期被 `interpolate` 污染的步骤对象共享引用。
+
+**缺省规则**：`caseSnapshot` 为可选字段。`RunRecorder` 未传 `caseSnapshot` 时不落键；
+`buildDump` 遇缺省/`null`/`undefined` 同样不落键——旧 run.json 与旧 fixture 形状不变。
+**当前 viewer 不消费该字段**（B 端零改动即可兼容）；若后续要展示「用例版本」需另行提案。
+
 ---
 
 ## 3. A：纯逻辑层 API（utils/ 3 个 + composables/useFramePlayer.js，全部 vue-free、ESM）
@@ -399,3 +426,56 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 | 2026-12-06 评审修复 | §5.1 `writeReport` 全文兜底脱敏改引公共模块 `src/recorder/redact.js`（不再经 `src/recorder/index.js` re-export） | 解开 index.js ⇄ report/recorder.js 双向动态 import 环（评审循环 import 硬伤）；同一绑定，行为不变。回归：test/recorder-redact-module.test.js、test/integration-fix-regression.test.js |
 
 > 登记原则：只登记**已实现且已验证**的偏差；登记项须给出可复核的理由。
+
+| 2026-12-16 插件集成面 | §2 新增可选 `caseSnapshot`（用例身份快照，run.json 与 dump 同名透传）；新增 §8 进度事件流协议 | 平台侧需自证「报告对应哪版用例」并实时跟踪执行进度。两者均为**向后兼容的加法**：`caseSnapshot` 缺省不落键（viewer 零改动）；事件流仅在 `--events` 显式开启时存在，不影响 run.json/dump 形状与既有 stdout 契约。回归：test/session-case-snapshot.test.js、test/recorder-run.test.js、report/test/recorder.test.js、test/recorder-events.test.js |
+
+---
+
+## 8. 进度事件流协议（v1，平台侧消费）
+
+独立于 run.json/dump 的**只读旁路**：`RunRecorder` 的记账动作实时发事件，平台按行读。
+实现见 `src/recorder/events.js`，开关为 CLI `--events [stdout|stderr|file]`。
+
+### 8.1 传输与格式
+
+- NDJSON：每行一个 JSON 对象，`\n` 分隔。
+- 模式：`ndjson-stdout`（缺省）/ `ndjson-stderr` / `jsonl-file`（落 `<runDir>/<runId>.events.jsonl`）。
+- **与 `--json` 同开时自动改走 stderr**——stdout 须保持纯终态 JSON。
+- **stdout 模式会抑制全部人读 stdout 输出**（逐步日志、app-init 行、终态行、并行汇总行），
+  保证「每行都是 JSON」。stderr 模式不受影响。
+
+### 8.2 公共字段
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `v` | number | 协议版本，当前 `1`。删字段/改语义等不兼容改动须递增 |
+| `runId` | string | 与 run.json 同源；多设备并发时平台据此分流 |
+| `seq` | number | **本 run 内从 0 严格递增**，平台据此发现丢行 |
+| `at` | number | 相对 run 起点的毫秒数（与 run.json 的 `startedAt` 同基准） |
+| `type` | string | 事件类型，见 §8.3 |
+
+### 8.3 事件类型
+
+| `type` | 触发点 | 载荷 |
+|---|---|---|
+| `run_start` | recorder 构造末尾 | `case`、`stepCount`（来自 caseSnapshot，无则 null） |
+| `step_start` | `startStep()` | `index`、`stepType`、`target` |
+| `step_end` | `handle.end()` | `index`、`stepType`、`result`、`durationMs`、`error`、`strategy`、`bounds` |
+| `assert` | `addAssertion()` | `text`、`passed`、`reason`、`evidenceSource` |
+| `network` | `addNetworkEvent()` | `profile` |
+| `rollback` | `addRollback()` | `stepIndex`、`reason`、`recovered` |
+| `run_end` | `finish()` | `status`、`exitCode`、`durationMs` |
+
+`step_end.result` 取值沿用 recorder 既有口径：`ok` / `failed` / `error` / `cancelled` / `unfinished`。
+`locate` 只透传 `strategy` 与 `bounds`，不带完整对象（控制单行体积）。
+
+### 8.4 语义约定
+
+- **只读**：事件不含任何可写指令。单步取消/超时等双向协议不在本协议范围内。
+- **`run_end` 在 run.json 最终写盘之后发出**：平台收到即可读完整结果，不会读到半成品。
+- **进程被杀时末尾可能缺 `run_end`**：平台须以 `seq` 连续性与 `run.json._partial` 判断完整性，
+  不得把「没收到 run_end」当成功。
+- **脱敏**：`step_end` 在 `end()` 的 secret 脱敏之后发出，且整条事件再过一遍
+  `buildRedactor`/`redactDeep` 兜底——`error`/`target` 同样不得出现明文凭据。
+- **旁路**：事件写入失败（EPIPE、盘满、平台提前关管道）静默降级，**绝不阻断 run**。
+  run.json 才是权威结果。

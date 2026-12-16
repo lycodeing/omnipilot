@@ -248,6 +248,8 @@ export function buildDump(runJson, opts = {}) {
   if (Array.isArray(run.assertions)) dump.assertions = run.assertions;
   if (Array.isArray(run.rollbacks)) dump.rollbacks = run.rollbacks;
   if (Array.isArray(run.engineLog)) dump.engineLog = run.engineLog;
+  // 用例身份快照：可选字段，旧 run.json 无该键时不落（viewer 不消费即天然兼容）。
+  if (run.caseSnapshot != null) dump.caseSnapshot = run.caseSnapshot;
   return dump;
 }
 

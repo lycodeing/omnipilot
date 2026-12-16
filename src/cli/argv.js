@@ -18,7 +18,11 @@ export const BOOL_FLAGS = [
 
 // 可选值 flag：后面紧跟非 -- 参数则取其值，否则为 true（供 doctor 的"检查默认设备/模型"用法）
 // probe-family：裸 `ask doctor --probe-family` 触发坐标家族探测（无需值）。
-export const OPTIONAL_VALUE_FLAGS = ['device', 'model', 'probe-family'];
+// events：进度事件流。取值形态 --events / --events=stdout|stderr|file：
+//   裸 --events → true（消费方按 stdout 处理）；--events=stderr / --events file 取显式值。
+//   用可选值而非布尔：三者都是合法模式，裸用必须合法（平台最常见的默认用法），
+//   而布尔表会让 `--events stderr` 把 stderr 误当位置参数（用例文件名）。
+export const OPTIONAL_VALUE_FLAGS = ['device', 'model', 'probe-family', 'events'];
 
 // 短别名表：只映射全局布尔 flag（-v/-h），不引入取值型短 flag（避免与位置参数歧义）。
 const SHORT_ALIASES = { '-v': '--version', '-h': '--help' };

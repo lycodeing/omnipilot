@@ -277,6 +277,12 @@ const usage = `omnipilot — 跨端场景测试 agent（当前支持：Android /
   --keep-images <n>   会话历史保留最近 n 张截图（默认 3；断言密集用例可设 2 省 token）
   --context-steps <n|all> 步骤上下文窗口：保留最近 n 步原文 + 整体描述（默认 3；all=全部保留；
                       优先级高于用例 YAML 顶层 context: 键）
+  --events [stdout|stderr|file]  进度事件流（NDJSON，每行一个事件；缺省 stdout）。
+                      供平台侧实时跟踪执行进度；事件只读，不含可写指令。
+                      file 模式落 <工作区>/run/<runId>.events.jsonl。
+                      与 --json 同开时自动改走 stderr（stdout 须保持纯 JSON）。
+                      ⚠ 形如 --events <文件> 会把该值当模式解析并因非法而报错，
+                      用例文件请写在 --events 之前（--events=stderr 是无歧义写法）
   会话保留: --keep(默认) --fresh --continue --session <file> --keep-data（历史 flag，当前 no-op）
 `;
 
@@ -480,7 +486,10 @@ async function cmdRun({ positional, flags }) {
   } finally {
     try { await sharedBridge?.close?.(); } catch { /* ignore */ }
   }
-  if (!flags.quiet && !flags.json && parallelCount > 1) {
+  // --events=stdout 时 NDJSON 独占 stdout，汇总行同样不得混入。
+  let eventModeForOutput = null;
+  try { eventModeForOutput = resolveEventMode(flags); } catch { /* runOne 会响亮报错，此处只管输出抑制 */ }
+  if (!flags.quiet && !flags.json && eventModeForOutput !== 'stdout' && parallelCount > 1) {
     for (const result of results) console.log(`run ${result.case} → exit ${result.exitCode}${result.skipped ? '（已跳过）' : ''}`);
   }
   if (results.some((result) => result.exitCode === EXIT_ENV_ERROR)) return EXIT_ENV_ERROR;
@@ -569,19 +578,49 @@ async function assembleDevice(caseObj, serial, flags = {}) {
 }
 
 /**
+ * 解析 --events flag → 事件模式；未开启返回 null。
+ * 裸 --events（true）按 stdout 处理；与 --json 同开时自动改走 stderr——
+ * stdout 须保持纯 JSON（终态 JSON 是既有契约，事件不得污染）。
+ * @param {object} flags CLI flags（读 events / json 位）
+ * @returns {string|null} stdout | stderr | file；未开启为 null
+ * @throws {Error} 模式非法时响亮报错（静默退化会让平台以为事件流开了，实际一条都没收到）
+ */
+function resolveEventMode(flags) {
+  const raw = flags.events;
+  if (raw === undefined || raw === false) return null;
+  // 裸 --events 解析为 true；--events=<值> / --events <值> 解析为字符串
+  const mode = raw === true ? 'stdout' : String(raw);
+  if (!['stdout', 'stderr', 'file'].includes(mode)) {
+    throw new Error(`--events 模式非法："${mode}"（可选 stdout / stderr / file；用例文件请写在 --events 之前，或用 --events=<模式> 无歧义写法）`);
+  }
+  // stdout 已被 --json 的终态 JSON 占用，事件让到 stderr
+  if (mode === 'stdout' && flags.json) return 'stderr';
+  return mode;
+}
+
+/**
  * 创建运行记录器（RunRecorder）：run.json / HTML 报告落工作区对应目录。
  * @param {object} caseObj 用例对象
  * @param {object} device 已连接的设备
  * @param {object} modelConfig 模型配置（family/name/url 摘要入档）
+ * @param {string|null} eventMode 事件模式（resolveEventMode 产物）；null = 不发事件
  * @returns {Promise<object>} RunRecorder 实例
  */
-async function assembleRecorder(caseObj, device, modelConfig) {
+async function assembleRecorder(caseObj, device, modelConfig, eventMode = null) {
   const { RunRecorder } = await import('../src/recorder/index.js');
   const { baseUrlHash: hashUrl } = await import('../src/session/model.js');
+  const { buildCaseSnapshot } = await import('../src/session/case-snapshot.js');
+  const { createEventSink } = await import('../src/recorder/events.js');
   return new RunRecorder({
     runsDir: WORKSPACE.runDir,
     reportDir: WORKSPACE.reportDir,   // HTML 报告落 <instance>/report/（与布局承诺一致）
     caseName: caseObj.name,
+    // 用例身份快照：让 run.json 自证「跑的是哪版用例」，平台据此比对报告与当前用例。
+    caseSnapshot: buildCaseSnapshot(caseObj),
+    // 事件流工厂：runId 由 recorder 构造内生成，file 模式路径依赖它，故传工厂而非实例。
+    eventSinkFactory: eventMode
+      ? (runId) => createEventSink({ mode: eventMode === 'file' ? 'jsonl-file' : `ndjson-${eventMode}`, filePath: path.join(WORKSPACE.runDir, `${runId}.events.jsonl`) })
+      : null,
     device,
     model: { family: modelConfig.family || 'unknown', name: modelConfig.name || 'unknown', baseUrlHash: modelConfig.url ? hashUrl(modelConfig.url) : '' },
   });
@@ -890,6 +929,16 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, run
     const { resolveModelConfig } = await import('../src/session/model.js');
     const { opts, runDeadline } = buildRunOptions(flags, caseObj);
 
+    // 事件模式在连设备之前校验：非法模式要早失败，不能等跑完才暴露
+    // （静默退化成无事件会让平台误以为事件流开了，实际一条都没收到）。
+    let eventMode;
+    try {
+      eventMode = resolveEventMode(flags);
+    } catch (e) {
+      console.error(String(e?.message ?? e));
+      return EXIT_ENV_ERROR;
+    }
+
     runHandle.device = await assembleDevice(caseObj, serial, flags);
     if (!runHandle.device) return EXIT_ENV_ERROR;
     const modelConfig = resolveModelConfig(flags);
@@ -900,7 +949,7 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, run
       return EXIT_ENV_ERROR;
     }
     const store = openDataset({ dataDir: WORKSPACE.datasetDir });
-    runHandle.recorder = await assembleRecorder(caseObj, runHandle.device, modelConfig);
+    runHandle.recorder = await assembleRecorder(caseObj, runHandle.device, modelConfig, eventMode);
     const ctx = createRunContext({ device: runHandle.device, recorder: runHandle.recorder, store, opts });
     runHandle.ctx = ctx;
     ctx.stateDir = WORKSPACE.stateDir;
@@ -931,8 +980,8 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, run
       });
       if (!initResult.ok) {
         console.warn(`[app-init] 初始化失败: ${initResult.error}（继续执行用例）`);
-      } else if (!flags.quiet && !flags.json) {
-        // --json 时人读初始化完成行不得混入 stdout。
+      } else if (!flags.quiet && !flags.json && eventMode !== 'stdout') {
+        // --json / --events=stdout 时人读初始化完成行不得混入 stdout。
         console.log(`[app-init] ${initPackageName} 初始化完成 (${initResult.steps.join(' → ')})`);
       }
     }
@@ -949,11 +998,14 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, run
 
     // —— 逐步执行编排（runCaseLoop）——
     // run-loop 的逐步进度日志只认 flags.quiet；--json 时合并 quiet 抑制其人读 stdout。
-    const loopFlags = flags.json ? { ...flags, quiet: true } : flags;
+    // --events=stdout 时同样必须 quiet：NDJSON 事件独占 stdout，
+    // 逐步日志（run-loop 的 console.log）会插进行间破坏「每行一个 JSON」的约定。
+    const stdoutIsStructured = flags.json || eventMode === 'stdout';
+    const loopFlags = stdoutIsStructured ? { ...flags, quiet: true } : flags;
     const { status } = await runCaseLoop({
       ctx, session, recorder: runHandle.recorder, toolMap, planCache, gov: governor, flags: loopFlags, caseObj, runDeadline, modelCfg: modelConfig,
     });
-    return await finalizeRun({ ctx, session, recorder: runHandle.recorder, persist, status, caseObj, flags });
+    return await finalizeRun({ ctx, session, recorder: runHandle.recorder, persist, status, caseObj, flags: loopFlags });
   } finally {
     await cleanupRun(runHandle);
   }
