@@ -579,19 +579,46 @@ async function handleAiWaitFor({ step, stepText, device, session, recorder, flag
     try { tree = await device.dumpTree({ fresh: true }); } catch { return null; }
     const flat = flattenNodes(tree?.nodes);
     const hay = (n) => `${n.text ?? ''} ${n.contentDesc ?? ''} ${n.placeholder ?? ''}`;
-    const quoted = [...String(stepText ?? '').matchAll(/[「」""'''"']([^「」""'''"']{2,10})[「」""'''"']/g)].map((m) => m[1].trim()).filter(Boolean);
-    const keywords = quoted.length
-      ? quoted
-      : String(stepText ?? '').replace(/[「」""'''"'，。？！、：；\s]/g, ' ').split(/\s+/)
-        .map((w) => w.replace(/^(等待|等)/, '').replace(/(出现|加载|显示|可见|完成|就绪|成功|失败|如下|页面|界面)$/g, ''))
-        .filter((w) => w.length >= 2 && w.length <= 8);
+    const text = String(stepText ?? '');
+    const quoted = [...text.matchAll(/[「」""'''"']([^「」""'''"']{2,10})[「」""'''"']/g)].map((m) => m[1].trim()).filter(Boolean);
+    // 状态/动词词尾：循环剥到不再匹配（「搜索结果加载完成」→「搜索结果」）。
+    // 只剥尾部一个词会留下「页面加载」这种树里永远不存在的描述性短语 → 假失败。
+    // 剥空说明整词都是状态描述（「页面加载完成」），无字面证据 → filter 掉，
+    // 最终 keywords 为空即判「未确认」，比拿原词硬匹配更诚实。
+    const STATE_TAIL_RE = /(出现|加载|显示|可见|完成|就绪|成功|失败|如下|页面|界面)$/;
+    const stripTail = (w) => {
+      let s = w;
+      for (let i = 0; i < 4 && STATE_TAIL_RE.test(s); i++) s = s.replace(STATE_TAIL_RE, '');
+      return s;
+    };
+    // 否定类动词：「弹窗关闭」整串去树里找永远找不到 → misses===keywords → 误判条件成立。
+    // 必须剥掉动词只留主语（弹窗），判「主语是否还在」。
+    const NEGATIVE_VERB_RE = /消失|不见|隐藏|关闭|移除|不可见|不存在/;
+    const negative = NEGATIVE_VERB_RE.test(text);
+    const unquoted = text.replace(/[「」""'''"'，。？！、：；\s]/g, ' ').split(/\s+/)
+      .map((w) => w.replace(/^(等待|等)/, ''))
+      .map((w) => (negative ? w.replace(new RegExp(`${NEGATIVE_VERB_RE.source}$`), '') : stripTail(w)))
+      .filter((w) => w.length >= 2 && w.length <= 8);
+    const keywords = quoted.length ? quoted : unquoted;
     const present = (kw) => flat.some((n) => hay(n).includes(kw));
-    const negative = /消失|不见|隐藏|关闭|移除|不可见|不存在/.test(String(stepText ?? ''));
     const hits = keywords.filter(present);
     const misses = keywords.filter((kw) => !present(kw));
     if (!keywords.length) return null; // 无字面证据：无法确定性确认
-    // 否定类：所有关键词都不在树里 → 条件成立；仍在 → 未成立
-    if (negative) return { ok: misses.length === keywords.length, evidence: { keywords, hits, misses } };
+    if (negative) {
+      // 主语仍在树里 → 条件确定未成立。
+      if (hits.length) return { ok: false, evidence: { keywords, hits, misses } };
+      // 主语不在树里：引号短语是高置信字面证据（消失了即成立）；启发式关键词则无法区分
+      // 「真消失了」与「主语压根不是字面文本」（如「弹窗」不在树里，弹窗文本是「确认删除」）
+      // → 判未确认，绝不假通过。
+      if (!quoted.length) return null;
+      return { ok: true, evidence: { keywords, hits, misses } };
+    }
+    // 正向类：命中且树里无失败标志才算成立。
+    // 「等待登录完成」在登录失败页同样命中「登录」→ 假通过；失败页必有错误类文案，
+    // 用它一票否决。步骤本身就在等失败提示时（expectsFailure）不启用否决。
+    const expectsFailure = /失败|错误|异常|无效/.test(text);
+    const failureMarked = !expectsFailure && flat.some((n) => /错误|失败|异常|不正确|无效/.test(hay(n)));
+    if (hits.length > 0 && failureMarked) return { ok: false, evidence: { keywords, hits, misses, failureMarked: true } };
     // 正向类：至少一个关键词出现 → 成立（保留既有「命中即可信」口径，避免整句匹配过严）
     return { ok: hits.length > 0, evidence: { keywords, hits, misses } };
   };
