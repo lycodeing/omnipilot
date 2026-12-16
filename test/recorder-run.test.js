@@ -7,12 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RunRecorder } from '../src/recorder/index.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function tmpRuns(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-runs-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   return dir;
 }
 

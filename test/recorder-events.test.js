@@ -8,10 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { RunRecorder } from '../src/recorder/index.js';
 import { createEventSink, EVENTS_PROTOCOL_VERSION, EVENT_SINK_MODES } from '../src/recorder/events.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 function tmpRuns(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-events-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   return dir;
 }
 

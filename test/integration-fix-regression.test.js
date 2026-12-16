@@ -20,6 +20,7 @@ import { buildTools, buildEngineTools } from '../src/tools/index.js';
 import { createContextGovernor } from '../src/session/context-governor.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { encodePng, decodePng } from '../src/image/png.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -74,7 +75,7 @@ function fakeDevice(over = {}) {
 
 function setup(t, { device, answers, caseObj, flags = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-integration-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: caseObj?.name ?? 'test' });
   const ctx = createRunContext({ device: device ?? fakeDevice(), recorder, store: null, opts: { yes: true, ...flags } });
   ctx.stateDir = dir;
@@ -188,7 +189,7 @@ test('R3：aiAssert 判定输入图按缓存树 password 节点遮罩后落盘�
 // ─── R3：answer_row 子步截图入档前脱敏（tools/action.js makeAnswerRecorder）──
 test('R3：answer_row 子步截图按缓存树 password 节点遮罩后入档', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-answer-row-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'answer-row' });
   const png = makeTestPng(10, 10, [220, 220, 220]);
   const device = fakeDevice({
@@ -267,7 +268,7 @@ test('循环 import 解环：report/recorder.js 不再动态 import src/recorder
 
 test('循环 import 解环：writeReport 全文兜底脱敏行为不变（secrets 端到端）', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-report-cycle-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const { writeReport } = await import('../report/recorder.js');
   const { extractDumps } = await import('../report/tools.js');
   const run = {
