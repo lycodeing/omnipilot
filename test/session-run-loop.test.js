@@ -737,6 +737,106 @@ test('aiWaitFor(web)：树里出现条件关键词 → pass（树证据确认成
   assert.equal(status, 'pass');
 });
 
+// —— 修复 P0：webEvidenceCheck 关键词抽取误判（否定类动词残留 / 词尾只剥一个 / 失败页假通过） ——
+// 旧实现三处缺陷：
+//   1. 「弹窗关闭」整串去树里找 → 永远找不到 → misses===keywords → 误判条件成立
+//   2. 「页面加载完成」只剥尾部一个词 → 「页面加载」树里不存在 → 假失败
+//   3. 「等待登录完成」在登录失败页命中「登录」→ 假通过（PR 自称修掉的问题）
+
+test('aiWaitFor(web)：弹窗仍开着时「等待弹窗关闭」不得假通过', async (t) => {
+  // 树里弹窗元素俱在（标题/正文/按钮），但没有「弹窗」这个字面词。
+  // 旧实现抽「弹窗关闭」整串 → 找不到 → 判条件成立（假通过）。
+  const dialogOpen = [
+    { index: 0, text: '确认删除', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] },
+    { index: 1, text: '此操作不可恢复', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 40, 100, 80], center: [50, 60], children: [] },
+    { index: 2, text: '确定', cls: 'web.button', resourceId: '', contentDesc: '', clickable: true, bounds: [0, 80, 100, 120], center: [50, 100], children: [] },
+  ];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: dialogOpen, hash: 'dialog', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-dialog-close', steps: [{ type: 'aiWaitFor', text: '等待弹窗关闭', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '弹窗还开着时不得判条件成立（旧实现假通过）');
+});
+
+test('aiWaitFor(web)：登录失败页「等待登录完成」不得假通过', async (t) => {
+  // 树里既有「登录」字样（命中关键词）、又有错误文案（说明登录其实失败了）。
+  // 旧实现只看关键词命中 → 判通过；现用失败标志一票否决。
+  const loginFailed = [
+    { index: 0, text: '登录', cls: 'web.h2', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] },
+    { index: 1, text: '用户名或密码错误', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 40, 100, 80], center: [50, 60], children: [] },
+  ];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: loginFailed, hash: 'failed', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-login-failed', steps: [{ type: 'aiWaitFor', text: '等待登录完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '失败页有错误文案时不得判通过');
+});
+
+test('aiWaitFor(web)：步骤本身在等失败提示时不被失败标志否决（引号证据）', async (t) => {
+  // 「等待「登录失败」提示出现」——引号短语是高置信字面证据，且步骤本身在等失败，
+  // 树里的错误文案正是所等证据，不能被失败标志一票否决。
+  const loginFailed = [
+    { index: 0, text: '登录失败', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] },
+  ];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: loginFailed, hash: 'failed', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-login-fail-hint', steps: [{ type: 'aiWaitFor', text: '等待「登录失败」提示出现', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass', '等的就是失败提示，不应被失败标志否决');
+});
+
+test('aiWaitFor(web)：启发式关键词树里不存在时判未确认（不猜、不硬匹配）', async (t) => {
+  // 「登录失败提示出现」剥词尾得「登录失败提示」，树里只有「登录失败」——
+  // 描述性后缀（提示/弹窗/按钮）无法穷举，此时判未确认 → fail 是诚实行为。
+  // 想要确定性判定，用例应写成「等待「登录失败」提示出现」（引号短语）。
+  const loginFailed = [
+    { index: 0, text: '登录失败', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] },
+  ];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: loginFailed, hash: 'failed', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-heuristic-miss', steps: [{ type: 'aiWaitFor', text: '等待登录失败提示出现', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '抽不出可靠证据时判未确认，不得猜通过');
+});
+
+test('aiWaitFor(web)：「搜索结果加载完成」循环剥词尾后能命中（假失败修复）', async (t) => {
+  // 旧实现只剥尾部一个词 → 「搜索结果加载」树里不存在 → 假失败。
+  const loadedList = [
+    { index: 0, text: '搜索结果', cls: 'web.h2', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 0, 100, 40], center: [50, 20], children: [] },
+    { index: 1, text: '共 12 条', cls: 'web.div', resourceId: '', contentDesc: '', clickable: false, bounds: [0, 40, 100, 80], center: [50, 60], children: [] },
+  ];
+  const device = fakeDevice({
+    waitIdle: async () => ({ stable: true, dumps: 1 }),
+    dumpTree: async () => ({ nodes: loadedList, hash: 'loaded', dumpMs: 1, fromCache: false }),
+    waitForElement: async () => ({ appeared: false, dumps: 1 }),
+  });
+  const caseObj = { name: 'wait-search-loaded', steps: [{ type: 'aiWaitFor', text: '等待搜索结果加载完成', timeout: 300 }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass', '循环剥词尾后「搜索结果」应命中');
+});
+
 test('aiAssert 图：断言/催答/兜底统一 900 PNG，避免 2 的幂缩到 320 或 JPEG 丢字', () => {
   const primitives = fs.readFileSync(new URL('../src/session/loop-primitives.js', import.meta.url), 'utf8');
   const src = fs.readFileSync(new URL('../src/session/run-loop.js', import.meta.url), 'utf8');

@@ -274,10 +274,26 @@ export async function key(page, name) {
     return { ok: false, error: String(error?.message ?? error) };
   }
 }
+// Windows 绝对路径形态：盘符（C:\ / C:/）或 UNC（\\server\share）。
+// node:path 的 isAbsolute 在 POSIX 上只认 `/`，`C:\Windows\system.ini` 会被当成
+// 相对文件名拼到 cwd 后面——上传沙箱因此被绕过（外部输入 → 本地任意文件读取）。
+const WIN_ABSOLUTE_RE = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+
+/**
+ * 跨平台绝对路径判定：POSIX `/` 开头，或 Windows 盘符 / UNC 形态。
+ * @param {string} p
+ * @returns {boolean}
+ */
+function isAbsoluteAnywhere(p) {
+  return isAbsolute(p) || WIN_ABSOLUTE_RE.test(p);
+}
+
 export function fileNameOf(filePath) {
-  // basename 跨平台识别 / 与 \ 两种分隔符：此前按 / 切分，Windows 路径
-  // C:\tmp\a.png 会把整串路径当文件名返回（回执里显示错误文件名）。
-  return basename(String(filePath)) || null;
+  // basename 跨平台识别 / 与 \ 两种分隔符：node:path 的 basename 在 POSIX 上只认 `/`，
+  // Windows 路径 C:\tmp\a.png 会把整串当文件名返回（回执里显示错误文件名）。
+  const raw = String(filePath ?? '');
+  const norm = raw.replace(/\\/g, '/');
+  return basename(norm) || null;
 }
 
 /**
@@ -295,8 +311,15 @@ export function constrainFilePath(filePath, allowRoots = null) {
   const roots = Array.isArray(allowRoots) && allowRoots.length
     ? allowRoots.map((r) => resolvePath(String(r)))
     : [process.cwd()];
-  if (!allowRoots && isAbsolute(raw)) {
+  // 跨平台判绝对：Windows 盘符/UNC 在 POSIX 上也必须拒绝，否则会被当相对文件名
+  // 拼到 cwd 后面（实测 `C:\Windows\system.ini` 曾返回 ok=true）。
+  if (!allowRoots && isAbsoluteAnywhere(raw)) {
     return { ok: false, resolved: null, error: `上传路径必须是工作区内的相对路径（收到绝对路径 ${raw}）：如需上传任意目录请显式配置 allowRoots` };
+  }
+  // 配了 allowRoots 时，Windows 绝对路径本机无法解析成有意义的根内路径，
+  // 一律拒绝（resolve 会把它拼成 <root>/C:\... 这种畸形路径）。
+  if (allowRoots && WIN_ABSOLUTE_RE.test(raw)) {
+    return { ok: false, resolved: null, error: `上传路径不在允许目录内（${roots.join(', ')}）：${raw}` };
   }
   const target = isAbsolute(raw) ? resolvePath(raw) : resolvePath(roots[0], raw);
   const inside = roots.some((root) => {
