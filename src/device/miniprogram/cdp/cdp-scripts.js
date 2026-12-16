@@ -43,6 +43,14 @@ const SCROLL_TOP_EXPR = `(() => {
   } catch (e) { return null; }
 })()`;
 
+// 横向滚动位置：与 SCROLL_TOP_EXPR 同构，读 document.scrollingElement.scrollLeft。
+const SCROLL_LEFT_EXPR = `(() => {
+  try {
+    const el = document.scrollingElement || document.documentElement || document.body;
+    return el ? Math.round(el.scrollLeft) : null;
+  } catch (e) { return null; }
+})()`;
+
 // 渲染层读取文档总高度与视口高度，供 scroll 计算与 observe 使用。
 const VIEWPORT_EXPR = `(() => {
   try {
@@ -263,16 +271,21 @@ function buildSnapExpression(x, y) {
 
 // 滚动落点探测：视口中心不一定是可滚动区域（双栏/局部 scroll-view/固定头部）。
 // 先找中心点下方的可滚动祖先，再退化为包含中心点的最大可滚动元素；找不到返回 null，
-// 由调用方回退视口中心（document 滚动）。表达式只读，失败返回 null。
-export function scrollablePointExpr(x, y) {
+// 由调用方回退视口中心（document 滚动）。axis='x' 按横向（overflowX/scrollWidth）判定，
+// 默认 'y' 保持纵向原行为。表达式只读，失败返回 null。
+export function scrollablePointExpr(x, y, axis = 'y') {
+  const horizontal = axis === 'x';
+  const overflowProp = horizontal ? 'overflowX' : 'overflowY';
+  const scrollSize = horizontal ? 'scrollWidth' : 'scrollHeight';
+  const clientSize = horizontal ? 'clientWidth' : 'clientHeight';
   return `(() => {
     try {
       const OX = ${Number(x)}, OY = ${Number(y)};
       const isScrollable = (el) => {
         if (!el || el.nodeType !== 1) return false;
         const style = window.getComputedStyle(el);
-        if (!/(auto|scroll|overlay)/.test(style.overflowY || '')) return false;
-        return el.scrollHeight > el.clientHeight + 1;
+        if (!/(auto|scroll|overlay)/.test(style.${overflowProp} || '')) return false;
+        return el.${scrollSize} > el.${clientSize} + 1;
       };
       let el = document.elementFromPoint(OX, OY);
       while (el && el !== document.body) {
@@ -356,6 +369,7 @@ function pickTapPoint(original, probe, viewport) {
 export {
   CURRENT_PAGE_EXPR,
   SCROLL_TOP_EXPR,
+  SCROLL_LEFT_EXPR,
   VIEWPORT_EXPR,
   RESOURCE_IDLE_EXPR,
   TABBAR_EXPR,
