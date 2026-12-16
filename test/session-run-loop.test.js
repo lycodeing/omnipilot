@@ -12,11 +12,12 @@ import { RunRecorder } from '../src/recorder/index.js';
 import { buildTools, buildEngineTools } from '../src/tools/index.js';
 import { createContextGovernor } from '../src/session/context-governor.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { cleanupDir } from './helpers/cleanup.js';
 
 // timeout 终态逻辑由 runCaseLoop 承载；此处同时守护 recorder 支持 timeout 状态
 test('timeout 终态：超预算 break 后 status 必须是 timeout 而非 pass', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-timeout-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const rec = new RunRecorder({ runsDir: dir, caseName: 'timeout.yaml' });
   rec.startStep('tap', 'x').end();
   const doc = await rec.finish('timeout', { exitCode: 2 });
@@ -27,7 +28,7 @@ test('timeout 终态：超预算 break 后 status 必须是 timeout 而非 pass'
 // 终态判定由 runCaseLoop 的 engineFailed 承载；此处守护 recorder 侧 engineLog 形状
 test('引擎步失败终态：engineFailed 标记使零断言 run 判 fail', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-engine-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const rec = new RunRecorder({ runsDir: dir, caseName: 'engine.yaml' });
   rec.setEngineLog([{ step: 0, type: 'aiTap', tool: 'tap', ok: false, error: 'LOCATE_MISS' }]);
   const doc = await rec.finish('fail', { exitCode: 1 });
@@ -82,7 +83,7 @@ function fakeDevice(over = {}) {
 
 function setup(t, { device, answers, caseObj, flags = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-loop-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: caseObj?.name ?? 'test' });
   const ctx = createRunContext({ device: device ?? fakeDevice(), recorder, store: null, opts: { yes: true, ...flags } });
   ctx.stateDir = dir;
@@ -353,7 +354,7 @@ test('S7：回放中 tool.execute 抛错 → 删除缓存条目并回退模型�
 
 test('R3：makeAttachStepShot 按缓存树 password 节点遮罩后入档', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact' });
   recorder.startStep('aiWaitFor', '等密码页').end({ result: 'ok' });
   // 10x10 全红 RGBA PNG，password 节点覆盖 [2,2,5,5]
@@ -374,7 +375,7 @@ test('R3：makeAttachStepShot 按缓存树 password 节点遮罩后入档', asyn
 
 test('R3：无缓存树时 makeAttachStepShot 原图入档（尽力而为不阻断）', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-none-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDir(dir));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact-none' });
   recorder.startStep('sleep', '1s').end({ result: 'ok' });
   const png = encodePng(4, 4, Buffer.alloc(4 * 4 * 4, 200), 6);
