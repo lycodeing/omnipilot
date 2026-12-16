@@ -8,6 +8,12 @@
   "device": { "serial": "172.16.198.174:5555", "model": "redroid", "size": "720x1280" },
   "model": { "family": "glm", "name": "glm-4.6v", "baseUrlHash": "a1b2c3d4" },
   "contextLayers": [{ "name": "KIT", "chars": 1204 }],
+  "caseSnapshot": {
+    "source": "cases/相册.yaml",
+    "sha": "6d508b7169",
+    "stepCount": 2,
+    "steps": [{ "type": "aiTap", "text": "电子相册" }, { "type": "aiScroll", "text": "down" }]
+  },
   "steps": [
     {
       "index": 0,

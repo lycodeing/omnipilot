@@ -9,6 +9,10 @@ import { openSync, closeSync, rmSync, statSync, readFileSync, writeFileSync } fr
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { applyQuery } from './query.js';
+// stableJson 与 compareCodeUnits 已收敛到 ./stable-json.js（case 快照指纹同口径复用），
+// 本模块保留 re-export，旧引用路径不受影响。
+import { stableJson } from './stable-json.js';
+export { stableJson, compareCodeUnits } from './stable-json.js';
 
 const META_KEYS = ['_id', '_ts', '_run', '_step'];
 const TYPES = new Set(['string', 'number', 'boolean']);
@@ -43,21 +47,6 @@ function assertRows(rows) {
   for (const r of rows) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) throw new Error('每行必须是普通对象');
   }
-}
-
-// 键序必须跨环境稳定：按 code unit 排序（与默认 sort 等价），不用 localeCompare，
-// 否则同一内容在不同 locale 下会算出不同 _id。
-const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-// 键序稳定的序列化，保证同内容同哈希
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort(compareCodeUnits)
-      .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value);
 }
 
 function contentOf(row) {

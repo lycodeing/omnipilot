@@ -541,3 +541,19 @@ test('writeReport：JPEG 断言截图按 FFD8 魔数产出 image/jpeg dataURL', 
   assert.ok(html.includes('data:image/jpeg;base64,'), 'FFD8 魔数应产出 image/jpeg');
   assert.ok(!html.includes('data:image/png;base64,'), '不应误判为 image/png');
 });
+
+// —— caseSnapshot 透传（可选字段，旧 run.json 缺省不落） ——
+
+test('buildDump：caseSnapshot 有值则透传', () => {
+  const snap = { source: 'cases/s1.yaml', sha: 'a1b2c3d4e5', stepCount: 1, steps: [{ type: 'aiTap', text: '热榜' }] };
+  const dump = buildDump({ steps: [], caseSnapshot: snap });
+  assert.deepEqual(dump.caseSnapshot, snap);
+});
+
+test('buildDump：caseSnapshot 缺省时不落键（旧 run.json 兼容）', () => {
+  const dump = buildDump({ steps: [] });
+  assert.equal('caseSnapshot' in dump, false);
+  // 显式 null / undefined 同样不落键
+  assert.equal('caseSnapshot' in buildDump({ steps: [], caseSnapshot: null }), false);
+  assert.equal('caseSnapshot' in buildDump({ steps: [], caseSnapshot: undefined }), false);
+});
