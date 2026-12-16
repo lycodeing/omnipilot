@@ -143,6 +143,29 @@ function findContainingAnchor(anchorsByBounds, bounds, nodeText) {
 }
 
 /**
+ * 按「节点中心点落在锚点 box 内」找语义锚点（空文本图标按钮用）。
+ * 取面积最小的命中锚点（最贴近的那层容器/元素）。只认带 textContent 语义名的锚点，
+ * 避免把整屏容器锚点当成按钮。
+ */
+function findAnchorByCenter(anchorsByBounds, bounds) {
+  const [l, t, r, b] = bounds;
+  const cx = (l + r) / 2;
+  const cy = (t + b) / 2;
+  let best = null;
+  let bestArea = Infinity;
+  for (const [key, candidates] of anchorsByBounds) {
+    const [al, at, ar, ab] = key.split(',').map(Number);
+    if (cx < al || cx > ar || cy < at || cy > ab) continue;
+    const area = Math.max(1, (ar - al) * (ab - at));
+    for (const anchor of candidates) {
+      if (!String(anchor.textContent ?? '').trim()) continue;
+      if (area < bestArea) { best = anchor; bestArea = area; }
+    }
+  }
+  return best;
+}
+
+/**
  * 单个 a11y JSON 节点 → UiNode（契约形状）。剥离 active/ref 等易变字段。
  * text 语义：值型控件（textbox 等）text=DOM value（输入内容即变化信号，
  * name 是标签文本归 contentDesc）；其余节点 text=a11y name 优先、独生文本子节点兜底。
@@ -157,13 +180,26 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   const bounds = boxToBounds(ariaNode.box);
   const name = String(ariaNode.name ?? '');
   const isValueRole = VALUE_ROLES.has(role);
-  // 锚点对齐用的显示文本：值型控件用 name（标签），其余用 name/text
+  // 图标菜单项的 aria text 常夹带图标字体字符（私用区 U+E000–U+F8FF）与零宽字符，
+  // 会让判空和 text= 精确匹配都失败，先归一成纯文字。
+  const stripInvisible = (s) => String(s ?? '')
+    .replace(/[\u200b-\u200f\u2028\u2029\ufeff]/g, '')
+    .replace(/[\uE000-\uF8FF]/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const displayText = isValueRole ? name : (name || String(ariaNode.text ?? ''));
+  const displayTextVisible = stripInvisible(displayText);
   // 锚点对齐：精确命中与包含式兜底（更小的同文本内容元素）择优。
   // 容器折叠场景 div#zone 精确命中但真实内容锚是行内 span#count——取面积更小者。
   const exact = pickAnchor(anchorsByBounds.get(boundsKey(bounds)), displayText);
   const containing = findContainingAnchor(anchorsByBounds, bounds, displayText);
-  const anchor = containing ?? exact;
+  // 空文本可点节点（图标按钮）按「中心点落在哪个锚点 box 内」取语义锚点，取面积最小者
+  const likelyClickable = CLICKABLE_ROLES.has(role) || ariaNode.cursor === 'pointer';
+  const centerAnchor = (!displayTextVisible && likelyClickable)
+    ? findAnchorByCenter(anchorsByBounds, bounds)
+    : null;
+  const anchor = centerAnchor ?? containing ?? exact;
   // text：值型控件取 DOM value（锚点已采集；a11y children 里的 value 字符串同源于此），
   // 输入前后 value 变化 → hash 变化（screen_diff/waitIdle 的变化判定基础）。
   // password 框一律等长掩码（W2：uitree/ui_dump/readText 不得带出明文密码）。
@@ -172,14 +208,23 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   // 保守按密码框处理——coreBundle 对 input[type=password] 兜底 role=textbox 且
   // children=[element.value]（明文），无 name 即无标签可区分，宁可多掩码不可漏明文。
   const isPassword = Boolean(anchor?.password) || (role === 'textbox' && !name && !anchor);
+  // 非值型控件文本：a11y name 优先，皆空时用 DOM 锚点 textContent 兜底
+  // （Element Plus 折叠菜单、图标按钮在 a11y 里常无文本）。归一后再判，避免图标字符短路。
+  const domText = String(anchor?.textContent ?? '').trim();
+  const cleanName = stripInvisible(name);
+  const ariaOwnText = stripInvisible(ariaNode.text);
   const text = isValueRole
     ? (isPassword ? maskPasswordValue(anchor?.value ?? ariaNode.text) : String(anchor?.value ?? ''))
-    : (name || String(ariaNode.text ?? ''));
+    : (cleanName || ariaOwnText || domText);
   const clickable = CLICKABLE_ROLES.has(role) || ariaNode.cursor === 'pointer';
   // 纯容器减噪：generic/none/presentation 无文本且不可点 → 不产出节点（children 上提）
   if (CONTAINER_ROLES.has(role) && !text && !clickable) return null;
   const ariaLabel = anchor?.ariaLabel ?? '';
-  // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填
+  const placeholder = String(anchor?.placeholder ?? '').trim();
+  // contentDesc：值型控件的 name（标签文本）也是描述语义；aria-label 与显示文本不同时填。
+  // placeholder 不并入 contentDesc：并入会把「标签 + placeholder」拼成一串，text=/desc=
+  // 的精确/包含语义都被污染（label+placeholder 的框用 placeholder 反而命中不到）。
+  // placeholder 独立成字段，由定位匹配链（text=/text*=/re:）单独认账。
   const descCandidate = isValueRole ? (ariaLabel || name) : ariaLabel;
   const node = {
     index,
@@ -187,6 +232,10 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
     cls: `${WEB_CLASS_PREFIX}${role}`,
     // resourceId：DOM id 优先，data-testid 兜底（§4.2 identity 锚）
     resourceId: String(anchor?.id || anchor?.testid || ''),
+    // placeholder：Web 输入框最常用的可见定位锚（常无 id/aria-label/label）。
+    // 独立字段而非塞进 contentDesc，使「只有 placeholder」与「label+placeholder」两种框
+    // 都能用 text=<placeholder> 命中（见 locate.js findByExactText/findByContains）。
+    placeholder,
     contentDesc: descCandidate && descCandidate !== text ? descCandidate : '',
     clickable,
     enabled: ariaNode.disabled !== true,
@@ -322,16 +371,23 @@ export function mapAriaTree(ariaNodes, domAnchors = []) {
 export function collectDomAnchorsInPage() {
   const out = [];
   const seen = new Set();
-  for (const el of document.querySelectorAll('[id],[data-testid],[aria-label],input,textarea,select')) {
+  // 采集范围要覆盖「a11y 有 role 但语义靠 DOM 兜底」的控件，含只有语义 class 的
+  // 侧边栏展开/收起按钮（既无 id/role/aria-label，也不是 button/li）
+  const SELECTOR = '[id],[data-testid],[aria-label],[role],input,textarea,select,button,a,li,[class*="collapse"],[class*="hamburger"],[class*="unfold"],[class*="fold"],[class*="menu-toggle"],[class*="sider"]'
+  for (const el of document.querySelectorAll(SELECTOR)) {
     if (seen.has(el)) continue;
     seen.add(el);
     const r = el.getBoundingClientRect();
+    // 零尺寸节点不采集（不可见/未布局）
+    if (r.width <= 0 || r.height <= 0) continue;
     const isTextInput = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
     const isPassword = el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password';
     out.push({
       id: el.id || '',
       testid: el.getAttribute('data-testid') || '',
       ariaLabel: el.getAttribute('aria-label') || '',
+      // placeholder：Web 输入框最常用的可见定位锚（常无 id/aria-label），映射到 contentDesc。
+      placeholder: String(el.getAttribute('placeholder') || '').trim(),
       // 自定义控件选中态（class selected/active/checked，S4 dd-opt 无 aria-checked）：
       // a11y checked 缺失时的 DOM 兜底信号，mapAriaNode 对齐后补 checked='true'。
       selected: /\b(selected|active|checked)\b/.test(String(el.className ?? '')),
@@ -339,8 +395,18 @@ export function collectDomAnchorsInPage() {
       // password 框采集侧即掩码：evaluate 返回值是跨进程边界，明文不出页面；
       // 等长 • 与 android/input.js readTextAt 同口径，长度变化仍驱动树 hash 变化。
       value: isTextInput ? (isPassword ? '•'.repeat(String(el.value ?? '').length) : String(el.value ?? '')) : null,
-      // 元素自身文本（截断防大容器拖慢序列化）：同 bounds 多锚点择优用
-      textContent: String(el.textContent ?? '').trim().slice(0, 120),
+      // 元素自身文本（截断防大容器拖慢序列化）。无文本但有语义 class 的图标按钮
+      // （侧边栏展开/收起、汉堡菜单）补一个中文语义名，否则模型只能靠视觉猜坐标。
+      // 注意：evaluate 只序列化本函数，helper 必须内联。
+      textContent: (() => {
+        const cls = String(el.className ?? '') + ' ' + String(el.querySelector?.('i,[class*="icon"]')?.className ?? '')
+        const raw = String(el.textContent ?? '').trim()
+        if (raw) return raw.slice(0, 120)
+        if (/collapse-btn|hamburger|sider-trigger|menu-fold|menu-unfold/i.test(cls)) return '展开侧边栏'
+        if (/el-icon-s-unfold|el-icon-s-fold/i.test(cls)) return '展开侧边栏'
+        if (/el-icon-fold|el-icon-s-unfold/i.test(cls)) return '展开侧边栏'
+        return ''
+      })(),
       box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
     });
   }
@@ -376,5 +442,49 @@ export async function extractTree(page, { timeoutMs = 8_000 } = {}) {
   const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
   const domAnchors = await withDeadline(page.evaluate(collectDomAnchorsInPage), remainingMs, 'DOM 锚点采集');
   const nodes = mapAriaTree(Array.isArray(ariaNodes) ? ariaNodes : [], domAnchors);
+  // 语义锚点补丁：把「DOM 有明确语义名、但 a11y 树里没有对应文本」的图标按钮补成独立节点。
+  // 依赖 mapAriaNode 的对齐在真实嵌套树里并不可靠（父节点先归并文本会吃掉子节点），
+  // 所以这里直接按覆盖面积判断树里已无该文本节点时补一条，保证模型能按 text= 定位到
+  // 这类无名图标按钮（侧边栏展开/收起、汉堡菜单等）。
+  try {
+    appendSemanticAnchorNodes(nodes, domAnchors);
+  } catch { /* 补丁失败不阻断树构建 */ }
   return { nodes, hash: treeHash(nodes) };
+}
+
+// 把语义锚点（collectDomAnchorsInPage 用 class 推断出的「展开侧边栏」等）补成 clickable 节点。
+// 必须只补「a11y 树里完全没有这段文本」的锚点：DOM 侧几乎所有元素都有 textContent，全补会
+// 把整页重复一遍。真正需要补的是 a11y 丢了文字、只有 DOM class 语义的图标按钮。
+function appendSemanticAnchorNodes(nodes, domAnchors) {
+  const flat = [];
+  const walk = (list) => {
+    for (const node of list) {
+      flat.push(node);
+      if (Array.isArray(node.children)) walk(node.children);
+    }
+  };
+  walk(nodes);
+  const hasText = (label) => flat.some((node) => String(node.text || '').includes(label));
+  for (const anchor of domAnchors) {
+    const label = String(anchor.textContent || '').trim();
+    if (!label) continue;
+    if (hasText(label)) continue; // 树里已有该文本，不重复补
+    const box = anchor.box;
+    if (!box || box.width <= 0 || box.height <= 0) continue;
+    const node = {
+      index: nodes.length,
+      text: label,
+      cls: `${WEB_CLASS_PREFIX}button`,
+      resourceId: anchor.id || anchor.testid || '',
+      contentDesc: '',
+      clickable: true,
+      enabled: true,
+      password: false,
+      bounds: [box.x, box.y, box.x + box.width, box.y + box.height],
+      center: [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)],
+      children: [],
+    };
+    nodes.push(node);
+    flat.push(node);
+  }
 }

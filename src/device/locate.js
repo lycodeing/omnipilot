@@ -179,15 +179,23 @@ function rawHitsForReason(flat, parsed) {
 /**
  * 节点级 selector 匹配（tools/perception.js 的 matchSelector 同源逻辑，设备层自用）：
  * 'text=' 精确 | 'text*=' 包含 | 'resourceId='/'id=' | 'class=#index=' | 're:' 正则
+ * 可定位文本 = text / contentDesc / placeholder 三者（placeholder 是 Web 输入框
+ * 常有的唯一可见锚：label+placeholder 的框也能用 text=<placeholder> 命中）。
  */
 export function matchNodeSelector(node, sel) {
   const selector = String(sel ?? '').trim();
   const indexOnly = /^index=(\d+)$/.exec(selector);
   if (indexOnly) return Number(node.index) === Number(indexOnly[1]);
-  if (selector.startsWith('text*=')) return String(node.text || '').includes(selector.slice(TEXT_CONTAINS_PREFIX_LEN));
+  if (selector.startsWith('text*=')) {
+    // 包含匹配维持原语义（只查 text），仅额外认 Web 的 placeholder——
+    // 不加入 contentDesc：其常是「主容器 + 全部子项」的拼接串，纳入会让
+    // text*= 命中父容器（android tapEachRow 等已依赖「只查 text」的口径）。
+    const needle = selector.slice(TEXT_CONTAINS_PREFIX_LEN);
+    return String(node.text || '').includes(needle) || String(node.placeholder || '').includes(needle);
+  }
   if (selector.startsWith('text=')) {
     const expected = selector.slice(TEXT_EXACT_PREFIX_LEN);
-    return node.text === expected || node.contentDesc === expected;
+    return node.text === expected || node.contentDesc === expected || node.placeholder === expected;
   }
   if (selector.startsWith('resourceId=')) return node.resourceId === selector.slice(RESOURCE_ID_PREFIX_LEN);
   if (selector.startsWith('id=')) return node.resourceId === selector.slice(ID_PREFIX_LEN);
@@ -200,26 +208,48 @@ export function matchNodeSelector(node, sel) {
   if (selector.startsWith('re:')) {
     const regex = compileSafeRegex(selector.slice(REGEX_PREFIX_LEN));   // 嵌套量词等危险模式会被拒绝（ReDoS 防护）
     if (!regex) return false;
-    return regex.test(String(node.text || '')) || regex.test(String(node.contentDesc || ''));
+    return regex.test(String(node.text || '')) || regex.test(String(node.contentDesc || '')) || regex.test(String(node.placeholder || ''));
   }
   return false;
 }
 
 // ─── 基础查找器 ────────────────────────────────────────────────────────────
-/** 精确文本匹配：text 或 contentDesc 全等。 */
+/** 精确文本匹配：text / contentDesc / placeholder 任一全等（placeholder 是 Web 输入框的可见锚）。 */
 export function findByExactText(flat, text) {
-  return flat.filter((node) => node.text === text || node.contentDesc === text);
+  return flat.filter((node) => node.text === text || node.contentDesc === text || node.placeholder === text);
 }
 
-/** 包含匹配（大小写不敏感）：field='contentDesc' 时只查 contentDesc，否则 text/contentDesc 任一命中。 */
+/** 包含匹配（大小写不敏感）：field='contentDesc' 时只查 contentDesc，否则 text/contentDesc/placeholder 任一命中。 */
 export function findByContains(flat, text, field = null) {
   const query = String(text).toLowerCase();
   return flat.filter((node) => {
     const inText = node.text && node.text.toLowerCase().includes(query);
     const inDesc = node.contentDesc && node.contentDesc.toLowerCase().includes(query);
+    const inPlaceholder = node.placeholder && node.placeholder.toLowerCase().includes(query);
     if (field === 'contentDesc') return inDesc;
-    return inText || inDesc;
+    return inText || inDesc || inPlaceholder;
   });
+}
+
+/**
+ * 包含兜底的可用性判据：目标词在节点文本里的占比不能太小。
+ * 折叠态侧边栏的父容器 text 是「主菜单名 + 所有子项」的长拼接串（几十个字），
+ * 目标词只占一小段——按它定位会点到父容器、菜单打不开。这类长尾候选判不可用，
+ * 让定位 MISS、上层给出可诊断失败，而不是"假成功点到错位置"。
+ * 阈值：目标词长度 >= 节点文本长度的 50%（或节点文本本就短，<= 目标 + 6 字）。
+ */
+export function isContainTextAcceptable(node, query) {
+  const target = String(query || '');
+  if (!target) return false;
+  const nodeText = String(node.text || node.contentDesc || '');
+  if (!nodeText) return false;
+  // 命中来源优先按 text 判；text 不包含则说明是 contentDesc 命中，用 contentDesc 长度
+  const hay = nodeText.toLowerCase().includes(target.toLowerCase())
+    ? nodeText
+    : String(node.contentDesc || '');
+  if (!hay) return false;
+  // 文本长度接近目标（允许少量前后缀，如「首页看板」vs「看板」）才接受
+  return hay.length <= Math.max(target.length + 6, Math.ceil(target.length * 2));
 }
 
 // 安全正则编译：selector 的 re: 分支可由用例文本、data_extract 参数或模型产出提供，
@@ -624,7 +654,15 @@ function runStrategyChain(flat, parsed, size) {
     } else {
       tryStrategy(hits, 'exact_text');
     }
-    if (!matched) tryStrategy(findByContains(flat, parsed.text), 'regex');
+    // 包含兜底只接受「文本不显著长于目标」的节点：折叠态侧边栏的父容器 text 是
+    // 「主菜单名+所有子项」拼接串，包含「美元信贷」但根本不是菜单项——按它定位会点到
+    // 父容器、菜单打不开（实测 step6 identity.text 就是这整串）。长尾候选应判 MISS，
+    // 让上层（工具层 MISS 处理）给出可诊断的失败，而不是"假成功点错位置"。
+    if (!matched) {
+      const looseHits = findByContains(flat, parsed.text)
+        .filter((node) => isContainTextAcceptable(node, parsed.text));
+      tryStrategy(looseHits, 'regex');
+    }
     if (!matched) tryStrategy(findByRegex(flat, parsed.text), 'regex');
     if (!matched) tryStrategy(findByResourceId(flat, parsed.text), 'resource_id');
     if (!matched && ANDROID_CLASS_NAME_PATTERN.test(parsed.text)) tryStrategy(findByClassIndex(flat, parsed.text, 0), 'class_index');
@@ -645,6 +683,43 @@ function runStrategyChain(flat, parsed, size) {
     if (!matched && ANDROID_CLASS_NAME_PATTERN.test(text)) tryStrategy(findByClassIndex(flat, text, 0), 'class_index');
   }
   return { matched, strategy, attempted };
+}
+
+/**
+ * 命中后置校验：节点（或其可点祖先）的文本是否「远长于目标词」。
+ * 折叠态侧边栏的父容器 text 是「主菜单名 + 所有子项」的长拼接串；精确命中文本子节点后
+ * buildHitResult 会上溯到该 menuitem，按它点会点到父容器、菜单打不开。
+ * 判定：有效文本长度 > max(目标长度*2, 目标长度+8) 视为拼接串（正常标签很少这么长）。
+ * @param {object} node 命中节点
+ * @param {string} target 目标文本
+ * @returns {boolean} true=文本过长（应判 MISS）
+ */
+function isOversizedTextMatch(node, target) {
+  const t = String(target || '');
+  if (!t) return false;
+  const limit = Math.max(Math.ceil(t.length * 2), t.length + 8);
+  // 先看节点本身
+  const own = String(node.text || node.contentDesc || '');
+  if (own.length > limit) return true;
+  // 再看会上溯到的可点祖先（buildHitResult 同款：node.clickable ? node : 最近可点祖先）
+  let el = node.clickable && node.enabled ? node : node.parent;
+  for (; el; el = el.parent) {
+    if (el.clickable && el.enabled) {
+      const label = String(el.text || el.contentDesc || '');
+      return label.length > limit;
+    }
+  }
+  // 无可点祖先时看可点后代
+  const findDesc = (cur) => {
+    for (const child of cur.children ?? []) {
+      if (child.clickable && child.enabled) return child;
+      const hit = findDesc(child);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const desc = findDesc(node);
+  return desc ? String(desc.text || desc.contentDesc || '').length > limit : false;
 }
 
 /**
@@ -813,6 +888,13 @@ export function createLocator({ getTree, getSize, screencap, vlmCache = new Map(
     if (!matched && chain.matched) {
       matched = chain.matched;
       strategy = chain.strategy;
+    }
+
+    // 命中后置校验：折叠侧边栏父容器的 text 是「主菜单名+所有子项」拼接串，
+    // 命中后上溯到它会点到父容器、菜单打不开。文本远长于目标判 MISS，交给上层重试/展开。
+    if (matched && parsed.text && isOversizedTextMatch(matched, parsed.text)) {
+      matched = null;
+      strategy = 'none';
     }
 
     if (matched) {
