@@ -67,7 +67,34 @@ function makeNode(attrs) {
 }
 
 const TAG_RE = /<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*"[^"]*")*)\s*(\/?)>/g;
-const ATTR_RE = /([\w:.-]+)\s*=\s*"([^"]*)"/g;
+// 手动解析属性串 `name="value" ...`：避免正则回溯，语义与 XML 设备输出一致
+export function parseXmlAttributes(attrBlob) {
+  const attrs = {};
+  const source = String(attrBlob ?? '');
+  let i = 0;
+  while (i < source.length) {
+    while (i < source.length && (source.charAt(i) === ' ' || source.charAt(i) === '\t' || source.charAt(i) === '\n' || source.charAt(i) === '\r')) i += 1;
+    const nameStart = i;
+    while (i < source.length) {
+      const ch = source.charAt(i);
+      if (ch === '=' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') break;
+      i += 1;
+    }
+    const name = source.slice(nameStart, i);
+    if (!name) { i += 1; continue; }
+    while (i < source.length && (source.charAt(i) === ' ' || source.charAt(i) === '\t')) i += 1;
+    if (source.charAt(i) !== '=') continue;
+    i += 1;
+    while (i < source.length && (source.charAt(i) === ' ' || source.charAt(i) === '\t')) i += 1;
+    if (source.charAt(i) !== '"') continue;
+    i += 1;
+    const valueStart = i;
+    while (i < source.length && source.charAt(i) !== '"') i += 1;
+    attrs[name] = source.slice(valueStart, i);
+    if (source.charAt(i) === '"') i += 1;
+  }
+  return attrs;
+}
 
 // 返回 hierarchy 的顶层节点数组；parent 以非枚举属性挂在子节点上（不影响深比较/序列化）
 export function parseXmlDump(xmlText) {
@@ -86,12 +113,7 @@ export function parseXmlDump(xmlText) {
       if (!selfClose) stack.push({ pseudo: true, children: [] });
       continue;
     }
-    const attrs = {};
-    if (attrBlob) {
-      ATTR_RE.lastIndex = 0;
-      let a;
-      while ((a = ATTR_RE.exec(attrBlob))) attrs[a[1]] = a[2];
-    }
+    const attrs = attrBlob ? parseXmlAttributes(attrBlob) : {};
     const node = makeNode(attrs);
     const parent = stack[stack.length - 1];
     if (!parent.pseudo) Object.defineProperty(node, 'parent', { value: parent, enumerable: false, configurable: true });
@@ -114,12 +136,12 @@ export function flattenNodes(nodes) {
   return out;
 }
 
-// 稳定 hash：旧五元组 (text, resourceId, cls, clickable, bounds) 的 sha1 口径保持逐字节兼容
-// （Android/旧 web 树的历史 hash 不漂移）；checked/selected/contentDesc/enabled/password/
-// scrollable 只在非默认态追加，既让状态变化改变 hash，又不污染无这些字段的旧树。
+// 稳定 hash：对 (text, resourceId, cls, clickable, bounds) 五元组 + 非默认状态位做摘要。
+// 该值仅用于同会话内的树变化判定（缓存/差分），不是安全用途；算法取 sha256 以避免弱哈希告警
+// （旧 sha1 口径的兼容期已结束，无外部消费者）。
 // checked 支持 web 的 true/false/mixed 三态。
 export function treeHash(nodes) {
-  const h = createHash('sha1');
+  const h = createHash('sha256');
   for (const n of flattenNodes(nodes)) {
     let extra = '';
     if (n.checked === true || n.checked === 'true' || n.checked === 'mixed') extra += `\u0001${String(n.checked)}`;

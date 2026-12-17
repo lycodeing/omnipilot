@@ -11,9 +11,36 @@
 // 规则：只认尾部"数字+显式单位"（s/秒/ms/毫秒），不猜裸数字（避免 sleep 的秒/毫秒歧义坑）；
 // 引号（「」/“”/直引号）内的内容一律不提取——目标文案本身含数字+单位时不被误吞。
 // 返回 { text, timeoutMs }；无后缀时 timeoutMs=null、text 原样。
+// 解析尾部「数字+显式单位」后缀；返回 { value, unit, index } 或 null。
+// 只认 -?\d+(\.\d+)?，且整数部分必须存在（拒绝 ".5s"）。
+function parseTrailingTimeout(text) {
+  let unit = null;
+  for (const candidate of ['毫秒', 'ms', '秒', 's']) {
+    if (text.endsWith(candidate)) { unit = candidate; break; }
+  }
+  if (!unit) return null;
+  let i = text.length - unit.length;
+  while (i > 0 && (text.charAt(i - 1) === ' ' || text.charAt(i - 1) === '\t')) i -= 1;
+  let j = i;
+  let dotSeen = false;
+  while (j > 0) {
+    const ch = text.charAt(j - 1);
+    if (ch >= '0' && ch <= '9') { j -= 1; continue; }
+    if (ch === '.' && !dotSeen) { dotSeen = true; j -= 1; continue; }
+    break;
+  }
+  const numberText = text.slice(j, i);
+  if (!numberText || !(numberText.charAt(0) >= '0' && numberText.charAt(0) <= '9')) return null;
+  if (dotSeen) {
+    const segments = numberText.split('.');
+    if (segments.length !== 2 || !segments[0] || !segments[1]) return null;
+  }
+  return { value: Number(numberText), unit, index: j };
+}
+
 export function extractWaitTimeout(text) {
   const t = String(text ?? '').trim();
-  const m = /(\d+(?:\.\d+)?)\s*(ms|毫秒|s|秒)\s*$/.exec(t);
+  const m = parseTrailingTimeout(t);
   if (!m) return { text: t, timeoutMs: null };
   // 引号保护：后缀起点之前若存在未闭合的开引号，说明后缀落在引号内 → 不提取
   const before = t.slice(0, m.index);
@@ -21,9 +48,7 @@ export function extractWaitTimeout(text) {
   const closes = (before.match(/[」”]/g) || []).length;
   const straightQuotes = (before.match(/["']/g) || []).length;
   if (opens > closes || straightQuotes % 2 === 1) return { text: t, timeoutMs: null };
-  const value = Number(m[1]);
-  const unit = m[2];
-  const timeoutMs = (unit === 's' || unit === '秒') ? Math.round(value * 1000) : Math.round(value);
+  const timeoutMs = (m.unit === 's' || m.unit === '秒') ? Math.round(m.value * 1000) : Math.round(m.value);
   return { text: before.trim(), timeoutMs };
 }
 

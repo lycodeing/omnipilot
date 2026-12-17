@@ -212,8 +212,9 @@ async function parseBatchGroundReply(rawReply) {
     // 编号行回退：每行 "N. x1 y1 x2 y2" 或 "N: [x1,y1,x2,y2]"
     const lineItems = [];
     for (const line of rawReply.split(/\r?\n/)) {
-      const match = /^\s*(\d+)[.):、]\s*(.+)$/.exec(line);
-      if (match) lineItems.push({ i: Number(match[1]), bbox: match[2] });
+      const trimmed = line.trim();
+      const match = /^(\d+)[.):、](.*)$/.exec(trimmed);
+      if (match) lineItems.push({ i: Number(match[1]), bbox: match[2].trim() });
     }
     if (lineItems.length) items = lineItems;
   }

@@ -39,8 +39,15 @@ export function normalizeSelector(selector) {
   const s = String(selector ?? '');
   if (/^resourceId=/i.test(s)) return `id=${s.slice('resourceId='.length)}`;
   // within=<scope>::<inner> 两段各自归一
-  const within = /^within=(.+?)::(.+)$/s.exec(s);
-  if (within) return `within=${normalizeSelector(within[1])}::${normalizeSelector(within[2])}`;
+  const prefix = 'within=';
+  if (s.startsWith(prefix)) {
+    const index = s.indexOf('::', prefix.length);
+    if (index > prefix.length) {
+      const scope = s.slice(prefix.length, index);
+      const inner = s.slice(index + 2);
+      if (inner) return `within=${normalizeSelector(scope)}::${normalizeSelector(inner)}`;
+    }
+  }
   return s;
 }
 

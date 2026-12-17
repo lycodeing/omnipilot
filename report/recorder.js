@@ -439,7 +439,12 @@ export function loadShell(distDir) {
     } catch {
       return tag;
     }
-    const attrs = `${pre} ${post}`.replace(/\s+\b(?:defer|async|crossorigin)\b/gi, '').trim();
+    const dropAttrs = new Set(['defer', 'async', 'crossorigin']);
+    const attrs = `${pre} ${post}`
+      .split(' ')
+      .filter((token) => token && !dropAttrs.has(token.toLowerCase()))
+      .join(' ')
+      .trim();
     return `<script${attrs ? ` ${attrs}` : ''}>\n${code}\n</script>`;
   });
   html = html.replace(/<link\b([^>]*)>/gi, (tag, attrs) => {
