@@ -32,9 +32,27 @@ export function parseCoords(text) {
   const ky = /["']?y["']?\s*[:：]\s*(-?\d+(?:\.\d+)?)/i.exec(s);
   if (kx && ky) return { x: Math.round(Number(kx[1])), y: Math.round(Number(ky[1])) };
   // 裸数字对形态（"135, 2115" / "135 2115"）
-  const bare = /^\s*\{?\s*(-?\d+(?:\.\d+)?)\s*[,，]?\s+(-?\d+(?:\.\d+)?)\s*\}?\s*$/.exec(s.replace(/["']/g, ''));
-  if (bare) return { x: Math.round(Number(bare[1])), y: Math.round(Number(bare[2])) };
+  const cleaned = s.replace(/["']/g, '').trim();
+  const braceStart = cleaned.indexOf('{');
+  const braceEnd = cleaned.indexOf('}');
+  const inner = braceStart >= 0 && braceEnd > braceStart ? cleaned.slice(braceStart + 1, braceEnd).trim() : cleaned;
+  if (inner.includes(' ') || inner.includes('\t')) {
+    const parts = inner.replace(/[,，]/g, ' ').split(' ').filter(Boolean);
+    if (parts.length === 2 && isCoordinateNumber(parts[0]) && isCoordinateNumber(parts[1])) {
+      return { x: Math.round(Number(parts[0])), y: Math.round(Number(parts[1])) };
+    }
+  }
   return null;
+}
+
+// 裸坐标数字：可选负号 + 纯数字，最多一个小数点（拒绝 .5 / 1.2.3 / 1e3）
+function isCoordinateNumber(token) {
+  let body = String(token);
+  if (body.startsWith('-')) body = body.slice(1);
+  if (!body) return false;
+  const segments = body.split('.');
+  if (segments.length > 2) return false;
+  return segments.every((segment) => segment.length > 0 && [...segment].every((ch) => ch >= '0' && ch <= '9'));
 }
 
 export class CaseParseError extends Error {
@@ -74,8 +92,8 @@ function toLineView(rawLine, lineNo) {
 }
 
 // steps:/flow: 起始行（flow 是外部框架别名，sleep >100 在该形态下按毫秒兼容）
-const STEPS_HEADER = /^(?:steps|flow)\s*[:：]?\s*$/;
-const FLOW_HEADER = /^flow\s*[:：]?\s*$/;
+const STEPS_HEADER = /^(?:steps|flow)[:：]?$/;
+const FLOW_HEADER = /^flow[:：]?$/;
 const isStepsHeader = (text) => STEPS_HEADER.test(text);
 
 // 顶层键表：识别 → 取值写入 caseObj。只在进入 steps 之前识别（调用方保证）。
@@ -161,7 +179,7 @@ function parseAppInitBlock(lines, startIndex, parentIndent, ctx) {
     if (!view.text) { i++; continue; }
     if (view.indent <= parentIndent) break;
     i++;
-    const subKv = view.text.match(/^([\w]+)\s*[:：]\s*(.*)$/);
+    const subKv = view.text.match(/^(\w+)[ \t]*[:：](.*)$/);
     if (subKv) applyAppInitSubKey(appInit, subKv[1], unquote(subKv[2]).trim(), { ...ctx, lineNo: view.lineNo });
   }
   return { appInit, nextIndex: i };
@@ -240,13 +258,13 @@ function buildKnownStep(type, rawValue, ctx) {
 }
 
 function parseStepItem(view, ctx) {
-  const body = view.text.match(/^-\s*(.*)$/)[1];
-  const kv = body.match(/^([\w-]+)\s*[:：]\s*(.*)$/);
+  const body = view.text.slice(1).trimStart();
+  if (!body) return null; // 空 "-" 行：不产生步骤
+  const kv = body.match(/^([\w-]+)[ \t]*[:：](.*)$/);
   if (kv && isCommandName(kv[1])) return buildKnownStep(normalizeType(kv[1]), kv[2], ctx);
   // 已知参数名（如误缩进的 value:）不当作步骤；其余未知 "key: value" 视为任务文本
   if (kv && /^[A-Za-z][\w-]*$/.test(kv[1])) throwUnknownCommand(kv[1], kv[2], ctx);
-  if (body) return { type: 'ai', text: unquote(body) };
-  return null; // 空 "-" 行：不产生步骤
+  return { type: 'ai', text: unquote(body) };
 }
 
 // 续行参数：coerce 落字段；sleep 的 ms 换算；timeout 冲突/错位告警
@@ -272,7 +290,7 @@ function applyParamLine(current, key, rawValue, { source, lineNo, warnings }) {
 
 // 缩进续行：参数行（value/direction/…）、误缩进的命令行（报错）、或文本换行空格拼接
 function applyContinuationLine(ctx, view) {
-  const p = view.text.match(/^([\w-]+)\s*[:：]\s*(.*)$/);
+  const p = view.text.match(/^([\w-]+)[ \t]*[:：](.*)$/);
   if (p && PARAM_KEYS.has(p[1])) {
     applyParamLine(ctx.current, p[1], p[2], { ...ctx, lineNo: view.lineNo });
     return;
@@ -326,12 +344,14 @@ export function parseCaseText(text, { source = 'text', allowCoords = null } = {}
   if (allowCoords === true) caseObj.allowCoords = true;
   const ctx = { source, caseObj, warnings: caseObj.warnings, cliAllowCoords: allowCoords, isFlow: false, current: null };
   const state = { ctx, caseObj, lines, inSteps: false };
-  for (let i = 0; i < lines.length; i++) {
+  let i = 0;
+  while (i < lines.length) {
     const view = toLineView(lines[i], i + 1);
+    i += 1;
     if (!view.text) continue;
     if (!state.inSteps) {
-      const next = parseHeaderLine({ ...view, index: i }, state);
-      if (next !== null) { i = next; continue; }
+      const next = parseHeaderLine({ ...view, index: i - 1 }, state);
+      if (next !== null) { i = next + 1; continue; }
     }
     if (enterStepsIfHeader(view, state)) continue;
     if (state.inSteps) parseStepsRegionLine(view, state);

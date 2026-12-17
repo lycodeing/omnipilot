@@ -405,7 +405,7 @@ test('I2 .env 值 tail 空白 trim + I1 probe 人读模板含 family（文本断
   // 重构后 .env 加载提取到 loadEnvFile()，变量名从 m/v 改为 match/value。
   const envBlock = src.slice(src.indexOf('function loadEnvFile'), src.indexOf('loadEnvFile();'));
   assert.ok(envBlock.length > 0, '定位到 loadEnvFile');
-  assert.match(envBlock, /let\s+value\s*=\s*match\[2\]\.trim\(\);/, '.env 值须 match[2].trim()（否则尾随空白吃掉引号剥离/污染 URL）');
+  assert.match(envBlock, /let\s+value\s*=\s*line\.slice\(eq \+ 1\)\.trim\(\);/, '.env 值须 trim()（否则尾随空白吃掉引号剥离/污染 URL）');
   assert.match(envBlock, /value\.startsWith\('"'\)[\s\S]*value\.slice\(1, -1\)/, '引号剥离逻辑保持不变');
 
   // I1：probe 分支人读模板须含 family/note。重构后变量名从 human 改为 humanText，

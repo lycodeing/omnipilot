@@ -83,14 +83,20 @@ function isLogicLayer(t) {
 //      ensureRenderTarget/reconnectRender 会选错渲染层 webview（真机踩坑）。
 // 返回值需与逻辑层 normalizeRoute(route) 可比对（reconnectRender/ensureRenderTarget 用它选栈顶页）。
 function normalizePagePath(value) {
-  return String(value || '').replace(/\.html$/, '').replace(/^\/+/, '').replace(/\/+$/, '');
+  let path = String(value || '');
+  if (path.endsWith('.html')) path = path.slice(0, -'.html'.length);
+  while (path.startsWith('/')) path = path.slice(1);
+  while (path.endsWith('/')) path = path.slice(0, -1);
+  return path;
 }
 
 function renderPagePath(t) {
   if (!isRenderWebview(t)) return null;
   if (typeof t.title === 'string') {
-    const m = /^Webview:\s*(.+)$/i.exec(t.title.trim());
-    if (m) return normalizePagePath(m[1].trim());
+    const title = t.title.trim();
+    if (title.toLowerCase().startsWith('webview:')) {
+      return normalizePagePath(title.slice('webview:'.length).trim());
+    }
   }
   const url = typeof t.url === 'string' ? t.url : '';
   // instanceframe.html?pageName=pages/xxx —— 路径在查询参数里
@@ -109,9 +115,19 @@ function renderPagePath(t) {
 
 function projectPathOf(target) {
   const url = typeof target.url === 'string' ? target.url : '';
-  const matched = /[?&]([^=]*projectpath)=([^&#]*)/i.exec(url);
-  if (!matched) return null;
-  try { return decodeURIComponent(matched[2]); } catch (error) { return null; }
+  const question = url.indexOf('?');
+  if (question < 0) return null;
+  const hash = url.indexOf('#', question);
+  const query = url.slice(question + 1, hash < 0 ? undefined : hash);
+  for (const part of query.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const key = (eq < 0 ? part : part.slice(0, eq)).toLowerCase();
+    if (!key.endsWith('projectpath')) continue;
+    const raw = eq < 0 ? '' : part.slice(eq + 1);
+    try { return decodeURIComponent(raw); } catch (error) { return null; }
+  }
+  return null;
 }
 
 function targetBelongsTo(target, ideWindow) {

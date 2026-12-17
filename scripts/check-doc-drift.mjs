@@ -19,16 +19,59 @@ const contract = readFileSync(rootPath('docs/CONTRACT-CORE.md'), 'utf8');
 const design = readFileSync(rootPath('docs/DESIGN.md'), 'utf8');
 const pkg = JSON.parse(readFileSync(rootPath('package.json'), 'utf8'));
 
+// 在指定后缀词前找最近的数字（容忍空格；工具数允许可选的 agent 中间词）
+function findToolCount(text) {
+  const source = String(text);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source.charAt(i);
+    if (ch < '0' || ch > '9') { i += 1; continue; }
+    let j = i;
+    while (j < source.length && source.charAt(j) >= '0' && source.charAt(j) <= '9') j += 1;
+    const count = Number(source.slice(i, j));
+    let k = j;
+    while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    if (source.charAt(k) !== '个') { i = j; continue; }
+    k += 1;
+    while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    if (source.startsWith('agent', k)) {
+      k += 'agent'.length;
+      while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    }
+    if (source.startsWith('工具', k)) return count;
+    i = j;
+  }
+  return null;
+}
+
+function findRuleCount(text) {
+  const source = String(text);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source.charAt(i);
+    if (ch < '0' || ch > '9') { i += 1; continue; }
+    let j = i;
+    while (j < source.length && source.charAt(j) >= '0' && source.charAt(j) <= '9') j += 1;
+    const count = Number(source.slice(i, j));
+    let k = j;
+    while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    if (source.startsWith('条规则', k)) return count;
+    i = j;
+  }
+  return null;
+}
+
 // 1. 工具数
 for (const [name, text] of [['README.md', readme], ['docs/ARCHITECTURE.md', arch]]) {
-  const m = /(\d+)\s*个(?:\s*agent)?\s*工具/.exec(text);
-  if (m && Number(m[1]) !== EXPECTED_TOOLS.length) {
-    errors.push(`${name}: 工具数 ${m[1]} ≠ 实际 ${EXPECTED_TOOLS.length}`);
+  const toolCount = findToolCount(text);
+  if (toolCount !== null && toolCount !== EXPECTED_TOOLS.length) {
+    errors.push(`${name}: 工具数 ${toolCount} ≠ 实际 ${EXPECTED_TOOLS.length}`);
   }
 }
 // 2. lint 规则数
-const lintM = /(\d+)\s*条规则|八条规则|九条规则/.exec(contract);
+const lintCount = findRuleCount(contract);
 if (contract.includes('八条规则') && ruleIds.length !== 8) errors.push(`CONTRACT-CORE: lint "八条规则" ≠ 实际 ${ruleIds.length}`);
+if (lintCount !== null && lintCount !== ruleIds.length) errors.push(`CONTRACT-CORE: lint 规则数 ${lintCount} ≠ 实际 ${ruleIds.length}`);
 // 3. 底座版本
 const piVer = pkg.dependencies['@earendil-works/pi-coding-agent'].replace(/[\^~]/, '');
 const designM = /v(\d+\.\d+\.\d+)/.exec(design);

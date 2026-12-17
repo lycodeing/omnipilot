@@ -67,12 +67,16 @@ function loadEnvFile() {
   for (const envPath of candidates) {
     let envText;
     try { envText = fs.readFileSync(envPath, 'utf8'); } catch { continue; }
-    for (const line of envText.split(/\r?\n/)) {
-      const match = /^\s*([A-Za-z_][\w]*)\s*=\s*(.*)\s*$/.exec(line);
-      if (!match || line.trim().startsWith('#')) continue;
-      let value = match[2].trim();
+    for (const rawLine of envText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      if (!/^[A-Za-z_]\w*$/.test(key)) continue;
+      let value = line.slice(eq + 1).trim();
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-      if (process.env[match[1]] === undefined) process.env[match[1]] = value;
+      if (process.env[key] === undefined) process.env[key] = value;
     }
     return; // 首个命中的文件生效，不叠加（避免两处配置互相污染的歧义）
   }

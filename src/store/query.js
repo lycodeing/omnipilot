@@ -12,17 +12,21 @@ function getByPath(obj, path) {
   return cur;
 }
 
-// 顺序敏感：!= 必须先于 = 参与匹配
-const CLAUSE_RE = /^([A-Za-z_$][\w$.]*)\s*(!=|=|>|<)\s*(.*)$/;
-
 function parseClause(text) {
-  const m = String(text).trim().match(CLAUSE_RE);
-  const lit = m ? m[3].trim() : null;
-  if (!m || !lit || /^[=!<>]/.test(lit)) {
+  const source = String(text).trim();
+  let index = -1;
+  let op = null;
+  for (const candidate of ['!=', '=', '>', '<']) {
+    const found = source.indexOf(candidate);
+    if (found >= 0 && (index < 0 || found < index)) { index = found; op = candidate; }
+  }
+  const lit = index >= 0 ? source.slice(index + op.length).trim() : null;
+  const field = index >= 0 ? source.slice(0, index).trim() : '';
+  if (!op || !lit || !/^[A-Za-z_$][\w$.]*$/.test(field) || /^[=!<>]/.test(lit)) {
     // 拦截 'n >> 2' / 'n == 2' 这类被前缀吞掉的非法子句
     throw new Error(`query.where 子句不合法: "${text}"`);
   }
-  return { field: m[1], op: m[2], lit };
+  return { field, op, lit };
 }
 
 function parseWhere(where) {

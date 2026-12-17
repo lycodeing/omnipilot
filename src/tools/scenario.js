@@ -378,8 +378,11 @@ export function parseGenericReply(raw) {
   try { obj = repairJson(raw); } catch { obj = null; }
   if (!obj || typeof obj !== 'object') {
     const text = String(raw ?? '').trim();
-    const blocked = /^BLOCKED[:：]\s*(.+)$/i.exec(text);
-    if (blocked) return { actions: [], done: false, blocked: blocked[1].trim() };
+    const lower = text.toLowerCase();
+    if (lower.startsWith('blocked:') || lower.startsWith('blocked：')) {
+      const reason = text.slice('blocked:'.length).trim();
+      if (reason) return { actions: [], done: false, blocked: reason };
+    }
     if (text && text.length <= SELF_DONE_MAX_LENGTH && /完成/.test(text)) return { actions: [], done: true, blocked: null };
     return null;
   }
@@ -618,7 +621,8 @@ async function assessGenericProgress({ device, actions, acted, hashBefore, valid
   const hashChanged = hashAfter !== hashBefore;
   // 同一目标集合往返：本轮动作目标集合（排序去重）与上轮相同且 hash 回到上上轮值
   // → 开↔关振荡。按集合比对而非仅单动作轮——双动作轮同样会振荡（S4 实测）。
-  const roundTargetKey = [...new Set(actions.map((a) => `${a.op}:${a.target}`))].sort().join('|') || null;
+  const roundTargetKey = [...new Set(actions.map((a) => `${a.op}:${a.target}`))]
+    .sort((a, b) => a.localeCompare(b)).join('|') || null;
   const oscillating = hashChanged && roundTargetKey && roundTargetKey === lastRoundTargetKey && hashAfter === prevPrevHash;
   return {
     progressed: acted > 0 && (errorCleared || (hashChanged && !oscillating)),

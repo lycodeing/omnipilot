@@ -5,12 +5,22 @@ const SYSTEM_HINT = '只输出 JSON，不要输出任何其他文字或代码块
 
 export class JsonParseError extends Error {}
 
+// 剥代码围栏（容忍 ```/```json），无围栏返回原文本
+function stripCodeFence(value) {
+  const source = String(value ?? '');
+  const start = source.indexOf('```');
+  if (start < 0) return source;
+  let bodyStart = start + 3;
+  if (source.slice(bodyStart, bodyStart + 4).toLowerCase() === 'json') bodyStart += 4;
+  const end = source.indexOf('```', bodyStart);
+  if (end < 0) return source;
+  return source.slice(bodyStart, end).trim() || source;
+}
+
 // 容错解析：剥代码块围栏、截取首尾大括号、修正尾逗号
 export function repairJson(text) {
   if (typeof text !== 'string') throw new JsonParseError('响应不是文本');
-  let t = text.trim();
-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) t = fence[1].trim();
+  let t = stripCodeFence(text).trim();
   const first = Math.min(...['{', '['].map((c) => { const i = t.indexOf(c); return i === -1 ? Infinity : i; }));
   if (first !== Infinity) t = t.slice(first);
   const lastBrace = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
@@ -23,7 +33,9 @@ export function repairJson(text) {
 
 export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs = 60_000, transcriptWriter = null } = {}) {
   if (!url || !model) throw new Error('createChatClient 需要 url 与 model');
-  const endpoint = url.replace(/\/+$/, '') + '/chat/completions';
+  let baseUrl = String(url);
+  while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
+  const endpoint = baseUrl + '/chat/completions';
   // reasoning：思考控制参数对象（由 coord/reasoning.js 按 family+端点翻译好），直接展开进请求体；
   // maxTokens：可选 max_tokens 上限；system：非空时覆盖默认 JSON 提示词。三者均不影响既有调用方。
   // transcriptWriter：可选落盘钩子，每次 HTTP 尝试（含重试）记一条完整交互；写入失败不阻断请求。

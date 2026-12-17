@@ -111,7 +111,7 @@ test('hash 稳定性：同 fixture 重复映射 hash 全等；内容变化 hash 
   const h1 = treeHash(mapAriaTree(ARIA_FIXTURE, DOM_ANCHORS));
   const h2 = treeHash(mapAriaTree(structuredClone(ARIA_FIXTURE), structuredClone(DOM_ANCHORS)));
   assert.equal(h1, h2);
-  assert.match(h1, /^[0-9a-f]{16}$/); // 共享 uitree.treeHash 口径（sha1 前 16 位）
+  assert.match(h1, /^[0-9a-f]{16}$/); // 共享 uitree.treeHash 口径（sha256 前 16 位）
   const changed = structuredClone(ARIA_FIXTURE);
   changed[0].children.push({ role: 'button', name: '新按钮', ref: 'e99', box: { x: 8, y: 400, width: 60, height: 28 } });
   assert.notEqual(treeHash(mapAriaTree(changed, DOM_ANCHORS)), h1);
@@ -503,14 +503,14 @@ test('treeHash：勾选生效（checked false→true）hash 必变——有效�
   assert.notEqual(on, off, '勾选前后树文本相同但 hash 必须不同（checked 段入 hash）');
 });
 
-test('treeHash：无 checked 节点的树哈希逐字节不变（Android/旧 web 树向后兼容）', async () => {
+test('treeHash：无 checked 节点的树哈希口径稳定（sha256 前 16 位）', async () => {
   const { createHash } = await import('node:crypto');
-  // 手工构造与旧五元组同形的节点，验证追加段只在 checked!=null 时出现
+  // 手工构造与五元组同形的节点，验证追加段只在 checked!=null 时出现
   const legacyNodes = [{ index: 0, text: '登录', resourceId: 'login-btn', cls: 'web.button', clickable: true, enabled: true, bounds: [1100, 70, 1160, 98], center: [1130, 84], children: [] }];
   const h = treeHash(legacyNodes);
-  // 旧口径参照：sha1("text\u0001resourceId\u0001cls\u0001clickable\u0001bounds\u0002") 前 16 位
-  const legacyRef = createHash('sha1').update('登录\u0001login-btn\u0001web.button\u00011\u00011100,70,1160,98\u0002').digest('hex').slice(0, 16);
-  assert.equal(h, legacyRef, '无 checked 节点哈希须与旧五元组口径逐字节一致');
+  // 口径参照：sha256("text\u0001resourceId\u0001cls\u0001clickable\u0001bounds\u0002") 前 16 位
+  const legacyRef = createHash('sha256').update('登录\u0001login-btn\u0001web.button\u00011\u00011100,70,1160,98\u0002').digest('hex').slice(0, 16);
+  assert.equal(h, legacyRef, '无 checked 节点哈希须与五元组口径逐字节一致');
 });
 
 test('mapAriaNode：expanded=true 采集为非枚举属性（下拉触发开合确定性信号）；false/缺省不挂载', () => {
