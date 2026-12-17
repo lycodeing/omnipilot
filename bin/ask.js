@@ -262,8 +262,8 @@ const usage = `omnipilot — 跨端场景测试 agent（当前支持：Android /
   mcp list|check|call  MCP 工具管理
 
 全局参数:
-  --device <serial>    Android 序列号、web 虚拟 serial（缺省 web），或小程序 cdp:host:port / host:port
-  --platform <name>    目标平台（android / web / miniprogram；覆盖 YAML 顶层 platform: 键；
+  --device <serial>    Android 序列号、web 虚拟 serial（缺省 web），或小程序/WMPF cdp:host:port / host:port
+  --platform <name>    目标平台（android / web / miniprogram / wmpf；覆盖 YAML 顶层 platform: 键；
                       web 用本机 Chrome/chromium，无需 adb 设备；doctor --device --platform web 可自检浏览器环境）
   --headed             web 平台有头浏览器（调试用；缺省 headless）
   --cdp <url>          web 平台接管既有 Chrome 的 CDP 地址（二期实现，当前响亮报错）
