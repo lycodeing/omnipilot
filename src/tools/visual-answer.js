@@ -9,6 +9,7 @@
 
 import { compressForContext } from '../image/png.js';
 import { decodePng, pixelAt, isBlueish, isColorish, parseHexColor } from '../device/png.js';
+import { stripCodeFence } from './json-fence.js';
 
 // 从 start 处的 '{' 起找配对 '}' 的下一位置（跳过字符串字面量与转义）；找不到返回 -1。
 function findBalancedEnd(text, start) {
@@ -53,18 +54,6 @@ function normalizeReply(obj) {
     option: String(obj.option ?? ''),
     bbox,
   };
-}
-
-// 剥代码围栏（容忍 ```/```json），无围栏返回原文本
-function stripCodeFence(value) {
-  const source = String(value ?? '');
-  const start = source.indexOf('```');
-  if (start < 0) return source;
-  let bodyStart = start + 3;
-  if (source.slice(bodyStart, bodyStart + 4).toLowerCase() === 'json') bodyStart += 4;
-  const end = source.indexOf('```', bodyStart);
-  if (end < 0) return source;
-  return source.slice(bodyStart, end).trim() || source;
 }
 
 // 题号归一：从「第1/5题」等文本提取「1/5」；无题号返回原值
