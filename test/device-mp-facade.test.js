@@ -43,6 +43,7 @@ function makeConnection(overrides = {}) {
     },
     async systemInfo() { return { windowWidth: 390, windowHeight: 844 }; },
     async tapXY(x, y) { calls.push(['tapXY', x, y]); },
+    async swipeXY(x, y, deltaX) { calls.push(['swipeXY', x, y, deltaX]); },
     async longpressXY(x, y, holdMs) { calls.push(['longpressXY', x, y, holdMs]); },
     async typeXY(x, y, value, options) { calls.push(['typeXY', x, y, value, options]); },
     async scrollAt(x, y, { deltaX = 0, deltaY = 0 } = {}) {
@@ -570,15 +571,52 @@ test('key 仅支持 back/enter，明确拒绝 home/recent', async () => {
   await device.close();
 });
 
-test('不支持的进程与手势语义结构化失败，网络档位不伪造支持', async () => {
+test('不支持的进程语义结构化失败，网络档位不伪造支持', async () => {
   const { device } = await makeDevice();
-  for (const result of [await device.swipe('top', 'bottom'), await device.terminate('miniprogram'), await device.clearAppData('miniprogram')]) {
+  for (const result of [await device.terminate('miniprogram'), await device.clearAppData('miniprogram')]) {
     assert.equal(result.ok, false);
     assert.equal(result.code, 'UNSUPPORTED');
     assert.match(result.error, /不支持/);
   }
   assert.deepEqual(await device.netSetProfile('4g'), { ok: false, profile: '4g', error: '微信小程序平台不支持网络档位切换', code: 'UNSUPPORTED' });
   assert.deepEqual(await device.netStatus(), { profile: 'unknown' });
+  await device.close();
+});
+
+test('swipe 派发横向拖拽手势，区域名解析为视口横轴端点', async () => {
+  const { device, calls } = await makeDevice();
+  // regionPoint：left=20% 宽（x=78）、right=80% 宽（x=312），deltaX=+234，y=屏幕中点
+  const result = await device.swipe('left', 'right');
+  assert.equal(result.ok, true);
+  assert.equal(result.error, null);
+  const swipeCall = calls.find(([name]) => name === 'swipeXY');
+  assert.ok(swipeCall, '必须调用 swipeXY');
+  assert.equal(swipeCall[3], 234, 'deltaX 应为 right(80%) - left(20%) 的区域跨度');
+  assert.equal(swipeCall[1], 78, '起点 x 应为视口宽 20%');
+  assert.equal(swipeCall[2], 422, '起点 y 应为视口高一半');
+  await device.close();
+});
+
+test('swipe 起终点横向重合报参数错误，不派发手势', async () => {
+  const { device, calls } = await makeDevice();
+  const result = await device.swipe('left', 'left');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /deltaX=0/);
+  assert.equal(calls.find(([name]) => name === 'swipeXY'), undefined);
+  await device.close();
+});
+
+test('swipe 手势提交不确定时返回失败且不伪装成功', async () => {
+  const { device } = await makeDevice({}, {
+    async swipeXY() {
+      const error = new Error('动作提交状态不确定(swipe.press)');
+      error.code = 'ACTION_COMMIT_UNCERTAIN';
+      throw error;
+    },
+  });
+  const result = await device.swipe('right', 'left');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /不确定/);
   await device.close();
 });
 
