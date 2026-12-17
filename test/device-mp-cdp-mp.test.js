@@ -690,21 +690,26 @@ test('并发 IDE 读恢复合并为一次重连并转发到新 client', async ()
   await mp.disconnect();
 });
 
-test('输入、清场、回车与滚轮命令使用 IDE 顶层输入通道', async () => {
+test('输入、清场、回车走渲染层目标，滚轮命令走 IDE 顶层输入通道', async () => {
   const harness = createHarness();
   const mp = await connectCdpMp(harness.options);
   assert.deepEqual(await mp.typeXY(1, 1, '混合 text', { clear: true }), { ok: true, delivery: 'acknowledged' });
   await mp.pressEnter();
   await mp.scrollAt(1, 1, { deltaY: 120 });
   await mp.scrollAt(2, 3, { deltaX: 80 });
-  const ideCalls = harness.created[0].calls;
+  const ideCalls = harness.created.find((c) => c.targetId === 'ide-1').calls;
+  const renderCalls = harness.created.find((c) => c.targetId === 'render-1').calls;
   const selectAllModifier = process.platform === 'darwin' ? 4 : 2;
-  const selectAllKeys = ideCalls.filter((call) => call.method === 'Input.dispatchKeyEvent' && call.params.key === 'a');
+  const selectAllKeys = renderCalls.filter((call) => call.method === 'Input.dispatchKeyEvent' && call.params.key === 'a');
   assert.equal(selectAllKeys.length, 2, '全选只发一对按键，不能同时发 Meta+A 与 Ctrl+A');
   assert.equal(selectAllKeys[0].params.modifiers, selectAllModifier);
   assert.equal(selectAllKeys[1].params.modifiers, selectAllModifier);
-  assert.ok(ideCalls.some((call) => call.method === 'Input.insertText' && call.params.text === '混合 text'));
-  assert.equal(ideCalls.filter((call) => call.params.key === 'Enter').length, 2);
+  assert.ok(renderCalls.some((call) => call.method === 'Input.insertText' && call.params.text === '混合 text'));
+  // 回车三连：rawKeyDown + char + keyUp（只发 keyDown/keyUp 不触发小程序 input 的 confirm）
+  const enterCalls = renderCalls.filter((call) => call.method === 'Input.dispatchKeyEvent' && call.params.key === 'Enter');
+  assert.deepEqual(enterCalls.map((call) => call.params.type), ['rawKeyDown', 'char', 'keyUp']);
+  assert.equal(ideCalls.filter((call) => call.method === 'Input.insertText').length, 0, '文本输入不经 IDE 通道（到不了渲染层原生 input）');
+  assert.equal(ideCalls.filter((call) => call.params.key === 'Enter').length, 0, '回车不经 IDE 通道');
   assert.ok(harness.ideEvents.some((event) => event.type === 'mouseWheel' && event.deltaY === 120 && event.deltaX === 0));
   assert.ok(harness.ideEvents.some((event) => event.type === 'mouseWheel' && event.deltaX === 80 && event.deltaY === 0));
   await mp.disconnect();

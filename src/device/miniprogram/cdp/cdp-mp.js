@@ -486,6 +486,20 @@ async function connectCdpMp(options = {}) {
     return r && r.result ? r.result.value : undefined;
   }
 
+  // 渲染层 Input 域命令（insertText / dispatchKeyEvent）：与 evalRender 同款重连重试。
+  // 实测（2026-12-17，小程序搜索框）：IDE 顶层窗口的 Input 域事件到不了渲染层原生
+  // input——insertText 写入不生效、回车不触发小程序 input 的 confirm；只有渲染层 target 生效。
+  async function sendRenderInput(method, params) {
+    await ensureRenderTarget();
+    try {
+      return await renderClient.send(method, params);
+    } catch (error) {
+      if (!isRenderClosedError(error)) throw error;
+      const client = (await reconnectRender()) || renderClient;
+      return client.send(method, params);
+    }
+  }
+
   // page 对象：只承载纯状态读取能力（坐标范式下不需要元素句柄）
   async function currentPage() {
     const info = await evalLogic(CURRENT_PAGE_EXPR);
@@ -637,8 +651,62 @@ async function connectCdpMp(options = {}) {
     return { ideX, ideY, delivery: 'acknowledged' };
   }
 
+  // 触摸点击：渲染层合成 touch 序列 + IDE 输入桥 click 同时派发，对齐真实用户手势语义。
+  // 实测（2026-12-17，小程序筛选入口）：IDE 输入桥的 press/release 只产生 click
+  // 事件，uni-app 组件的 @tap（绑定 touchstart/touchend，如 advanced-filter 筛选入口）
+  // 不触发；合成 TouchEvent 则能触发 @tap。合成事件不可信，不派发 mouse 合成 click，
+  // 故两类监听需同时派发（真实用户手势下 touch 与 click 本来都会发生，不会重复触发）。
+  async function touchTap(x, y) {
+    const expr = `(async () => {
+      const mk = (type, cx, cy, target) => {
+        const t = new Touch({ identifier: 1, target, clientX: cx, clientY: cy, pageX: cx, pageY: cy, radiusX: 2, radiusY: 2, rotationAngle: 0, force: 1 });
+        return new TouchEvent(type, { cancelable: true, bubbles: true, composed: true, touches: type === 'touchend' ? [] : [t], targetTouches: type === 'touchend' ? [] : [t], changedTouches: [t] });
+      };
+      const el = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)});
+      if (!el) return { ok: false, error: '点击点 (${Math.round(x)},${Math.round(y)}) 不在任何元素上' };
+      el.dispatchEvent(mk('touchstart', ${Math.round(x)}, ${Math.round(y)}, el));
+      await new Promise(r => setTimeout(r, 50));
+      el.dispatchEvent(mk('touchend', ${Math.round(x)}, ${Math.round(y)}, el));
+      return { ok: true };
+    })()`;
+    let result;
+    try {
+      result = await evalRender(expr);
+    } catch (error) {
+      return { ok: false, error: `渲染层合成 touch 点击失败: ${String(error?.message ?? error)}` };
+    }
+    if (result && result.ok === false) return result;
+    return { ok: true };
+  }
+
   async function tapXY(x, y) {
-    return dispatchPointerGesture(x, y, clickSettleMs, 'tap');
+    const p = await resolveTapPoint(x, y);
+    // 先派发合成 touch（不依赖 IDE 桥，失败也要补 IDE click 保证 @click 元素不丢）
+    const touch = await touchTap(p.x, p.y);
+    const { ideX, ideY } = await mapper.toIdeCoord(p.x, p.y);
+    try {
+      await sendIdeCommit(
+        'Input.dispatchMouseEvent',
+        mouseEvent('mousePressed', ideX, ideY),
+        'tap.press',
+        { ideX, ideY, touchOk: touch.ok },
+      );
+    } catch (error) {
+      if (error.code === 'ACTION_COMMIT_UNCERTAIN') {
+        await sendIdeRecoverable(
+          'Input.dispatchMouseEvent', mouseEvent('mouseReleased', ideX, ideY),
+        ).catch(() => {});
+      }
+      throw error;
+    }
+    await sleep(clickSettleMs);
+    await sendIdeCommit(
+      'Input.dispatchMouseEvent',
+      mouseEvent('mouseReleased', ideX, ideY),
+      'tap.release',
+      { ideX, ideY },
+    );
+    return { ideX, ideY, delivery: 'acknowledged' };
   }
 
   // wheel 自身就是副作用提交；unknown 时只重连，不重放滚轮，由上层检查滚动位置后态。
@@ -659,7 +727,49 @@ async function connectCdpMp(options = {}) {
     return { ideX, ideY, delivery: 'acknowledged' };
   }
 
+  // 横向/斜向拖动手势（swiper 轮播、横向 scroll-view）：在渲染层合成 TouchEvent 序列。
+  // 不走 IDE 输入桥：实测该桥只把 press/release 合成为 click（tap 可用），
+  // press+move 的拖拽序列整段被丢弃（swiper 收不到 touchmove，2026-12-16 真机验证）；
+  // 渲染层合成 TouchEvent 是 uni-app swiper/scroll-view 唯一响应的横向手势通道。
+  // 合成事件不走 exparser 的 tap 合成，不会误触「即将打开其他小程序」确认弹窗。
+  async function swipeXY(x, y, deltaX, { durationMs = 300, stepMs = 40 } = {}) {
+    const steps = Math.max(2, Math.min(12, Math.round(durationMs / stepMs)));
+    // 坐标在 Node 侧先取整再插值：内层脚本的变量名若出现在模板串里会被外层求值（ReferenceError）。
+    const sx = Math.round(x);
+    const sy = Math.round(y);
+    const ex = Math.round(x + deltaX);
+    // 脚本在渲染层执行：每步 move 前重取 elementFromPoint（转场中节点可能重建）。
+    const expr = `(async () => {
+      const mkTouch = (type, cx, cy, target) => {
+        const t = new Touch({ identifier: 1, target, clientX: cx, clientY: cy, pageX: cx, pageY: cy, radiusX: 2, radiusY: 2, rotationAngle: 0, force: 1 });
+        return new TouchEvent(type, { cancelable: true, bubbles: true, composed: true, touches: type === 'touchend' ? [] : [t], targetTouches: type === 'touchend' ? [] : [t], changedTouches: [t] });
+      };
+      const startX = ${sx}, endX = ${ex}, y = ${sy};
+      const el = document.elementFromPoint(startX, y);
+      if (!el) return { ok: false, error: 'swipe 起点 (${sx},${sy}) 不在任何元素上' };
+      el.dispatchEvent(mkTouch('touchstart', startX, y, el));
+      for (let i = 1; i <= ${steps}; i++) {
+        const cx = Math.round(startX + (${deltaX} * i) / ${steps});
+        const cur = document.elementFromPoint(cx, y) || el;
+        cur.dispatchEvent(mkTouch('touchmove', cx, y, cur));
+        await new Promise(r => setTimeout(r, ${stepMs}));
+      }
+      el.dispatchEvent(mkTouch('touchend', endX, y, el));
+      return { ok: true };
+    })()`;
+    let result;
+    try {
+      result = await evalRender(expr);
+    } catch (error) {
+      return { ok: false, error: `渲染层合成 touch 拖拽失败: ${String(error?.message ?? error)}` };
+    }
+    if (result && result.ok === false) return { ok: false, error: result.error };
+    return { delivery: 'acknowledged' };
+  }
+
   // 输入序列中的每一条键盘命令都可能改变输入框；unknown 后不重放整段输入。
+  // 键盘/文本输入走渲染层 target（sendRenderInput）：IDE 顶层窗口的 Input 域事件到不了
+  // 渲染层原生 input（insertText 不生效、全选删除无效），渲染层才触发 Vue 的 input 回调。
   async function typeXY(x, y, value, { clear = false } = {}) {
     await tapXY(x, y);
     await sleep(clickSettleMs);
@@ -667,24 +777,23 @@ async function connectCdpMp(options = {}) {
       // 全选修饰键必须按宿主平台二选一：macOS 上 Ctrl+A 是「移到行首」而非全选，
       // 先 Meta+A 再 Ctrl+A 会取消选区，随后的 Backspace 在行首成为 no-op，旧文本残留。
       const selectAllModifier = process.platform === 'darwin' ? 4 : 2;
-      await sendIdeCommit('Input.dispatchKeyEvent', {
+      await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyDown', modifiers: selectAllModifier, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
-      }, 'input.select_all_down', { modifiers: selectAllModifier });
-      await sendIdeCommit('Input.dispatchKeyEvent', {
+      });
+      await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyUp', modifiers: selectAllModifier, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
-      }, 'input.select_all_up', { modifiers: selectAllModifier });
-      await sendIdeCommit('Input.dispatchKeyEvent', {
+      });
+      await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8,
-      }, 'input.clear_down');
-      await sendIdeCommit('Input.dispatchKeyEvent', {
+      });
+      await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8,
-      }, 'input.clear_up');
+      });
       await sleep(60);
     }
-    await sendIdeCommit(
+    await sendRenderInput(
       'Input.insertText',
       { text: String(value == null ? '' : value) },
-      'input.insert_text',
     );
     return { ok: true, delivery: 'acknowledged' };
   }
@@ -695,13 +804,17 @@ async function connectCdpMp(options = {}) {
     );
   }
 
+  // 回车三连：rawKeyDown + char + keyUp，必须发到渲染层（见 sendRenderInput 注释）。
+  // 只发 keyDown+keyUp 不会触发小程序 input 的 confirm（实测：搜索框回车无反应，
+  // 补 char 后成功触发 em-search @confirm → 搜索弹层打开）。
   async function pressEnter() {
-    await sendIdeCommit('Input.dispatchKeyEvent', {
-      type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
-    }, 'enter.key_down');
-    await sendIdeCommit('Input.dispatchKeyEvent', {
-      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13,
-    }, 'enter.key_up');
+    await sendRenderInput('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+    await sendRenderInput('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+    await sendRenderInput('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
     return { ok: true, delivery: 'acknowledged' };
   }
 
@@ -742,6 +855,7 @@ async function connectCdpMp(options = {}) {
     },
     // CDP 坐标范式专属能力（cdp-tools 使用）
     tapXY,
+    swipeXY,
     scrollAt,
     typeXY,
     longpressXY,

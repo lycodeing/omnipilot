@@ -13,6 +13,7 @@ import { createLocator, matchSelector, matchNodeSelector, inScreen } from '../lo
 import { decodePng, resizePng } from '../../image/png.js';
 import { flattenNodes } from '../uitree.js';
 import { createTapEachRow } from '../tap-each-row.js';
+import { resolvePoint } from '../point.js';
 import { planScrollDelta } from './scroll-policy.js';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -24,6 +25,7 @@ const DEFAULT_DUMP_TIMEOUT_MS = 8_000;
 const DEFAULT_SCROLL_MAX = 5;
 const DEFAULT_SCROLL_UNTIL_MAX = 12;
 const DEFAULT_SCROLL_DISTANCE_PCT = 60;
+const DEFAULT_SWIPE_DURATION_MS = 300;
 const DEFAULT_SCROLL_STEP_TIMEOUT_MS = 2_000;
 const DEFAULT_SCROLL_POLL_INTERVAL_MS = 40;
 const DEFAULT_INPUT_READBACK_TIMEOUT_MS = 2_000;
@@ -327,7 +329,10 @@ export async function createDevice({
   connectionOptions = {}, maxNodes, cache = new TreeCache(), now = Date.now,
 } = {}) {
   const endpoint = parseCdpSerial(serial);
-  const mp = await connect({ ...endpoint, ...connectionOptions });
+  // IDE 同时开着多个项目窗口时（如 CLI open 切换项目后旧窗口未关），IDE target 有歧义；
+  // ASK_MP_PROJECT_PATH 指定 projectPath 供 selectIdeWindow 按项目路径消歧。
+  const projectPath = connectionOptions.projectPath || process.env.ASK_MP_PROJECT_PATH || undefined;
+  const mp = await connect({ ...endpoint, ...connectionOptions, ...(projectPath ? { projectPath } : {}) });
   const traversalScript = buildDomTraversalScript(maxNodes === undefined ? {} : { maxNodes });
   let lastTreeHash = null;
   let closed = false;
@@ -495,6 +500,40 @@ export async function createDevice({
       return { scrolls, changed, error, warning: `滚动后树与 ${positionLabel} 均未变化：可能已到边界，或滚动区域不在视口中心` };
     }
     return { scrolls, changed, error };
+  }
+
+  // 横向拖动手势（swiper 轮播 / 横向 scroll-view）：from/to 接受屏幕区域名或 bounds，
+  // 复用共享 resolvePoint 的区域语义（left/right/center 等），距离默认 60% 视口宽。
+  // 树 hash 前后对比判定画面是否响应；拖拽派发见 cdp-mp.swipeXY（渲染层合成 touch 序列）。
+  async function swipe(from, to, { durationMs = DEFAULT_SWIPE_DURATION_MS } = {}) {
+    const size = await screenSize();
+    const startPoint = resolvePoint(from, size);
+    const endPoint = resolvePoint(to, size);
+    const deltaX = Math.round(endPoint[0] - startPoint[0]);
+    if (!Number.isFinite(deltaX) || deltaX === 0) {
+      return { ok: false, error: `swipe 起终点横向重合（deltaX=0），小程序 swipe 仅支持横向拖动：from=${JSON.stringify(from)} to=${JSON.stringify(to)}` };
+    }
+    const startPath = normalizeRoute((await mp.currentPage())?.path);
+    try {
+      await mp.swipeXY(startPoint[0], startPoint[1], deltaX, { durationMs });
+    } catch (caught) {
+      return { ok: false, error: errorMessage(caught) };
+    } finally {
+      markTreeDirty();
+    }
+    // 路由变化（拖拽触发了页面跳转）不算滑动失败，但要如实带回新路径供上层判定。
+    const endPath = normalizeRoute((await mp.currentPage())?.path);
+    let changed = false;
+    try {
+      const hash = (await dumpTree({ fresh: true })).hash;
+      changed = hash !== (lastTreeHash ?? hash);
+    } catch { /* 树读取失败不掩盖滑动本身的成功 */ }
+    return {
+      ok: true,
+      error: null,
+      changed,
+      ...(endPath !== startPath ? { routeChangedTo: endPath } : {}),
+    };
   }
 
   async function scrollUntil(selector, { direction = 'down', max = DEFAULT_SCROLL_UNTIL_MAX, distancePct = 30 } = {}) {
@@ -670,7 +709,7 @@ export async function createDevice({
         finally { markTreeDirty(); }
       });
     },
-    async swipe() { return { ...unsupported('swipe', 'mouse 拖动合成尚未真机验证；请使用 scroll'), latencyMs: 0 }; },
+    swipe: (from, to, options) => withWriteLock(() => swipe(from, to, options)),
     scroll: (direction, options) => withWriteLock(() => scroll(direction, options)),
     async tapEachRow(options = {}) { return tapEachRowEngine(options); },
     scrollUntil: (selector, options) => withWriteLock(() => scrollUntil(selector, options)),
