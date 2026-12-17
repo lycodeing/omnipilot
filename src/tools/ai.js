@@ -1,21 +1,11 @@
+import { stripCodeFence } from './json-fence.js';
+
 // 小模型助手（§7.1 ai 模式）：OpenAI 兼容 chat/completions + JSON 容错（jsonrepair）。
 // 注入式设计：createChatClient({ fetchImpl, url, key }) 便于测试 mock，不真连。
 
 const SYSTEM_HINT = '只输出 JSON，不要输出任何其他文字或代码块标记。';
 
 export class JsonParseError extends Error {}
-
-// 剥代码围栏（容忍 ```/```json），无围栏返回原文本
-function stripCodeFence(value) {
-  const source = String(value ?? '');
-  const start = source.indexOf('```');
-  if (start < 0) return source;
-  let bodyStart = start + 3;
-  if (source.slice(bodyStart, bodyStart + 4).toLowerCase() === 'json') bodyStart += 4;
-  const end = source.indexOf('```', bodyStart);
-  if (end < 0) return source;
-  return source.slice(bodyStart, end).trim() || source;
-}
 
 // 容错解析：剥代码块围栏、截取首尾大括号、修正尾逗号
 export function repairJson(text) {
