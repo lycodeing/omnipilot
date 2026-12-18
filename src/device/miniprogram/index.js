@@ -646,6 +646,7 @@ export async function createDevice({
   device = {
     // 始终使用规范 serial，设备锁与 run.json 不随调用方前缀写法漂移。
     serial: `cdp:${endpoint.host}:${endpoint.port}`,
+    platform: 'miniprogram', // 自报平台（recorder snapshotDevice → run.json device.platform → 报告 deviceType）
     vlmCache,
     async screencap() {
       const size = await screenSize();
