@@ -434,6 +434,77 @@ test('特征：空轮重试拿到回答即停（不多催）', async (t) => {
   assert.equal(ctx.lastThought, '已完成操作');
 });
 
+// —— 伪工具调用纠偏（实测回归：WMPF 重置步被模型"写"掉）——
+// 上下文治理把历史工具轮折叠为「[调用工具 name {…}]」纯文本；小模型会照抄该格式进正文
+// 并宣称已执行（零工具调用）。不纠偏则步骤假完成、后续步骤读到旧页面状态。
+
+test('特征：动作步零工具调用 + 正文含伪调用 → 纠偏催促后真实执行', async (t) => {
+  const caseObj = { name: 'fake-echo', steps: [{ type: 'ai', text: '点击「重置」按钮' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (++round === 1) {
+      // 首轮：把折叠历史的渲染格式当调用写进正文，实际零工具执行
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '[调用工具 tap {"target":"text=重置"}][调用工具 read {"selector":"text*=匹配结果："}] 已点击「重置」，统计刷新为 11 场。' }] });
+    } else {
+      // 纠偏后：真实调用 tap 工具再收尾
+      await toolMap.get('tap').execute('c1', { target: '重置' });
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点击「重置」' }] });
+    }
+  };
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass', '纠偏成功不应改终态');
+  assert.equal(engineFailed, false);
+  assert.equal(session.calls.length, 2, '初始 prompt + 1 次纠偏');
+  assert.ok(session.calls[1].text.includes('没有实际调用任何工具'), '纠偏话术点破伪调用');
+  assert.ok(session.calls[1].images.length > 0, '纠偏首轮附当前屏图');
+  const doc = await recorder.finish(status);
+  assert.ok(doc.steps.some((step) => step.type === 'tap'), '纠偏后应有真实 tap 记账');
+});
+
+test('特征：伪调用纠偏耗尽仍零执行 → 终态 fail 且 engineLog 留证（不假通过）', async (t) => {
+  const caseObj = { name: 'fake-echo-unfixed', steps: [{ type: 'ai', text: '点击「重置」按钮' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  // 每轮都照抄伪调用、始终零工具执行
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '[调用工具 tap {"target":"text=重置"}] 已点击「重置」' }] });
+  };
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '动作步零执行不得判 pass');
+  assert.equal(engineFailed, true);
+  assert.equal(session.calls.length, 4, '1 次初始 + 3 次纠偏催促');
+  const log = ctx.engineLog.find((entry) => entry.tool === 'hallucinated-tool-call');
+  assert.ok(log, 'engineLog 应有伪调用记录');
+  assert.equal(log.ok, false);
+});
+
+test('特征：真实工具调用与伪调用文本并存 → 不触发纠偏（本步已执行）', async (t) => {
+  const caseObj = { name: 'fake-echo-mixed', steps: [{ type: 'ai', text: '点击「重置」按钮' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (++round === 1) {
+      await toolMap.get('tap').execute('c1', { target: '重置' });
+      // 正文里带伪调用文本但本轮确实执行了工具 → 不得触发纠偏
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '[调用工具 tap {"target":"text=重置"}] 已点击「重置」' }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '不应到达' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 1, '已执行工具即收尾，不多催');
+});
+
 test('特征：aiAssert 空响应不走空轮重试，走专用催答（话术为 JSON 判定）', async (t) => {
   const caseObj = { name: 'assert-nudge', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
   const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
