@@ -85,6 +85,17 @@ test('createDevice：树/定位/点击/截图走门面契约', async () => {
   await device.close();
 });
 
+test('screenDiffHash：必须 fresh 取树，缓存命中不得吞掉刚发生的画面变化', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  const snapshotReads = () => cdp.evaluations.filter((expr) => expr.includes('active.frame.contentWindow')).length;
+  await device.dumpTree(); // 先建立缓存：默认 dumpTree 在 TTL 内会直接命中
+  const before = snapshotReads();
+  await device.screenDiffHash();
+  assert.equal(snapshotReads(), before + 1, 'screenDiffHash 必须重新遍历 DOM，不得复用 TreeCache');
+  await device.close();
+});
+
 // —— 断线重连（实测回归）——
 // 小程序重载 / 调试器随 WMPF 主进程重启会关闭根连接（miniapp 重连替换旧连接，
 // 代理连带关闭客户端 ws，实测 2026-12-18 点开活动详情页期间发生）。
