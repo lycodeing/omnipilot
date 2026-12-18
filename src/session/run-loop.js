@@ -212,8 +212,9 @@ async function parseBatchGroundReply(rawReply) {
     // 编号行回退：每行 "N. x1 y1 x2 y2" 或 "N: [x1,y1,x2,y2]"
     const lineItems = [];
     for (const line of rawReply.split(/\r?\n/)) {
-      const match = /^\s*(\d+)[.):、]\s*(.+)$/.exec(line);
-      if (match) lineItems.push({ i: Number(match[1]), bbox: match[2] });
+      const trimmed = line.trim();
+      const match = /^(\d+)[.):、](.*)$/.exec(trimmed);
+      if (match) lineItems.push({ i: Number(match[1]), bbox: match[2].trim() });
     }
     if (lineItems.length) items = lineItems;
   }
@@ -887,19 +888,36 @@ const RETRY_MESSAGES = [
 // 重试日志标签（与话术同口径：附屏 / 去图 / 换措辞去图）
 const RETRY_LABELS = ['附屏', '去图', '换措辞去图'];
 
+// 伪工具调用文本：上下文治理把历史工具轮折叠成「[调用工具 name {…}]」纯文本后，
+// 小模型会把这个**渲染格式**当成调用语法照抄进回复正文——本步实际零工具执行。
+// 实测（WMPF 重置步）：模型照抄出 tap/read 的伪调用并宣称已点击，重置从未发生。
+const FAKE_TOOL_ECHO_RE = /[[【]调用工具\s+\S/;
+// 伪调用首轮纠偏话术：点破"写文本 ≠ 调工具"，要求走工具接口真实执行。
+const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：回复里的「[调用工具 …]」只是文本，不构成执行。请现在通过工具接口直接调用工具完成上述任务，不要输出工具调用文本）';
+
 /**
  * 空轮检测重试（ai/aiQuery 步）：无文本且无工具调用 = 模型空转（网关/模型偶发空响应）
  * → 附屏重试。第 2 次重试去图（网关对"带图+短文本"偶发空响应）并要求显式 BLOCKED 回复：
  * 把"静默空转"变成可观测结果（进报告 thought），否则 ai 步静默无操作会让后续步骤连锁失败。
+ * hallucinated=true 时转为伪调用纠偏：判据换成「出现真实工具调用或回复不再含伪调用文本」，
+ * 首轮话术点破"写文本 ≠ 调工具"（FAKE_TOOL_ECHO_NUDGE），后续轮沿用空轮升级话术。
+ * @param {() => boolean} [hasActed] 本步是否已产生真实工具调用（按记账实时判定）
  * @returns {Promise<string | null>} 重试后的回答文本
  */
-async function retryEmptyRound({ answer, promptText, aiImages, session, flags, runDeadline, foldForGateway }) {
+async function retryEmptyRound({ answer, promptText, aiImages, session, flags, runDeadline, foldForGateway, hallucinated = false, hasActed = () => false }) {
   let currentAnswer = answer;
-  for (let retryIndex = 0; retryIndex < MAX_EMPTY_ROUND_RETRIES && !currentAnswer; retryIndex++) {
+  // 触发判据分流：空轮拿到任何文本即停；伪调用须出现真实执行（或正文不再含伪调用）才停，
+  // 用实时状态每轮重评（模型可能在上轮同时补上真实调用）。
+  const needsRetry = (ans) => (hallucinated
+    ? !hasActed() && FAKE_TOOL_ECHO_RE.test(String(ans ?? ''))
+    : !ans);
+  for (let retryIndex = 0; retryIndex < MAX_EMPTY_ROUND_RETRIES && needsRetry(currentAnswer); retryIndex++) {
     if (runDeadline && Date.now() > runDeadline) { console.warn('[timeout] 空轮重试超 --timeout 预算，停止重试'); break; }
     const retryImages = retryIndex === 0 ? aiImages : [];
-    if (!flags.quiet) console.warn(`[warn] 模型空轮（无文本无工具），重试 ${retryIndex + 1}/${MAX_EMPTY_ROUND_RETRIES}（${RETRY_LABELS[retryIndex]}）`);
-    const extraText = RETRY_MESSAGES[retryIndex](promptText);
+    const label = hallucinated && retryIndex === 0 ? '伪调用纠偏' : RETRY_LABELS[retryIndex];
+    const reason = hallucinated ? '模型把工具调用写成文本（未实际执行）' : '模型空轮（无文本无工具）';
+    if (!flags.quiet) console.warn(`[warn] ${reason}，重试 ${retryIndex + 1}/${MAX_EMPTY_ROUND_RETRIES}（${label}）`);
+    const extraText = hallucinated && retryIndex === 0 ? FAKE_TOOL_ECHO_NUDGE : RETRY_MESSAGES[retryIndex](promptText);
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt(`${promptText}\n${extraText}`, { images: retryImages });
     currentAnswer = lastAssistantText(session);
@@ -1114,10 +1132,11 @@ async function nudgeEmptyAnswer({ step, stepText, answer, stepsBefore, state }) 
 }
 
 /**
- * 三级催答分派（初始 prompt 之后）：续作循环（ai/aiAct）→ 空轮重试（无文本且无工具
- * 调用，aiAssert 除外）→ 断言催答 / 查询催报（nudgeEmptyAnswer）。
- * @returns {Promise<{ answer: string | null, marathonRan: boolean, assertNudges: number }>}
- *   marathonRan=true 表示发生过续作催促（该步不写计划缓存）；assertNudges 落 assertions[].nudges。
+ * 三级催答分派（初始 prompt 之后）：续作循环（ai/aiAct）→ 空轮重试 / 伪调用纠偏
+ * （均为动作步，aiAssert 除外）→ 断言催答 / 查询催报（nudgeEmptyAnswer）。
+ * @returns {Promise<{ answer: string | null, marathonRan: boolean, assertNudges: number, hallucinatedUnexecuted: boolean }>}
+ *   marathonRan=true 表示发生过续作催促（该步不写计划缓存）；assertNudges 落 assertions[].nudges；
+ *   hallucinatedUnexecuted=true = 动作步零工具执行且正文含伪调用（纠偏后仍无真实执行），上层据此置 engineFailed。
  */
 async function settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state }) {
   const { device, session, recorder, flags, runDeadline, foldForGateway } = state;
@@ -1130,18 +1149,30 @@ async function settleAgentAnswer({ step, stepText, answer, promptText, promptIma
     currentAnswer = marathonOutcome.answer;
     marathonRan = marathonOutcome.marathonRan;
   }
-  // 空轮检测：无文本且无工具调用 = 模型空转 → 附屏重试（aiAssert 走专用催答）
-  if (!currentAnswer && recorder.stepCount === stepsBefore && step.type !== 'aiAssert') {
+  // 空轮 / 伪调用检测（均以「本步零工具记账」为前提；aiAssert 走专用催答）：
+  //   - 无文本且无工具调用 = 模型空转 → 附屏重试
+  //   - 有文本但把折叠历史的「[调用工具 …]」当调用写进正文 = 伪执行 → 纠偏催促真实调用
+  const noToolCallYet = recorder.stepCount === stepsBefore;
+  if (!currentAnswer && noToolCallYet && step.type !== 'aiAssert') {
     currentAnswer = await retryEmptyRound({ answer: currentAnswer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway });
+  } else if (noToolCallYet && step.type !== 'aiAssert' && FAKE_TOOL_ECHO_RE.test(String(currentAnswer ?? ''))) {
+    currentAnswer = await retryEmptyRound({
+      answer: currentAnswer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway,
+      hallucinated: true, hasActed: () => recorder.stepCount !== stepsBefore,
+    });
   }
+  // 纠偏后仍零工具执行且正文仍含伪调用：本步必然未完成，置标记让上层判 fail（不假通过）。
+  const hallucinatedUnexecuted = step.type !== 'aiAssert' && recorder.stepCount === stepsBefore
+    && FAKE_TOOL_ECHO_RE.test(String(currentAnswer ?? ''));
   const nudged = await nudgeEmptyAnswer({ step, stepText, answer: currentAnswer, stepsBefore, state });
-  return { answer: nudged.answer, marathonRan, assertNudges: nudged.assertNudges };
+  return { answer: nudged.answer, marathonRan, assertNudges: nudged.assertNudges, hallucinatedUnexecuted };
 }
 
 /**
  * agent 步单步编排（ai / aiAct / aiQuery / aiAssert）：输入装配 → 计划缓存回放 →
  * prompt → 三级催答 → 写缓存 → 断言落账。回放命中即收尾（0 模型往返）。
- * @returns {Promise<boolean>} 更新后的 engineFailed（agent 路径不改引擎失败标记，原样透传）
+ * 例外：伪工具调用且纠偏后仍零执行 → 置 engineFailed（动作步未完成不能假通过），原样透传其余情形。
+ * @returns {Promise<boolean>} 更新后的 engineFailed
  */
 async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) {
   const { ctx, device, session, recorder, toolMap, planCache, flags, attachStepShot, planKeyOf, lastTool } = state;
@@ -1159,6 +1190,11 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
   const answer = lastAssistantText(session);
 
   const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
+  if (settled.hallucinatedUnexecuted) {
+    // 伪调用未被纠偏 → 本步动作未发生：与「坐标步被拒」同口径，零断言用例也不能判 pass。
+    ctx.engineLog.push({ step: stepIndex, type: step.type, tool: 'hallucinated-tool-call', ok: false, error: '模型把工具调用写成文本，本步未执行任何工具（纠偏催促后仍无真实执行）' });
+    engineFailed = true;
+  }
   writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
   ctx.lastThought = settled.answer;
   if (step.type === 'aiAssert') {

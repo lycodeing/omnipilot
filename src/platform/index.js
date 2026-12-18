@@ -2,8 +2,9 @@
 import { androidPlatform } from './android.js';
 import { webPlatform } from './web.js';
 import { miniprogramPlatform } from './miniprogram.js';
+import { wmpfPlatform } from './wmpf.js';
 
-const PLATFORMS = { android: androidPlatform, web: webPlatform, miniprogram: miniprogramPlatform };
+const PLATFORMS = { android: androidPlatform, web: webPlatform, miniprogram: miniprogramPlatform, wmpf: wmpfPlatform };
 
 // 缺省 android（向后兼容）；未知平台名报错（不静默回退）。
 export function resolvePlatform(name = 'android') {

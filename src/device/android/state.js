@@ -1,16 +1,44 @@
 // 前台判定用 dumpsys activity 的 ResumedActivity；mCurrentFocus 不可信，禁用（§5.0.1）
 import { assertSafePackage } from './package-guard.js';
 
+function isWordChar(ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_';
+}
+
+// 从任意文本提取 package/activity：在 '/' 两侧按组件名字符集向左右扩展
+function extractComponent(line) {
+  for (let i = 0; i < line.length; i++) {
+    if (line.charAt(i) !== '/') continue;
+    let start = i;
+    while (start > 0) {
+      const ch = line.charAt(start - 1);
+      if (isWordChar(ch) || ch === '.') start -= 1;
+      else break;
+    }
+    let end = i + 1;
+    while (end < line.length) {
+      const ch = line.charAt(end);
+      if (isWordChar(ch) || ch === '.' || ch === '$') end += 1;
+      else break;
+    }
+    const pkg = line.slice(start, i);
+    const activity = line.slice(i + 1, end);
+    if (pkg && activity) return { package: pkg, activity };
+  }
+  return null;
+}
+
 export function parseResumedActivity(text) {
   const line = String(text ?? '')
     .split(/\r?\n/)
     .map((s) => s.trim())
     .find((l) => /resumedactivity\s*[:=]/i.test(l));
   if (!line) return null;
-  let m = /\{[^{}]*\s([\w.$]+)\/([\w.$]+)/.exec(line);
-  if (!m) m = /([\w.]+)\/([\w.$]+)/.exec(line);
-  if (!m) return null;
-  return { package: m[1], activity: m[2], resumedActivity: `${m[1]}/${m[2]}` };
+  const m = /\{[^{}]*\s([\w.$]+)\/([\w.$]+)/.exec(line);
+  if (m) return { package: m[1], activity: m[2], resumedActivity: `${m[1]}/${m[2]}` };
+  const component = extractComponent(line);
+  if (!component) return null;
+  return { ...component, resumedActivity: `${component.package}/${component.activity}` };
 }
 
 export async function foreground(adb, { timeoutMs } = {}) {

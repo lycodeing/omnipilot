@@ -11,8 +11,14 @@ const outArg = process.argv[3] || (srcArg.includes('DESIGN')
   : `dist/${path.basename(srcArg, '.md').toLowerCase()}-preview.html`);
 const md = readFileSync(srcArg, 'utf8');
 const mermaidJs = readFileSync('node_modules/mermaid/dist/mermaid.min.js', 'utf8');
-// 文档标题（用于 <title> 与侧栏品牌）
-const docTitle = (md.match(/^#\s+(.+)$/m)?.[1] || path.basename(srcArg)).trim();
+// 首个一级标题（用于 <title> 与侧栏品牌）
+function firstH1(markdown) {
+  for (const line of String(markdown).split('\n')) {
+    if (line.startsWith('# ')) return line.slice(2).trim();
+  }
+  return null;
+}
+const docTitle = (firstH1(md) || path.basename(srcArg)).trim();
 
 // 抽出 mermaid 源码；正文里只留占位 div（按 idx 关联）。
 // 源码通过 JSON 注入到 <script type="application/json">，绝不经过 HTML 文本节点，
@@ -29,10 +35,35 @@ const escapeHtml = (s) =>
 marked.setOptions({ gfm: true, breaks: false });
 let body = marked.parse(withPlaceholders);
 
+// HTML 标签剥离（不解析，仅供 slug/标题纯文本）
+function stripHtmlTags(html) {
+  const source = String(html);
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const lt = source.indexOf('<', i);
+    if (lt < 0) { out += source.slice(i); break; }
+    out += source.slice(i, lt);
+    const gt = source.indexOf('>', lt + 1);
+    if (gt < 0) { out += source.slice(lt); break; }
+    i = gt + 1;
+  }
+  return out;
+}
+
 // 侧边目录
-const toc = [...md.matchAll(/^(#{1,3})\s+(.+)$/gm)]
-  .map((m) => ({ level: m[1].length, text: m[2].replace(/`/g, '').trim() }))
-  .filter((h) => h.level >= 2);
+const toc = [];
+for (const line of md.split('\n')) {
+  let level = 0;
+  while (level < line.length && line.charAt(level) === '#') level += 1;
+  if (level < 1 || level > 3) continue;
+  const rest = line.slice(level);
+  const firstChar = rest.charAt(0);
+  if (firstChar !== ' ' && firstChar !== '\t') continue;
+  const text = rest.replace(/`/g, '').trim();
+  if (text) toc.push({ level, text });
+}
+const headings = toc.filter((h) => h.level >= 2);
 
 const slug = (t) =>
   t
@@ -40,14 +71,14 @@ const slug = (t) =>
     .replace(/[^\w\u4e00-\u9fa5]+/g, '-')
     .replace(/^-|-$/g, '');
 
-const tocHtml = toc
+const tocHtml = headings
   .map((h) => `<a class="toc-l${h.level}" href="#${slug(h.text)}">${escapeHtml(h.text)}</a>`)
   .join('\n');
 
 // 给标题补 id
 const used = new Map();
 body = body.replace(/<h([1-4])>(.*?)<\/h\1>/g, (full, lv, inner) => {
-  const plain = inner.replace(/<[^>]+>/g, '').trim();
+  const plain = stripHtmlTags(inner).trim();
   let s = slug(plain);
   const n = used.get(s) || 0;
   used.set(s, n + 1);
