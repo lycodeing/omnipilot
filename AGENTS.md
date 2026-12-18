@@ -14,7 +14,7 @@
 - Node ≥22，纯 ESM（`"type": "module"`），测试用内置 `node --test`，无第三方测试框架。
 - 运行时依赖 4 个：Pi SDK（agent 底座）、MCP SDK、typebox、playwright（Web 平台浏览器驱动，
   2026-12-01 经用户审批引入，仅 `src/device/web/` 消费）。**新增依赖须先说明理由并获确认**。
-- 架构分层：`src/device/`（平台工厂 + android/web/miniprogram 适配器）、`src/session/`、`src/tools/`、
+- 架构分层：`src/device/`（平台工厂 + android/web/miniprogram/wmpf 适配器）、`src/session/`、`src/tools/`、
   `src/store/` + `src/recorder/`、`src/cli/`。平台差异优先收敛在设备层适配器与平台包
   （`src/platform/<name>.js`）内；引擎/CLI 仅允许按平台包字段或 `platform.name` 做
   **薄分发**（如 web 豁免 adb、launch 参数校验分流），不得内联平台专有业务逻辑。
