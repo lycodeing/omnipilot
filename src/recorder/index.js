@@ -105,7 +105,6 @@ export class RunRecorder {
     this._network = [];
     this._rollbacks = [];
     this._engineLog = [];
-    this._extracts = null;
     this._contextLayers = [];
     this._uiDumps = [];
     this._secrets = []; // { provider, key, value }
@@ -372,11 +371,6 @@ export class RunRecorder {
     this._schedulePartial();
   }
 
-  setExtracts(obj) {
-    this._extracts = obj ?? null;
-    this._schedulePartial();
-  }
-
   setContextLayers(layers) {
     if (!Array.isArray(layers)) throw new Error('setContextLayers 需要数组');
     this._contextLayers = layers;
@@ -397,7 +391,6 @@ export class RunRecorder {
       contextLayers: this._contextLayers,
       steps: this._steps,
       assertions: this._assertions,
-      extracts: this._extracts,
       networkTimeline: this._network,
       rollbacks: this._rollbacks,
       engineLog: this._engineLog,
