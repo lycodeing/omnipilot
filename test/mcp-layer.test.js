@@ -8,6 +8,7 @@ import path from 'node:path';
 import { parseMcpConfig, loadMcpConfig, DEFAULT_MCP_CONFIG } from '../src/mcp/config.js';
 import { globToRegExp, matchesAllowList, jsonSchemaToTypeBox, truncateResult, createMcpBridge } from '../src/mcp/bridge.js';
 import { buildMcpTools } from '../src/tools/mcp.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 // —— config 解析（§8） ——
 describe('mcp config', () => {
@@ -44,9 +45,10 @@ describe('mcp config', () => {
     assert.ok(r.servers.ok);
   });
 
-  test('JSON 非法抛错；文件缺失返回 missing', () => {
+  test('JSON 非法抛错；文件缺失返回 missing', (t) => {
     assert.throws(() => parseMcpConfig('{oops'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-mcp-'));
+    t.after(() => cleanupDirAsync(dir));
     const r = loadMcpConfig(path.join(dir, 'nope.json'));
     assert.equal(r.missing, true);
     assert.deepEqual(r.allowTools, []);

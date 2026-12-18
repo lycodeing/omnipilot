@@ -9,6 +9,7 @@ import { assemblePrompt, PROJECT_ROOT } from '../src/session/prompt.js';
 import { resolveStrategy, createSessionManager } from '../src/session/persist.js';
 import { parseCaseText, caseFromText, interpolate, buildToolCall, normalizeType, parseCoords, resolveLoopPlan, QUERY_TYPES } from '../src/session/case.js';
 import { resolveModelConfig, validateModelConfig, baseUrlHash, ModelConfigError } from '../src/session/model.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 // —— prompt 三层装配（§6.1/6.2） ——
 // 设备事实由调用方运行时采集后以 facts 传入（prompt.js 不做设备访问，保持可单测）
@@ -94,8 +95,9 @@ describe('prompt', () => {
     assert.ok(r.systemPrompt.includes('MIDDLE-MARKER') === false || l3.chars < 613, '中段被移除或整体裁短');
   });
 
-  test('prompt-file 追加', () => {
+  test('prompt-file 追加', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-prompt-'));
+    t.after(() => cleanupDirAsync(dir));
     const f = path.join(dir, 'p.md');
     fs.writeFileSync(f, 'FILE-CONTENT');
     const r = assemblePrompt({ mode: 'append', promptFile: f, projectRoot: PROJECT_ROOT, facts: FULL_FACTS });
@@ -123,8 +125,9 @@ describe('persist', () => {
     const r2 = resolveStrategy({ fresh: true, hasSecretCalls: true });
     assert.equal(r2.forcedBySecret, false);
   });
-  test('fresh → SessionManager.inMemory 不落盘', async () => {
+  test('fresh → SessionManager.inMemory 不落盘', async (t) => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-persist-'));
+    t.after(() => cleanupDirAsync(cwd));
     const sm = await createSessionManager({ strategy: 'fresh', cwd });
     assert.ok(sm, 'inMemory 实例创建成功');
   });

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { noSerialMessage, resolveSerials } from '../src/cli/device-discovery.js';
 import { describeRuntime, distributeCasesToRuntimes, runDeviceGroup } from '../src/cli/runtime.js';
 import { acquireLock, lockPath } from '../src/cli/lock.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const cliSource = () => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ask.js'), 'utf8');
 
@@ -272,8 +273,9 @@ test('runDeviceGroup：lockRoot 与执行依赖不可伪可选，fail-fast 且�
   assert.equal(calls, 0);
 });
 
-test('真实锁：同端点别名使用同一 runtimeKey，runOne 不触达且锁文件不残留', async () => {
+test('真实锁：同端点别名使用同一 runtimeKey，runOne 不触达且锁文件不残留', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'omnipilot-runtime-'));
+  t.after(() => cleanupDirAsync(root));
   const held = acquireLock(root, 'miniprogram:cdp:localhost:9333');
   assert.equal(held.ok, true);
   const group = { serial: 'cdp:localhost:9333', runtimeKey: 'miniprogram:cdp:localhost:9333', aborted: false, cases: [{ name: 'blocked' }] };
@@ -287,8 +289,9 @@ test('真实锁：同端点别名使用同一 runtimeKey，runOne 不触达且�
   assert.equal(existsSync(lockPath(root, 'miniprogram:cdp:localhost:9333')), true);
 });
 
-test('真实锁：Android runtimeKey 与旧 serial 锁文件归一，避免升级期间绕过互斥', async () => {
+test('真实锁：Android runtimeKey 与旧 serial 锁文件归一，避免升级期间绕过互斥', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'omnipilot-runtime-android-'));
+  t.after(() => cleanupDirAsync(root));
   const group = { serial: 'android-serial', runtimeKey: describeRuntime('android', 'android-serial').runtimeKey, aborted: false, cases: [{ name: 'blocked' }] };
   const held = acquireLock(root, 'android-serial');
   assert.equal(held.ok, true);

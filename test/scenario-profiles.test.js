@@ -7,6 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProfile } from '../src/device/profiles/index.js';
 import { matchScenario, resetScenarioRegistry } from '../src/device/profiles/scenarios.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
+
+function tmpDir(t, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => cleanupDirAsync(dir));
+  return dir;
+}
 
 // —— 内置预设新字段加载 ——
 
@@ -40,8 +47,8 @@ test('form：新字段齐备且时序保持既有值', async () => {
 
 // —— 字符串数组截断（identify/strategy/doneTexts/terminal.text 统一上限 8）——
 
-test('字符串数组截断：超过 8 项被截到 8，空白项被剔除', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-trunc-'));
+test('字符串数组截断：超过 8 项被截到 8，空白项被剔除', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-trunc-');
   const many = Array.from({ length: 12 }, (_, i) => `词${i}`);
   writeFileSync(join(dir, 'trunc.js'), `export default ${JSON.stringify({
     identify: [...many, '  ', ''],
@@ -57,8 +64,8 @@ test('字符串数组截断：超过 8 项被截到 8，空白项被剔除', asy
   assert.deepEqual(p.identify, many.slice(0, 8));
 });
 
-test('非数组标量包一层：identify/doneTexts 传单字符串仍可用（与 doneTexts 既有行为一致）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-scalar-'));
+test('非数组标量包一层：identify/doneTexts 传单字符串仍可用（与 doneTexts 既有行为一致）', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-scalar-');
   writeFileSync(join(dir, 'scalar.js'), `export default { identify: '签到', doneTexts: 'Submit', platforms: 'web' };\n`);
   const p = await loadProfile('scalar', { dir });
   assert.deepEqual(p.identify, ['签到']);
@@ -68,8 +75,8 @@ test('非数组标量包一层：identify/doneTexts 传单字符串仍可用（�
 
 // —— 形状拒绝 ——
 
-test('形状拒绝：identify/strategy 元素为对象时报错（新字段）；doneTexts 保持旧宽容口径', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-badshape-'));
+test('形状拒绝：identify/strategy 元素为对象时报错（新字段）；doneTexts 保持旧宽容口径', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-badshape-');
   for (const field of ['identify', 'strategy']) {
     writeFileSync(join(dir, `bad_${field}.js`), `export default { ${field}: [{ selector: '#q1' }] };\n`);
     await assert.rejects(() => loadProfile(`bad_${field}`, { dir }), /必须是字符串/, `${field} 对象元素应拒绝`);
@@ -81,14 +88,14 @@ test('形状拒绝：identify/strategy 元素为对象时报错（新字段）�
   assert.deepEqual(p.doneTexts, ['Submit', 'Next']);
 });
 
-test('形状拒绝：strategy 单条超长（>300 字）报错，防病态 prompt 注入', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-longstrat-'));
+test('形状拒绝：strategy 单条超长（>300 字）报错，防病态 prompt 注入', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-longstrat-');
   writeFileSync(join(dir, 'longstrat.js'), `export default { strategy: [${JSON.stringify('长'.repeat(301))}] };\n`);
   await assert.rejects(() => loadProfile('longstrat', { dir }), /单条超过 300 字/);
 });
 
-test('形状拒绝：terminal 非对象或 terminal.text 元素非法时报错', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-badterm-'));
+test('形状拒绝：terminal 非对象或 terminal.text 元素非法时报错', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-badterm-');
   writeFileSync(join(dir, 'term_str.js'), `export default { terminal: '完成' };\n`);
   await assert.rejects(() => loadProfile('term_str', { dir }), /terminal 必须是对象/);
   writeFileSync(join(dir, 'term_arr.js'), `export default { terminal: ['完成'] };\n`);
@@ -97,16 +104,16 @@ test('形状拒绝：terminal 非对象或 terminal.text 元素非法时报错',
   await assert.rejects(() => loadProfile('term_badtext', { dir }), /必须是字符串/);
 });
 
-test('形状拒绝：platforms 含枚举外的端（ios/desktop/乱写）报错', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-badplat-'));
+test('形状拒绝：platforms 含枚举外的端（ios/desktop/乱写）报错', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-badplat-');
   for (const bad of ['ios', 'desktop', 'harmony', '']) {
     writeFileSync(join(dir, `plat.js`), `export default { platforms: [${JSON.stringify(bad)}] };\n`);
     await assert.rejects(() => loadProfile('plat', { dir }), /platforms 含不支持的端/, `应拒绝: ${JSON.stringify(bad)}`);
   }
 });
 
-test('platforms 归一：大小写不敏感 + 去重', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-platok-'));
+test('platforms 归一：大小写不敏感 + 去重', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-platok-');
   writeFileSync(join(dir, 'platok.js'), `export default { platforms: ['Web', 'ANDROID', 'web'] };\n`);
   const p = await loadProfile('platok', { dir });
   assert.deepEqual(p.platforms, ['web', 'android']);
@@ -114,8 +121,8 @@ test('platforms 归一：大小写不敏感 + 去重', async () => {
 
 // —— 自定义目录加载含新字段（$ASK_PROFILE_DIR 机制完全复用）——
 
-test('自定义目录：含全套新字段的场景模块可加载，时序钳制仍生效', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-custom-'));
+test('自定义目录：含全套新字段的场景模块可加载，时序钳制仍生效', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-custom-');
   writeFileSync(join(dir, 'checkin.js'), `export default {
     settleMs: 999999, maxRounds: 30,
     identify: ['签到', '打卡', 'check-in'],
@@ -131,8 +138,8 @@ test('自定义目录：含全套新字段的场景模块可加载，时序钳�
   assert.deepEqual(p.platforms, ['android']);
 });
 
-test('自定义目录：只含旧时序字段的模块照常加载（向后兼容，无新字段键）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-legacy-'));
+test('自定义目录：只含旧时序字段的模块照常加载（向后兼容，无新字段键）', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-legacy-');
   writeFileSync(join(dir, 'legacy.js'), 'export default { settleMs: 300, maxRounds: 42 };\n');
   const p = await loadProfile('legacy', { dir });
   assert.deepEqual(p, { settleMs: 300, maxRounds: 42 });
@@ -181,8 +188,8 @@ test('resetScenarioRegistry：清缓存后可重新构建注册表（供测试/�
 });
 // —— 评审修复：自定义 $ASK_PROFILE_DIR 场景纳入自动识别（设计 §8-4 后半句）——
 
-test('matchScenario：自定义目录场景可被自动识别（不只显式 scenario 名可用）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-autoid-'));
+test('matchScenario：自定义目录场景可被自动识别（不只显式 scenario 名可用）', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-autoid-');
   writeFileSync(join(dir, 'checkin.js'), `export default { identify: ['签到', '打卡'], platforms: ['web'], terminal: { text: ['签到成功'] } };\n`);
   resetScenarioRegistry();
   assert.equal(await matchScenario('完成每日签到', '', { dir }), 'checkin');
@@ -192,10 +199,10 @@ test('matchScenario：自定义目录场景可被自动识别（不只显式 sce
   resetScenarioRegistry();
 });
 
-test('matchScenario：dir 变化即重建注册表（缓存不吞后续 env/dir 切换）', async () => {
-  const dirA = mkdtempSync(join(tmpdir(), 'ask-scen-dirA-'));
+test('matchScenario：dir 变化即重建注册表（缓存不吞后续 env/dir 切换）', async (t) => {
+  const dirA = tmpDir(t, 'ask-scen-dirA-');
   writeFileSync(join(dirA, 'scenea.js'), `export default { identify: ['甲场景'] };\n`);
-  const dirB = mkdtempSync(join(tmpdir(), 'ask-scen-dirB-'));
+  const dirB = tmpDir(t, 'ask-scen-dirB-');
   writeFileSync(join(dirB, 'sceneb.js'), `export default { identify: ['乙场景'] };\n`);
   resetScenarioRegistry();
   assert.equal(await matchScenario('去甲场景', '', { dir: dirA }), 'scenea');
@@ -205,8 +212,8 @@ test('matchScenario：dir 变化即重建注册表（缓存不吞后续 env/dir 
   resetScenarioRegistry();
 });
 
-test('matchScenario：自定义目录坏模块跳过，不拖垮内置识别', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ask-scen-badmod-'));
+test('matchScenario：自定义目录坏模块跳过，不拖垮内置识别', async (t) => {
+  const dir = tmpDir(t, 'ask-scen-badmod-');
   writeFileSync(join(dir, 'broken.js'), `export default { platforms: ['ios'] };\n`); // 形状校验抛错
   writeFileSync(join(dir, 'goodone.js'), `export default { identify: ['好场景'] };\n`);
   resetScenarioRegistry();
