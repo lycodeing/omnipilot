@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            report/viewer/package-lock.json
+      - run: npm ci
+      - run: npm --prefix report/viewer ci
+      # viewer/dist 是 gitignore 的构建产物；不构建则 loadShell 用例恒被跳过
+      - run: npm --prefix report/viewer run build
+      - run: npm test
