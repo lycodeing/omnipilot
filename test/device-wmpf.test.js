@@ -4,6 +4,12 @@ import assert from 'node:assert/strict';
 
 import { parseWmpfSerial, WmpfCdpError } from '../src/device/wmpf/cdp/session.js';
 import { appIdOf, createDevice, pickTarget } from '../src/device/wmpf/index.js';
+import { createGestures } from '../src/device/wmpf/gestures.js';
+import { createInput } from '../src/device/wmpf/input.js';
+import {
+  buildViewportExpression, buildDomSnapshotScript, buildPressScript, buildSwipeScript,
+  buildActiveElementExpression, buildFillValueExpression, buildWxHomeExpression, buildWxBackExpression,
+} from '../src/device/wmpf/render-scripts.js';
 
 const PAGE_URL = 'https://servicewechat.com/wx201f04ef8f8d6b7c/322/page-frame.html';
 
@@ -168,4 +174,75 @@ test('key(home)：未配置首页路径 → 响亮失败且不发起导航', asy
   assert.match(result.error, /ASK_WMPF_HOME/);
   assert.equal(cdp.evaluations.filter((expr) => expr.includes('wx.reLaunch')).length, 0, '未配置时不得发起 reLaunch');
   await device.close();
+});
+
+// —— 分层模块单测（2026-12-18 重构：脚本库/手势层/输入层可独立验证）——
+
+// 脚本库是字符串世界，语法错误只能在真机才炸——这里用 new Function 编译自检 + 注入
+// 含引号/中文的值验证 JSON.stringify 转义，把「字符串拼错」挡在单测层。
+test('render-scripts：所有产物均为合法 JS，且帧片段与 Touch 工厂单点不重复', () => {
+  const scripts = [
+    buildViewportExpression(),
+    buildDomSnapshotScript('((w) => ({ nodes: [], viewport: { width: 1, height: 1 } }))'),
+    buildPressScript({ x: 10.6, y: 20.2, holdMs: 800, label: '长按点' }),
+    buildSwipeScript({ from: [1, 2], to: [30, 40], steps: 8, stepMs: 40 }),
+    buildActiveElementExpression(),
+    buildFillValueExpression('a"b\'c 中文值'),
+    buildWxHomeExpression('/pages/homenew/uptodateindex'),
+    buildWxBackExpression(),
+  ];
+  for (const src of scripts) {
+    assert.doesNotThrow(() => new Function(src), `脚本语法非法：${src.slice(0, 80)}`);
+  }
+  const press = buildPressScript({ x: 1, y: 2 });
+  assert.equal(press.split('const mk = (').length - 1, 1, 'Touch 工厂每脚本只应出现一次');
+  assert.equal(press.split('const __pickActiveWrapper =').length - 1, 1, '帧定位片段每脚本只应出现一次');
+  assert.ok(press.includes('点击点 (1,2)'), '默认 label 与坐标应写入脚本');
+});
+
+test('gestures：tap 优先渲染层合成触摸并置脏；合成失败回落 CDP 触摸', async () => {
+  const written = [];
+  let dirty = 0;
+  const okSession = { runScript: async (body) => { written.push(body); return { ok: true }; } };
+  const gestures = createGestures({ session: okSession, markDirty: () => { dirty++; }, screenSize: async () => ({ w: 100, h: 200 }) });
+  const ok = await gestures.tap([0, 0, 10, 10]);
+  assert.equal(ok.ok, true);
+  assert.equal(written.length, 1, '合成通道命中即止');
+  assert.ok(written[0].includes('touchstart') && written[0].includes('touchend'));
+  assert.equal(dirty, 1, 'tap 后置脏树缓存');
+
+  const fallbackCalls = [];
+  const brokenSession = {
+    runScript: async () => ({ ok: false, error: '不在任何元素上' }),
+    send: async (method, params) => { fallbackCalls.push({ method, params }); return {}; },
+  };
+  const gestures2 = createGestures({ session: brokenSession, markDirty: () => {}, screenSize: async () => ({ w: 100, h: 200 }) });
+  const fallback = await gestures2.tap([0, 0, 10, 10]);
+  assert.equal(fallback.ok, true, 'CDP 兜底成功即整体成功');
+  assert.deepEqual(fallbackCalls.map((c) => c.params.type), ['touchStart', 'touchEnd']);
+});
+
+test('gestures：longPress 时长钳制（≥200ms）并写入脚本', async () => {
+  let body = '';
+  const session = { runScript: async (script) => { body = script; return { ok: true }; } };
+  const gestures = createGestures({ session, markDirty: () => {}, screenSize: async () => ({ w: 100, h: 200 }) });
+  await gestures.longPress([0, 0, 10, 10], 100);
+  assert.ok(body.includes('长按点'), '长按脚本应带长按 label');
+  assert.ok(body.includes('setTimeout(r, 200)'), 'holdMs 应钳制到 200');
+});
+
+test('input：回读不一致 → ok:false（不假成功）', async () => {
+  let evaluateCalls = 0;
+  const session = {
+    send: async () => ({}),
+    evaluate: async () => {
+      evaluateCalls++;
+      // 第一次回读与输入不一致；兜底赋值后回读仍是「别的值」
+      return JSON.stringify(evaluateCalls === 1 ? { tag: 'INPUT', value: '别的值' } : { ok: true, value: '别的值' });
+    },
+  };
+  const input = createInput({ session, touch: { cdpTouchTap: async () => ({ ok: true }) }, markDirty: () => {} });
+  const result = await input.inputText([0, 0, 10, 10], '目标值');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /回读不一致/);
 });
