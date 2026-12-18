@@ -10,7 +10,7 @@
 
 import { writeFile } from 'node:fs/promises';
 
-import { connectWmpfCdp, parseWmpfSerial } from './cdp/session.js';
+import { connectWmpfCdp, parseWmpfSerial, WmpfCdpError } from './cdp/session.js';
 import { buildDomTraversalScript } from '../miniprogram/perception/traversal-script.js';
 import { createTreeDump } from '../miniprogram/perception/tree-dump.js';
 import { TreeCache } from '../cache.js';
@@ -46,6 +46,12 @@ const DEFAULT_SCROLL_MAX = 5;
 const DEFAULT_SCROLL_DISTANCE_PCT = 60;
 const DEFAULT_SWIPE_DURATION_MS = 300;
 const DEFAULT_LONG_PRESS_MS = 800;
+// 断线重连（小程序重载 / 调试器随 WMPF 主进程重启都会关闭根连接；
+// miniapp 重连会替换旧连接，客户端 ws 被连带关闭）：
+// 重连尝试次数 / 间隔，以及「重连后重试一次」的 CDP 错误码。
+const RECONNECT_ATTEMPTS = 6;
+const RECONNECT_DELAY_MS = 2000;
+const RETRYABLE_CDP_CODES = new Set(['WMPF_CDP_CLOSED', 'WMPF_CDP_TIMEOUT', 'WMPF_CDP_SEND_FAILED']);
 
 const sleep = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
 
@@ -104,31 +110,79 @@ export async function createDevice({
   connect = connectWmpfCdp, connectionOptions = {}, maxNodes, cache = new TreeCache(), now = Date.now,
 } = {}) {
   const endpoint = parseWmpfSerial(serial);
-  const cdp = await connect({ ...endpoint, ...connectionOptions });
+  let cdp;
   let target;
   let targetId;
   let sessionId;
-  try {
-    target = pickTarget(await cdp.targets(), appId);
-    targetId = target.targetId;
-    sessionId = await cdp.attach(targetId);
-    await cdp.send('Runtime.enable', {}, { sessionId }).catch(() => {});
-    await cdp.send('Page.enable', {}, { sessionId }).catch(() => {});
-  } catch (error) {
-    cdp.close();
-    throw error;
+
+  // 建立根连接 + 挑 target + attach（重连路径复用同一段逻辑）。
+  async function connectSession() {
+    const next = await connect({ ...endpoint, ...connectionOptions });
+    try {
+      const nextTarget = pickTarget(await next.targets(), appId);
+      const nextSessionId = await next.attach(nextTarget.targetId);
+      await next.send('Runtime.enable', {}, { sessionId: nextSessionId }).catch(() => {});
+      await next.send('Page.enable', {}, { sessionId: nextSessionId }).catch(() => {});
+      cdp = next;
+      target = nextTarget;
+      targetId = nextTarget.targetId;
+      sessionId = nextSessionId;
+    } catch (error) {
+      try { next.close(); } catch { /* 已关闭 */ }
+      throw error;
+    }
   }
+
+  await connectSession();
 
   let closed = false;
   let viewportCache = null;
   const vlmCache = new Map();
 
+  // 断线重连：连接已关闭时按退避重试重建（主进程重启期间 target 列表短暂为空，重试覆盖窗口）。
+  async function ensureSession() {
+    if (cdp && !cdp.closed) return;
+    if (closed) throw new WmpfCdpError('WMPF 设备已关闭', { code: 'WMPF_DEVICE_CLOSED' });
+    let lastError = null;
+    for (let attempt = 0; attempt < RECONNECT_ATTEMPTS; attempt++) {
+      try {
+        await connectSession();
+        cache.markDirty(); // 重连后页面可能已变，强制下次取新树
+        console.warn(`[warn] WMPF CDP 重连成功（第 ${attempt + 1} 次尝试，appId=${appIdOf(target.url) ?? '?'}）`);
+        return;
+      } catch (error) {
+        lastError = error;
+        await sleep(RECONNECT_DELAY_MS);
+      }
+    }
+    throw lastError ?? new WmpfCdpError('WMPF CDP 重连失败', { code: 'WMPF_CDP_RECONNECT_FAILED' });
+  }
+
+  // 命令级发送：连接断开/超时先重连再重试一次——长链路用例不因一次断链整条失败。
+  async function sendCdp(method, params, { timeoutMs } = {}) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await ensureSession();
+      try {
+        return await cdp.send(method, params, { sessionId, timeoutMs });
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0 && RETRYABLE_CDP_CODES.has(error?.code)) {
+          console.warn(`[warn] WMPF CDP ${error.code}（${method}），重连后重试一次`);
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw lastError;
+  }
+
   async function evalValue(expression, { timeoutMs = DEFAULT_DUMP_TIMEOUT_MS } = {}) {
-    const result = await cdp.send('Runtime.evaluate', {
+    const result = await sendCdp('Runtime.evaluate', {
       expression,
       awaitPromise: true,
       returnByValue: true,
-    }, { sessionId, timeoutMs });
+    }, { timeoutMs });
     if (result.exceptionDetails) {
       const description = result.exceptionDetails.exception?.description || result.exceptionDetails.text;
       throw new Error(`Runtime.evaluate 异常: ${description}`);
@@ -155,7 +209,7 @@ export async function createDevice({
   }
 
   async function screencap() {
-    const result = await cdp.send('Page.captureScreenshot', { format: 'png' }, { sessionId, timeoutMs: 20000 });
+    const result = await sendCdp('Page.captureScreenshot', { format: 'png' }, { timeoutMs: 20000 });
     if (!result.data) throw new Error('Page.captureScreenshot 未返回数据');
     return { buffer: Buffer.from(result.data, 'base64'), size: await screenSize() };
   }
@@ -237,12 +291,12 @@ export async function createDevice({
 
   async function cdpTouchTap(x, y) {
     try {
-      await cdp.send('Input.dispatchTouchEvent', {
+      await sendCdp('Input.dispatchTouchEvent', {
         type: 'touchStart',
         touchPoints: [{ x, y, radiusX: 1, radiusY: 1, force: 1 }],
-      }, { sessionId });
+      });
       await sleep(40);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, { sessionId });
+      await sendCdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       return { ok: true };
     } catch (error) {
       return { ok: false, error: `CDP dispatchTouchEvent 失败: ${errorMessage(error)}` };
@@ -413,15 +467,47 @@ export async function createDevice({
     return result;
   }
 
+  async function readActiveInputValue() {
+    const expression = `JSON.stringify((() => {
+      ${ACTIVE_FRAME_SNIPPET}
+      const active = __activeFrame();
+      if (!active || !active.doc.activeElement) return { tag: '', value: null };
+      const el = active.doc.activeElement;
+      return { tag: el.tagName || '', value: el.value ?? null };
+    })())`;
+    const raw = await evalValue(expression);
+    return raw ? JSON.parse(raw) : { tag: '', value: null };
+  }
+
   async function inputText(bounds, text) {
-    const tapResult = await tap(bounds);
-    if (!tapResult.ok) return { ok: false, readBack: null, error: tapResult.error };
+    const value = String(text ?? '');
     try {
-      await cdp.send('Input.insertText', { text: String(text ?? '') }, { sessionId });
-      const readBackRaw = await evalValue('JSON.stringify({ tag: document.activeElement?.tagName || "", value: document.activeElement?.value ?? null })');
-      const readBack = readBackRaw ? JSON.parse(readBackRaw).value : null;
-      if (readBack != null && readBack !== String(text ?? '')) {
-        return { ok: false, readBack, error: `输入回读不一致: ${readBack} != ${text}` };
+      // 原生聚焦必须走真实输入通道：合成 TouchEvent 不会建立焦点，Input.insertText 会落空
+      const [x, y] = centerOf(bounds);
+      const focus = await cdpTouchTap(x, y);
+      if (!focus.ok) return { ok: false, readBack: null, error: focus.error };
+      await sleep(150);
+      await sendCdp('Input.insertText', { text: value });
+      await sleep(120);
+      let readBack = (await readActiveInputValue()).value;
+      if (readBack !== value) {
+        // 兜底：直接给聚焦元素赋 value 并派发 input（wx-input 的内层 input 也能收到）
+        const fallback = await evalValue(`JSON.stringify((() => {
+          ${ACTIVE_FRAME_SNIPPET}
+          const active = __activeFrame();
+          const el = active && active.doc.activeElement;
+          if (!el) return { ok: false };
+          const proto = el.tagName === 'TEXTAREA' ? active.frame.contentWindow.HTMLTextAreaElement.prototype : active.frame.contentWindow.HTMLInputElement.prototype;
+          const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+          if (setter) setter.call(el, ${JSON.stringify(value)}); else el.value = ${JSON.stringify(value)};
+          el.dispatchEvent(new active.frame.contentWindow.Event('input', { bubbles: true }));
+          return { ok: true, value: el.value };
+        })())`);
+        const fallbackResult = fallback ? JSON.parse(fallback) : null;
+        readBack = fallbackResult ? fallbackResult.value : null;
+      }
+      if (readBack != null && readBack !== value) {
+        return { ok: false, readBack, error: `输入回读不一致: ${readBack} != ${value}` };
       }
       markDirty();
       return { ok: true, readBack, error: null };
@@ -433,11 +519,35 @@ export async function createDevice({
 
   async function key(name) {
     const normalized = String(name ?? '').toLowerCase();
+    if (normalized === 'enter' || normalized === 'return') {
+      try {
+        await sendCdp('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        });
+        await sendCdp('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+        await sendCdp('Input.dispatchKeyEvent', {
+          type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        });
+        markDirty();
+        return { ok: true };
+      } catch (error) {
+        markDirty();
+        return { ok: false, error: `enter 失败: ${errorMessage(error)}` };
+      }
+    }
     if (normalized !== 'back') {
-      return { ok: false, error: `wmpf 平台暂不支持 key(${name})（仅 back）` };
+      return { ok: false, error: `wmpf 平台暂不支持 key(${name})（仅 back/enter）` };
     }
     try {
-      const raw = await evalValue('JSON.stringify((() => { try { if (typeof wx !== "undefined" && wx.navigateBack) { wx.navigateBack({ delta: 1 }); return { ok: true }; } return { ok: false, error: "wx.navigateBack 不可用" }; } catch (error) { return { ok: false, error: String(error) }; } })())');
+      const raw = await evalValue(`JSON.stringify((() => {
+        ${ACTIVE_FRAME_SNIPPET}
+        const active = __activeFrame();
+        const win = active ? active.frame.contentWindow : null;
+        try {
+          if (win && typeof win.wx !== 'undefined' && win.wx.navigateBack) { win.wx.navigateBack({ delta: 1 }); return { ok: true }; }
+          return { ok: false, error: 'wx.navigateBack 不可用' };
+        } catch (error) { return { ok: false, error: String(error) }; }
+      })())`);
       const result = raw ? JSON.parse(raw) : null;
       markDirty();
       return result && result.ok ? { ok: true } : { ok: false, error: result?.error ?? 'back 失败' };
@@ -460,7 +570,7 @@ export async function createDevice({
   }
 
   async function processAlive() {
-    return !cdp.closed;
+    return !closed && !!cdp && !cdp.closed;
   }
 
   async function waitIdle({ quiet = 2, intervalMs = DEFAULT_POLL_INTERVAL_MS, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS } = {}) {
@@ -526,11 +636,12 @@ export async function createDevice({
   }
 
   async function assertNoCrash(expectedPackage) {
+    const alive = !closed && !!cdp && !cdp.closed;
     const actual = appIdOf(target.url);
     if (expectedPackage && actual && expectedPackage !== actual) {
-      return { ok: false, alive: !cdp.closed, foreground: await foreground(), error: `期望 appId=${expectedPackage}，实际 ${actual}` };
+      return { ok: false, alive, foreground: await foreground(), error: `期望 appId=${expectedPackage}，实际 ${actual}` };
     }
-    return { ok: !cdp.closed, alive: !cdp.closed, foreground: await foreground(), error: null };
+    return { ok: alive, alive, foreground: await foreground(), error: null };
   }
 
   async function netSetProfile() {
@@ -576,7 +687,7 @@ export async function createDevice({
   async function close() {
     if (closed) return;
     closed = true;
-    cdp.close();
+    try { cdp?.close(); } catch { /* 已关闭 */ }
   }
 
   return {

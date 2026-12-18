@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseWmpfSerial } from '../src/device/wmpf/cdp/session.js';
+import { parseWmpfSerial, WmpfCdpError } from '../src/device/wmpf/cdp/session.js';
 import { appIdOf, createDevice, pickTarget } from '../src/device/wmpf/index.js';
 
 const PAGE_URL = 'https://servicewechat.com/wx201f04ef8f8d6b7c/322/page-frame.html';
@@ -70,4 +70,69 @@ test('createDevice：树/定位/点击/截图走门面契约', async () => {
   assert.equal(shot.buffer.toString(), 'fake-png');
   assert.deepEqual(shot.size, { w: 408, h: 774 });
   await device.close();
+});
+
+// —— 断线重连（实测回归）——
+// 小程序重载 / 调试器随 WMPF 主进程重启会关闭根连接（miniapp 重连替换旧连接，
+// 代理连带关闭客户端 ws，实测 2026-12-18 点开活动详情页期间发生）。
+// 长链路用例必须透明恢复，否则一次断链整条 run 报 WMPF_CDP_CLOSED 中止。
+
+function reconnectableCdp({ failOnceWith = null, sharedState = { failed: false } } = {}) {
+  const cdp = {
+    closed: false,
+    targets: async () => [{ type: 'page', url: PAGE_URL, targetId: 'A' }],
+    attach: async () => 'SESSION',
+    send: async (method) => {
+      if (failOnceWith && !sharedState.failed && method === 'Page.captureScreenshot') {
+        sharedState.failed = true;
+        cdp.closed = true; // 与 session.js 行为一致：ws close 后置 closed
+        throw new WmpfCdpError('CDP 连接已关闭', { code: failOnceWith, method });
+      }
+      if (method === 'Runtime.evaluate') return { result: { value: JSON.stringify({ w: 408, h: 774 }) } };
+      if (method === 'Page.captureScreenshot') return { data: Buffer.from('re-png').toString('base64') };
+      return {};
+    },
+    close() { this.closed = true; },
+  };
+  return cdp;
+}
+
+test('createDevice：连接已关闭 → 下一次命令自动重连（重挑 target + 重 attach）', async () => {
+  const created = [];
+  const device = await createDevice({
+    serial: '127.0.0.1:62000',
+    appId: 'wx201f04ef8f8d6b7c',
+    connect: async () => { const cdp = reconnectableCdp(); created.push(cdp); return cdp; },
+  });
+  created[0].closed = true; // 模拟小程序重载导致根连接关闭
+  const shot = await device.screencap();
+  assert.equal(shot.buffer.toString(), 're-png');
+  assert.equal(created.length, 2, '断链后应重连');
+  await device.close();
+});
+
+test('createDevice：命令中途 WMPF_CDP_CLOSED → 重连后重试一次', async () => {
+  const created = [];
+  const flakyState = { failed: false };
+  const device = await createDevice({
+    serial: '127.0.0.1:62000',
+    appId: 'wx201f04ef8f8d6b7c',
+    connect: async () => { const cdp = reconnectableCdp({ failOnceWith: 'WMPF_CDP_CLOSED', sharedState: flakyState }); created.push(cdp); return cdp; },
+  });
+  const shot = await device.screencap();
+  assert.equal(shot.buffer.toString(), 're-png');
+  assert.equal(created.length, 2, '命令级断链应重连一次并重发命令');
+  await device.close();
+});
+
+test('createDevice：显式 close 后不再重连（响亮报错）', async () => {
+  const created = [];
+  const device = await createDevice({
+    serial: '127.0.0.1:62000',
+    appId: 'wx201f04ef8f8d6b7c',
+    connect: async () => { const cdp = reconnectableCdp(); created.push(cdp); return cdp; },
+  });
+  await device.close();
+  await assert.rejects(() => device.screencap(), /已关闭|关闭/);
+  assert.equal(created.length, 1, 'close 后不得再建连接');
 });
