@@ -6,6 +6,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDevice } from '../src/device/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const ENABLED = process.env.ASK_TEST_DEVICE === '1';
 const SERIAL = process.env.ASK_SERIAL || '127.0.0.1:5555';
@@ -117,6 +118,7 @@ test('真机：dumpToFile 落盘取证', async (t) => {
   if (!ENABLED) return t.skip('需要真机');
   await withDevice(async (d) => {
     const dir = mkdtempSync(join(tmpdir(), 'ask-it-'));
+    t.after(() => cleanupDirAsync(dir));
     const p = join(dir, 'ui_dump.xml');
     await d.dumpToFile(p);
     const { readFileSync } = await import('node:fs');

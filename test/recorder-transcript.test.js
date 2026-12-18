@@ -8,11 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createTranscriptWriter } from '../src/recorder/transcript.js';
 import { createChatClient } from '../src/tools/ai.js';
-import { cleanupDir } from './helpers/cleanup.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 function tmpRunDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-transcript-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir));
   return dir;
 }
 

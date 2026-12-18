@@ -5,6 +5,7 @@ import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveWorkspace, ensureWorkspace, formatDate, DEFAULT_INSTANCE, pickDefaultHome } from '../src/cli/workspace.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 test('formatDate：YYYY-MM-DD 零填充', () => {
   assert.equal(formatDate(new Date(2026, 0, 5)), '2026-01-05');
@@ -49,8 +50,9 @@ test('resolveWorkspace：默认实例名为 instance', () => {
   assert.equal(ws.instance, DEFAULT_INSTANCE);
 });
 
-test('ensureWorkspace：幂等创建所有子目录（含全局锁目录）', () => {
+test('ensureWorkspace：幂等创建所有子目录（含全局锁目录）', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'ask-ws-'));
+  t.after(() => cleanupDirAsync(base));
   const ws = resolveWorkspace({ home: base, date: '2026-10-27', instance: 'instance', env: {} });
   ensureWorkspace(ws);
   for (const d of [ws.caseDir, ws.runDir, ws.reportDir, ws.datasetDir, ws.stateDir, join(ws.lockRoot, '.ask', 'locks')]) {

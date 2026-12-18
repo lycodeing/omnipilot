@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { createDevice } from '../src/device/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const ENABLED = process.env.ASK_TEST_WEB === '1';
 
@@ -132,8 +133,9 @@ async function startFixtureServer() {
   return { dir, origin, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-async function withWeb(fn) {
+async function withWeb(t, fn) {
   const fixture = await startFixtureServer();
+  t.after(() => cleanupDirAsync(fixture.dir));
   const device = await createDevice({ platform: 'web' });
   try {
     const launched = await device.launch(fixture.origin);
@@ -147,7 +149,7 @@ async function withWeb(fn) {
 
 test('web：launch/foreground/screenSize（viewport 1280×800）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d, fixture) => {
+  await withWeb(t, async (d, fixture) => {
     assert.deepEqual(await d.screenSize(), { w: 1280, h: 800 });
     const fg = await d.foreground();
     assert.equal(fg.package, fixture.origin);
@@ -161,7 +163,7 @@ test('web：launch/foreground/screenSize（viewport 1280×800）', async (t) => 
 
 test('web：screencap 返回 PNG 且 size=viewport', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const { buffer, size } = await d.screencap();
     assert.equal(buffer.subarray(1, 4).toString('latin1'), 'PNG');
     assert.ok(buffer.length > 1000);
@@ -171,7 +173,7 @@ test('web：screencap 返回 PNG 且 size=viewport', async (t) => {
 
 test('web：同页面重复 dump 三次 hash 一致（§16.2 回归点）+ 缓存命中/置脏', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const h1 = (await d.dumpTree({ fresh: true })).hash;
     const h2 = (await d.dumpTree({ fresh: true })).hash;
     const h3 = (await d.dumpTree({ fresh: true })).hash;
@@ -188,7 +190,7 @@ test('web：同页面重复 dump 三次 hash 一致（§16.2 回归点）+ 缓�
 
 test('web：dumpTree P95 < 500ms（设计 §3.2 性能预算，预热后 10 次采样）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     // 预热：首次 ariaSnapshotJSON 含 injected script 冷启动（实测 ~120ms），
     // 偶发 GC/合成器停顿会打高个别样本；P95 口径按稳态采样（先跑 3 次不计入）
     for (let i = 0; i < 3; i++) await d.dumpTree({ fresh: true });
@@ -206,7 +208,7 @@ test('web：dumpTree P95 < 500ms（设计 §3.2 性能预算，预热后 10 次�
 
 test('web：locate 策略链（exact_text/resourceId/class+index）与 readText', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const byText = await d.locate('确定按钮');
     assert.equal(byText.ok, true);
     assert.equal(byText.strategy, 'exact_text');
@@ -242,7 +244,7 @@ test('web：locate 策略链（exact_text/resourceId/class+index）与 readText'
 
 test('web：tap 点击按钮触发页面反馈（延迟确认：下次读树比对 hash，§5.4.3）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const located = await d.locate('确定按钮');
     assert.equal(located.ok, true);
     const beforeHash = await d.screenDiffHash();
@@ -259,7 +261,7 @@ test('web：tap 点击按钮触发页面反馈（延迟确认：下次读树比�
 
 test('web：longPress 按住时长生效（页面计时 ≥ durationMs）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const located = await d.locate('id=btn-ok');
     assert.equal(located.ok, true);
     const startedAt = Date.now();
@@ -277,7 +279,7 @@ test('web：longPress 按住时长生效（页面计时 ≥ durationMs）', asyn
 
 test('web：swipe 拖拽整段手势时长 ≈ durationMs（页面侧计时，抗 RPC 负载）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const result = await d.swipe('bottom', 'top', { durationMs: 400 });
     assert.equal(result.ok, true);
     // 页面侧 mousedown→mouseup 间隔（performance.now，浏览器内时钟）：
@@ -294,7 +296,7 @@ test('web：swipe 拖拽整段手势时长 ≈ durationMs（页面侧计时，�
 
 test('web：inputText 中文输入回读一致（DOM value 口径）+ 输入后树 hash 必变', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const located = await d.locate('id=kw');
     assert.equal(located.ok, true);
     // 评审修复回归：aria-label 输入框（name 恒为标签）输入前后 screenDiffHash 必须变化
@@ -317,7 +319,7 @@ test('web：inputText 中文输入回读一致（DOM value 口径）+ 输入后�
 
 test('web：inputText 焦点被抢（B 框值恰等于期望）不得误判 ok:true，且已置脏', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     // 先触发抢焦点脚本：kw 设 readonly + steal-focus 聚焦并写入『中文输入测试』
     const stealBtn = await d.locate('id=btn-steal');
     assert.equal(stealBtn.ok, true);
@@ -338,7 +340,7 @@ test('web：inputText 焦点被抢（B 框值恰等于期望）不得误判 ok:t
 
 test('web：inputText 密码框回读脱敏（掩码等长，不落明文）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const located = await d.locate('id=pwd');
     assert.equal(located.ok, true);
     const result = await d.inputText(located.bounds, '秘密123');
@@ -350,7 +352,7 @@ test('web：inputText 密码框回读脱敏（掩码等长，不落明文）', a
 
 test('web：scroll 内容语义（down=前进）+ scrollUntil 找到屏外元素', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const scrolled = await d.scroll('down', { max: 3 });
     assert.ok(scrolled.scrolls >= 1);
     assert.equal(scrolled.changed, true);
@@ -372,7 +374,7 @@ test('web：scroll 内容语义（down=前进）+ scrollUntil 找到屏外元素
 
 test('web：waitForElement 慢加载元素（确定性树轮询，非即时命中）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     // launch 含 1.8s 重定向观察窗（S1 复盘新增），慢加载元素（1.2s）可能已出现——
     // 不再断言墙钟下限（那是 fixture 时序巧合，非 waitFor 语义）；
     // 语义断言：appeared=true + 一个确定不存在的目标必须等满预算才返回。
@@ -392,7 +394,7 @@ test('web：waitForElement 慢加载元素（确定性树轮询，非即时命�
 
 test('web：waitForElement 真慢加载（页面内注入 2s 延迟元素，墙钟下限可断言）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d, fixture) => {
+  await withWeb(t, async (d, fixture) => {
     // 已加载页面上二次导航同 URL 会重置 fixture 计时器，但 launch 观察窗（1.8s）
     // 长于原 1.2s 慢加载——改由页面内按钮触发新的 2s 延迟注入（不经过 launch）。
     const injectBtn = await d.locate('id=btn-slow-inject');
@@ -410,7 +412,7 @@ test('web：waitForElement 真慢加载（页面内注入 2s 延迟元素，墙�
 
 test('web：waitIdle 静态页稳定判定', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const result = await d.waitIdle({ quiet: 2, intervalMs: 50, timeoutMs: 5000 });
     assert.equal(result.stable, true);
     assert.ok(result.dumps >= 2);
@@ -419,7 +421,7 @@ test('web：waitIdle 静态页稳定判定', async (t) => {
 
 test('web：SPA 重渲染 identity 锚（bounds 硬变 resourceId 不变，hint miss 后策略链命中）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     // 先点一次重渲染，让 spa-count 带上 data-testid 锚
     const btn = await d.locate('id=btn-spa');
     assert.equal(btn.ok, true);
@@ -448,7 +450,7 @@ test('web：SPA 重渲染 identity 锚（bounds 硬变 resourceId 不变，hint 
 
 test('web：canvas 无 a11y 节点（树里没有就是没有，VLM 兜底前提）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const { nodes } = await d.dumpTree({ fresh: true });
     const flat = (function walk(list, out = []) {
       for (const n of list ?? []) { out.push(n); walk(n.children, out); }
@@ -464,7 +466,7 @@ test('web：canvas 无 a11y 节点（树里没有就是没有，VLM 兜底前提
 
 test('web：key enter/back 与 terminate→launch 复用句柄', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d, fixture) => {
+  await withWeb(t, async (d, fixture) => {
     assert.equal((await d.key('enter')).ok, true);
     assert.equal((await d.key('home')).ok, false);
     assert.equal((await d.key('recent')).ok, false);
@@ -483,8 +485,9 @@ test('web：key enter/back 与 terminate→launch 复用句柄', async (t) => {
 
 test('web：dumpToFile 落 UiNode[] JSON 取证', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const dir = mkdtempSync(join(tmpdir(), 'ask-web-dump-'));
+    t.after(() => cleanupDirAsync(dir));
     const p = join(dir, 'ui_dump.json');
     const returned = await d.dumpToFile(p);
     assert.equal(returned, p);
@@ -497,7 +500,7 @@ test('web：dumpToFile 落 UiNode[] JSON 取证', async (t) => {
 
 test('web：降级口径（netSetProfile ok:false / netStatus {profile:"unknown"} / tapEachRow 响亮报错）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
-  await withWeb(async (d) => {
+  await withWeb(t, async (d) => {
     const net = await d.netSetProfile('weak-2g');
     assert.equal(net.ok, false);
     assert.match(net.error, /暂不支持弱网档位/);

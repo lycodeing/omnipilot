@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { connectServer } from '../src/mcp/client.js';
 import { createMcpBridge } from '../src/mcp/bridge.js';
 import { parseMcpConfig } from '../src/mcp/config.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_SERVER = path.join(TEST_DIR, 'fixtures', 'mcp-env-server.mjs');
@@ -19,8 +20,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // —— M1：stdio 子进程只继承 SDK 安全子集 + server.env，不透传宿主密钥 ——
 describe('M1 stdio env 安全子集', () => {
-  test('子进程看不到 ASK_MODEL_KEY；server.env 显式声明的变量仍透传', async () => {
+  test('子进程看不到 ASK_MODEL_KEY；server.env 显式声明的变量仍透传', async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-mcp-env-'));
+    t.after(() => cleanupDirAsync(dir));
     const seenFile = path.join(dir, 'seen.json');
     const prevKey = process.env.ASK_MODEL_KEY;
     process.env.ASK_MODEL_KEY = 'sk-TEST-KEY-MUST-NOT-LEAK';
@@ -44,15 +46,15 @@ describe('M1 stdio env 安全子集', () => {
     } finally {
       if (prevKey === undefined) delete process.env.ASK_MODEL_KEY; else process.env.ASK_MODEL_KEY = prevKey;
       if (pid && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } }
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });
 
 // —— B3（mcp 处）：clientInfo.version 从 package.json 读取，不硬编码 ——
 describe('B3 client 版本号', () => {
-  test('initialize 握手上报的 clientInfo.version 等于 package.json version', async () => {
+  test('initialize 握手上报的 clientInfo.version 等于 package.json version', async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-mcp-ver-'));
+    t.after(() => cleanupDirAsync(dir));
     const seenFile = path.join(dir, 'seen.json');
     let pid = null;
     let client = null;
@@ -69,15 +71,15 @@ describe('B3 client 版本号', () => {
     } finally {
       try { await client?.close(); } catch { /* ignore */ }
       if (pid && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } }
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });
 
 // —— M3：close() 必须关闭所有已连接 client（含工具全被过滤的 server） ——
 describe('M3 bridge.close 关闭全部 client', () => {
-  test('allowTools 为空（默认拒绝）时 close 仍终止 server 子进程', async () => {
+  test('allowTools 为空（默认拒绝）时 close 仍终止 server 子进程', async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-mcp-close-'));
+    t.after(() => cleanupDirAsync(dir));
     const seenFile = path.join(dir, 'seen.json');
     let pid = null;
     const bridge = await createMcpBridge({
@@ -97,7 +99,6 @@ describe('M3 bridge.close 关闭全部 client', () => {
       assert.equal(alive(pid), false, 'close 后工具全被过滤的 server 子进程也必须被终止（不留孤儿）');
     } finally {
       if (pid && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* 已退出 */ } }
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
