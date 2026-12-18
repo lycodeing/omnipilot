@@ -7,11 +7,26 @@
 // 重连语义（实测 2026-12-18）：小程序重载 / 调试器随 WMPF 主进程重启都会关闭根连接
 // （miniapp 重连替换旧连接，代理连带关闭客户端 ws）——命令级 send 检测到可重试错误时
 // 重连一次并重发命令；显式 close 后不再重连（响亮报错）。
+// 重发只对只读命令成立：写命令（Input.*）投递状态未知时不得自动重发，见 send 注释。
 
 import { connectWmpfCdp, WmpfCdpError } from './cdp/session.js';
 import { pickTarget, appIdOf } from './targets.js';
-import { DEFAULT_DUMP_TIMEOUT_MS, RECONNECT_ATTEMPTS, RECONNECT_DELAY_MS, RETRYABLE_CDP_CODES } from './constants.js';
+import {
+  DEFAULT_DUMP_TIMEOUT_MS, RECONNECT_ATTEMPTS, RECONNECT_DELAY_MS, RETRYABLE_CDP_CODES,
+  SIDE_EFFECT_CDP_PREFIXES, NOT_SENT_CDP_CODES,
+} from './constants.js';
 import { sleep } from './util.js';
+
+// 命令是否有副作用（输入/触摸：送达即改变页面状态）。
+function hasSideEffect(method) {
+  return SIDE_EFFECT_CDP_PREFIXES.some((prefix) => String(method).startsWith(prefix));
+}
+
+// 投递三态的传输层判定（与 miniprogram cdp-client 的 delivery 口径一致）：
+// ws.send 抛异常 = 确认未发出（not_sent）；超时/断连未确认 = 响应可能丢失（unknown）。
+function deliveryStateOf(error) {
+  return NOT_SENT_CDP_CODES.has(error?.code) ? 'not_sent' : 'unknown';
+}
 
 /**
  * 建立 WMPF 设备会话。
@@ -68,8 +83,13 @@ export async function createWmpfSession({
     throw lastError ?? new WmpfCdpError('WMPF CDP 重连失败', { code: 'WMPF_CDP_RECONNECT_FAILED' });
   }
 
-  // 命令级发送：连接断开/超时先重连再重试一次——长链路用例不因一次断链整条失败。
+  // 命令级发送：只读命令断线/超时先重连再重试一次——长链路用例不因一次断链整条失败。
+  // 写命令（Input.dispatchTouchEvent / Input.insertText / Input.dispatchKeyEvent 等）只在
+  // 确认未发出（delivery=not_sent，如 ws.send 抛异常）时重试；投递状态未知（超时/断连未确认）
+  // 时命令可能已被执行、只是响应丢了，重发会造成双次触摸/文本重复插入，故抛
+  // ACTION_COMMIT_UNCERTAIN 交上层裁决（与 miniprogram cdp-mp.evalLogic 同口径）。
   async function send(method, params, { timeoutMs } = {}) {
+    const sideEffect = hasSideEffect(method);
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       await ensure();
@@ -78,6 +98,15 @@ export async function createWmpfSession({
       } catch (error) {
         lastError = error;
         if (attempt === 0 && RETRYABLE_CDP_CODES.has(error?.code)) {
+          const delivery = deliveryStateOf(error);
+          if (sideEffect && delivery !== 'not_sent') {
+            const uncertain = new WmpfCdpError(
+              `${method} 可能已执行但响应丢失（${error.code}），不自动重发`,
+              { code: 'ACTION_COMMIT_UNCERTAIN', method, cause: error },
+            );
+            uncertain.delivery = delivery;
+            throw uncertain;
+          }
           log.warn(`[warn] WMPF CDP ${error.code}（${method}），重连后重试一次`);
           continue;
         }

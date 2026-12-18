@@ -14,3 +14,10 @@ export const DEFAULT_LONG_PRESS_MS = 800;
 export const RECONNECT_ATTEMPTS = 6;
 export const RECONNECT_DELAY_MS = 2000;
 export const RETRYABLE_CDP_CODES = new Set(['WMPF_CDP_CLOSED', 'WMPF_CDP_TIMEOUT', 'WMPF_CDP_SEND_FAILED']);
+
+// 有副作用的 CDP 命令：触摸/按键/文本输入一旦送达就会改变页面状态。
+// 投递状态未知（超时/断连未确认）时命令可能已执行、只是响应丢了，自动重发会造成
+// 双次触摸、文本重复插入；只有确认未发出（NOT_SENT_CDP_CODES，如 ws.send 抛异常）
+// 才允许重连重试（对齐 miniprogram cdp-client 的 delivery 三态口径）。
+export const SIDE_EFFECT_CDP_PREFIXES = ['Input.'];
+export const NOT_SENT_CDP_CODES = new Set(['WMPF_CDP_SEND_FAILED']);
