@@ -82,7 +82,7 @@ const modules = new Map([
       }
       startStep() { return { index: 0, end() {} }; }
       attachScreenshot() {} attachAssertionShot() {} addAssertion() {} addNetworkEvent() {} addRollback() {}
-      setExtracts() {} setContextLayers() {} setEngineLog() {}
+      setContextLayers() {} setEngineLog() {}
       async flushPending() { record('recorder-flush'); }
       async finish(status) { record('recorder-finish'); return { status }; }
     }

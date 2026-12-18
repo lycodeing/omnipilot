@@ -111,7 +111,6 @@
     { "text": "列表按时间倒序", "passed": true, "reason": "模型确认排序正确" },
     { "text": "点击后进入详情页", "passed": false, "reason": "页面未跳转" }
   ],
-  "extracts": null,
   "networkTimeline": [
     { "at": 4210, "profile": "3g" },
     { "at": 12000, "profile": "wifi" }
