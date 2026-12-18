@@ -326,6 +326,57 @@ test('只读命令超时：重连后重试一次，不抛提交不确定', async
   session.close();
 });
 
+// —— 按下态收尾（press 的 unknown 补 release；release 的 unknown 不补）——
+// cdpTouchTap 是「touchStart → touchEnd」两条独立 CDP 命令：press 投递未知时目标可能停在
+// 按下态，必须尽力补一条 release；release 投递未知时补第二条会在同一坐标二次触发业务点击
+// （与 miniprogram cdp-mp.dispatchPointerGesture 的 press/release 分支同口径）。
+
+async function makeSocketGestures(FakeWebSocket, { connectionOptions = {} } = {}) {
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions });
+  const gestures = createGestures({ session, markDirty: () => {}, screenSize: async () => ({ w: 408, h: 774 }) });
+  return { session, gestures };
+}
+
+function dispatchedTouchTypes(sockets) {
+  return sockets
+    .flatMap((socket) => socket.sent)
+    .filter((message) => message.method === 'Input.dispatchTouchEvent')
+    .map((message) => message.params.type);
+}
+
+test('cdpTouchTap：touchStart 投递未知 → 补发一次 touchEnd 释放按下态，原错误仍上报', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Input.dispatchTouchEvent') return false;
+      if (message.params.type === 'touchStart') return true; // 接管但不回应 → 超时（可能已送达）
+      respond({ result: {} });
+      return true;
+    },
+  });
+  const { session, gestures } = await makeSocketGestures(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  const result = await gestures.cdpTouchTap(100, 200);
+  assert.deepEqual(dispatchedTouchTypes(sockets), ['touchStart', 'touchEnd'], 'press 不重发，且恰好补发一条 release');
+  assert.equal(result.ok, false, '补发 release 不改变失败结论');
+  assert.match(result.error, /touchStart 可能已送达，已尝试补发 touchEnd/);
+  session.close();
+});
+
+test('cdpTouchTap：touchEnd 投递未知 → 不补发第二条 touchEnd', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Input.dispatchTouchEvent') return false;
+      if (message.params.type === 'touchEnd') return true; // 接管但不回应 → 超时
+      respond({ result: {} });
+      return true;
+    },
+  });
+  const { session, gestures } = await makeSocketGestures(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  const result = await gestures.cdpTouchTap(100, 200);
+  assert.deepEqual(dispatchedTouchTypes(sockets), ['touchStart', 'touchEnd'], 'release 的 unknown 不得再补一条（重复 release = 二次点击）');
+  assert.equal(result.ok, false);
+  session.close();
+});
+
 // —— 一键回首页（key: home）——
 // 研究结论（微信官方路由语义）：回首页/重置页面栈的正确 API 是 wx.reLaunch（关闭所有页面
 // 后打开首页，tabBar 页也可达）；渲染层 wx 无 getLaunchOptionsSync，首页路径需显式配置。
