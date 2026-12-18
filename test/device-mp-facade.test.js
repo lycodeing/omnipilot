@@ -97,6 +97,7 @@ test('注册表可注入连接工厂分发小程序，无真机依赖', async ()
   const { connection } = makeConnection();
   const device = await createRegisteredDevice({ platform: 'miniprogram', serial: '127.0.0.1:9333', connect: async () => connection });
   assert.equal(device.serial, 'cdp:127.0.0.1:9333');
+  assert.equal(device.platform, 'miniprogram', '门面必须自报平台，否则 recorder 回退标成 android');
   assert.ok(listDevicePlatforms().includes('miniprogram'));
   await device.close();
 });
@@ -105,6 +106,7 @@ test('createDevice 解析 CDP serial，透传探测参数并返回完整门面',
   const { device, calls } = await makeDevice({ serial: 'cdp:127.0.0.1:9555', probeFile: 'probe.json', missDumpDir: 'misses' });
   assert.deepEqual(calls[0], ['connect', { host: '127.0.0.1', port: 9555 }]);
   assert.equal(device.serial, 'cdp:127.0.0.1:9555');
+  assert.equal(device.platform, 'miniprogram', '门面必须自报 miniprogram，避免 run.json 回退 android');
   assert.ok(device.vlmCache instanceof Map);
   for (const method of ['screencap', 'dumpTree', 'locate', 'readText', 'screenDiffHash', 'tap', 'longPress', 'inputText', 'swipe', 'scroll', 'tapEachRow', 'scrollUntil', 'key', 'launch', 'terminate', 'foreground', 'screenSize', 'processAlive', 'waitIdle', 'waitForElement', 'waitForAnyElement', 'assertNoCrash', 'netSetProfile', 'netStatus', 'markDirty', 'invalidateCache', 'cacheStats', 'cachePeek', 'dumpToFile', 'close']) {
     assert.equal(typeof device[method], 'function', `缺少方法 ${method}`);
