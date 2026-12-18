@@ -105,8 +105,9 @@ function onSelectTask(executionIndex, taskId) {
   currentTaskId.value = taskId
   sidebarOpen.value = false
   viewTab.value = 'replay'
-  nextTick(() => {
-    if (playerRef.value) playerRef.value.seekToTask(taskId)
+  void nextTick(() => {
+    const player = playerRef.value
+    if (player) void Promise.resolve(player.seekToTask(taskId)).catch(() => {})
   })
 }
 

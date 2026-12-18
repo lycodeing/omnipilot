@@ -11,14 +11,29 @@
 // 独立成模块（而非放 index.js）：state.js 与 index.js 都要用，index.js 会 import
 // state.js —— 放 index.js 会造成循环依赖。
 
-const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/;
-const ACTIVITY_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*\$?[A-Za-z0-9_]*$/;
-// 相对类名：单个前导点 + 与全限定形态同规则的主体（不允许空主体/连续点）
-const RELATIVE_ACTIVITY_RE = /^\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*\$?[A-Za-z0-9_]*$/;
+const PACKAGE_SEGMENT_RE = /^[A-Za-z]\w*$/;
+const INNER_CLASS_RE = /^\w*$/;
+
+function isPackageName(value) {
+  const parts = String(value).split('.');
+  return parts.length > 0 && parts.every((part) => PACKAGE_SEGMENT_RE.test(part));
+}
+
+// Activity：包名形态 + 末尾可选的 $InnerClass（$ 只允许出现在末尾）
+function isActivityName(value) {
+  let main = String(value);
+  const dollar = main.indexOf('$');
+  if (dollar >= 0) {
+    const inner = main.slice(dollar + 1);
+    if (!INNER_CLASS_RE.test(inner)) return false;
+    main = main.slice(0, dollar);
+  }
+  return isPackageName(main);
+}
 
 export function assertSafePackage(pkg) {
   const p = String(pkg ?? '').trim();
-  if (!PACKAGE_RE.test(p)) {
+  if (!isPackageName(p)) {
     throw new Error(`包名非法: "${pkg}"（只允许字母/数字/下划线与点分隔，如 com.example.app）`);
   }
   return p;
@@ -26,7 +41,8 @@ export function assertSafePackage(pkg) {
 
 export function assertSafeActivity(activity) {
   const a = String(activity ?? '').trim();
-  if (!ACTIVITY_RE.test(a) && !RELATIVE_ACTIVITY_RE.test(a)) {
+  const relative = a.startsWith('.') ? a.slice(1) : a;
+  if (!isActivityName(relative) || (a.startsWith('.') && !relative)) {
     throw new Error(`Activity 名非法: "${activity}"（只允许字母/数字/下划线与点分隔，或 .MainActivity 相对类名）`);
   }
   return a;

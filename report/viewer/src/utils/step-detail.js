@@ -86,9 +86,27 @@ function matchAuthoritativeAssertion(task, assertions) {
  * @param {string} thought
  * @returns {string}
  */
+function isSpaceChar(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v'
+}
+
 export function cleanThoughtText(thought) {
   if (!thought) return ''
-  return thought.replace(/\s*\[调用工具[^\]]*\]\s*$/g, '').trim()
+  const text = String(thought)
+  let end = text.length
+  while (end > 0 && isSpaceChar(text.charAt(end - 1))) end -= 1
+  if (text.charAt(end - 1) === ']') {
+    const openIndex = text.lastIndexOf('[调用工具', end - 2)
+    if (openIndex >= 0) {
+      const inner = text.slice(openIndex + '[调用工具'.length, end - 1)
+      if (!inner.includes(']')) {
+        let cut = openIndex
+        while (cut > 0 && isSpaceChar(text.charAt(cut - 1))) cut -= 1
+        return text.slice(0, cut).trim()
+      }
+    }
+  }
+  return text.trim()
 }
 
 /**

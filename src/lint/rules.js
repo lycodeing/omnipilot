@@ -11,14 +11,157 @@ const PLATFORM_FRAGMENTS_RE = new RegExp(
   `^\\s*(${[...new Set(listPlatforms().flatMap((name) => resolvePlatform(name).lintPlatformFragments))].map(escapeRe).join('|')})`,
 );
 
+// 行内首个冒号（半角/全角，取更靠前者）
+function colonIndex(text) {
+  const half = text.indexOf(':');
+  const full = text.indexOf('：');
+  if (half < 0) return full;
+  if (full < 0) return half;
+  return Math.min(half, full);
+}
+
+function isAsciiIdentifier(value) {
+  const text = String(value);
+  if (!text) return false;
+  const first = text.charAt(0);
+  if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))) return false;
+  return [...text].every((ch) => isWordHyphen(ch));
+}
+
+function isWordChar(ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_';
+}
+
+function isWordHyphen(ch) {
+  return isWordChar(ch) || ch === '-';
+}
+
+function isIntegerText(value) {
+  let body = String(value);
+  if (body.startsWith('-')) body = body.slice(1);
+  return body.length > 0 && [...body].every((ch) => ch >= '0' && ch <= '9');
+}
+
 // 步骤区起始行下标（steps:/flow:）。parser 只认 steps 之前的顶层键，
 // lint 的顶层键判定必须与之一致，否则出现「lint 放行、parser 拒绝」。
+function isStepsHeaderLine(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed) return false;
+  const last = trimmed.charAt(trimmed.length - 1);
+  const name = last === ':' || last === '：' ? trimmed.slice(0, -1).trim() : trimmed;
+  return name === 'steps' || name === 'flow';
+}
+
 function stepsStartIndex(allLines) {
   const lines = allLines ?? [];
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*(?:steps|flow)\s*[:：]?\s*$/.test(lines[i])) return i;
+    if (isStepsHeaderLine(lines[i])) return i;
   }
   return lines.length;
+}
+
+function splitStepCommand(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed.startsWith('-')) return null;
+  const body = trimmed.slice(1).trimStart();
+  const colon = colonIndex(body);
+  if (colon <= 0) return null;
+  const name = body.slice(0, colon).trim();
+  if (!isAsciiIdentifier(name)) return null;
+  return { name, value: body.slice(colon + 1).trim() };
+}
+
+function hasTopLevelKey(text, key) {
+  const wanted = String(key).toLowerCase();
+  for (const line of String(text ?? '').split('\n')) {
+    const trimmed = line.trim();
+    const lower = trimmed.toLowerCase();
+    if (!lower.startsWith(wanted)) continue;
+    let k = wanted.length;
+    while (k < trimmed.length && (trimmed.charAt(k) === ' ' || trimmed.charAt(k) === '\t')) k += 1;
+    if (trimmed.charAt(k) === ':' || trimmed.charAt(k) === '：') return true;
+  }
+  return false;
+}
+
+// 坐标步对象形态：{ x: N, y: N }（x 必须在 y 之前；键可带引号；值只认整数）
+function hasCoordinateObject(value) {
+  if (!value.startsWith('{')) return false;
+  const close = value.lastIndexOf('}');
+  if (close < 0) return false;
+  const inner = value.slice(1, close);
+  let seenX = false;
+  let hasY = false;
+  for (const part of inner.split(',')) {
+    const colon = colonIndex(part);
+    if (colon <= 0) continue;
+    const key = part.slice(0, colon).replace(/["']/g, '').trim().toLowerCase();
+    const raw = part.slice(colon + 1).trim();
+    if (key === 'x' && isIntegerText(raw)) seenX = true;
+    if (key === 'y' && isIntegerText(raw) && seenX) hasY = true;
+  }
+  return seenX && hasY;
+}
+
+function hasAllowCoords(text) {
+  for (const line of String(text ?? '').split('\n')) {
+    const trimmed = line.trim().toLowerCase();
+    if (!trimmed.startsWith('allowcoords')) continue;
+    const colon = colonIndex(trimmed);
+    if (colon < 0) continue;
+    const value = trimmed.slice(colon + 1).trim().replace(/^["']|["']$/g, '');
+    if (value === 'true' || value === 'yes' || value === 'on' || value === '1') return true;
+  }
+  return false;
+}
+
+function hasAdbInputCoords(line) {
+  const tokens = String(line).replace(/\t/g, ' ').split(' ').filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].toLowerCase() !== 'input') continue;
+    const action = (tokens[i + 1] || '').toLowerCase();
+    if (action !== 'tap' && action !== 'swipe') continue;
+    let numeric = 0;
+    for (let j = i + 2; j < tokens.length; j++) {
+      const cleaned = tokens[j].replace(/["'{}]/g, '').replace(/,$/, '');
+      if (isIntegerText(cleaned)) numeric += 1;
+      if (numeric >= 2) return true;
+    }
+  }
+  return false;
+}
+
+// 文本裸坐标对：两个 3 位以上整数，逗号/空格分隔，两侧不得紧邻数字或小数点
+function hasBarePixelPair(text) {
+  const source = String(text);
+  let i = 0;
+  while (i < source.length) {
+    const ch = source.charAt(i);
+    if (ch < '0' || ch > '9') { i += 1; continue; }
+    let start = i;
+    if (source.charAt(i - 1) === '-') start = i - 1;
+    if (start > 0) {
+      const before = source.charAt(start - 1);
+      if ((before >= '0' && before <= '9') || before === '.') { i += 1; continue; }
+    }
+    let end = i;
+    while (end < source.length && source.charAt(end) >= '0' && source.charAt(end) <= '9') end += 1;
+    if (end - i < 3 || source.charAt(end) === '.') { i = end; continue; }
+    let k = end;
+    while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    if (source.charAt(k) === ',' || source.charAt(k) === '，') k += 1;
+    while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
+    if (source.charAt(k) === '-') k += 1;
+    const secondStart = k;
+    while (k < source.length && source.charAt(k) >= '0' && source.charAt(k) <= '9') k += 1;
+    if (k - secondStart >= 3) {
+      const after = source.charAt(k);
+      const digitAfter = after >= '0' && after <= '9';
+      if (!digitAfter && after !== '.') return true;
+    }
+    i = end;
+  }
+  return false;
 }
 
 const RULES = [
@@ -29,23 +172,17 @@ const RULES = [
     // 形态覆盖三档：adb 原生 input tap/swipe、文本裸坐标对、以及步骤命令的 { x: N, y: N } 对象形态
     // ——最后一档需覆盖键名间带 `y:` 的写法（`{ x: 135, y: 2115 }`），否则坐标步会 lint 放行却静默失效。
     test: (line, allLines) => {
-      // 步骤命令对象形态：`- tap: { x: 135, y: 2115 }`（键名 x/y，值 1 位以上数字）
-      const isCoordStep = /^\s*-\s*[A-Za-z][\w-]*\s*[:：]\s*\{[^}]*["']?x["']?\s*[:：]\s*-?\d+[^}]*["']?y["']?\s*[:：]\s*-?\d+/i.test(line);
-      // 逃生口只对"坐标步骤"生效：顶层 allowCoords: true 时放行 `tap: { x, y }`。
-      // 其余形态（尤其 ai: 文本里的裸 `input tap 512 760`）仍拦——那是把 adb 命令写进任务描述，
-      // 声明 allowCoords 不该把它一起放过。
-      //
-      // allowCoords 必须在 steps:/flow: 之前声明（与 parser 的 !inSteps 判定一致）：
-      // 只在 steps 之前的前缀里找，否则 lint 放行、parser 却拒绝 → 作者按 lint 修完仍跑不起来。
+      // 步骤命令对象形态：`- tap: { x: 135, y: 2115 }`（键名 x/y，值整数）
+      const step = splitStepCommand(line);
+      const isCoordStep = Boolean(step && hasCoordinateObject(step.value));
       if (isCoordStep) {
         const prefix = (allLines ?? []).slice(0, stepsStartIndex(allLines)).join('\n');
-        if (/(?:^|\n)\s*allowCoords\s*[:：]\s*(?:true|yes|on|1)\s*$/im.test(prefix)) return false;
+        if (hasAllowCoords(prefix)) return false;
       }
-      // allLines 是整份文本的行数组（lintCaseText 传 lines）
       return (
         isCoordStep ||
-        /\b(input\s+(tap|swipe)\s+[-\d]+\s+[-\d]+|input\s+tap\s*\{?\s*["']?\d+\s*,\s*\d+)/i.test(line) ||
-        /(?:^|[^\d.])-?\d{3,}\s*[,，]\s*-?\d{3,}(?:[^\d.]|$)/.test(line.replace(/[「」【】]/g, ' '))
+        hasAdbInputCoords(line) ||
+        hasBarePixelPair(line.replace(/[「」【】]/g, ' '))
       );
     },
     message: '出现 adb 原生 input tap/swipe 像素坐标或文本含像素坐标（2026-09-24 裁定：禁止裸坐标；确需请用顶层 allowCoords: true）',
@@ -134,14 +271,66 @@ const RULES = [
     // launch/terminate 而顶层未声明 targetPackage 时提示显式声明，使包名解析可审计。
     // 只在**首个** launch/terminate 行报一次（不逐行重复刷屏）。
     test: (line, allLines, idx) => {
-      if (!/^\s*-\s*(launch|terminate)\s*[:：]/.test(line)) return false;
-      if (/(?:^|\n)\s*targetPackage\s*[:：]/.test((allLines ?? []).join('\n'))) return false;
-      const first = (allLines ?? []).findIndex((l) => /^\s*-\s*(launch|terminate)\s*[:：]/.test(l));
+      const step = splitStepCommand(line);
+      if (!step || (step.name !== 'launch' && step.name !== 'terminate')) return false;
+      if (hasTopLevelKey((allLines ?? []).join('\n'), 'targetpackage')) return false;
+      const first = (allLines ?? []).findIndex((l) => {
+        const candidate = splitStepCommand(l);
+        return candidate && (candidate.name === 'launch' || candidate.name === 'terminate');
+      });
       return first === idx;
     },
     message: '用例含 launch/terminate 但顶层未声明 targetPackage：--pregrant 将从步骤文本猜测包名（可能误中），建议顶层声明 targetPackage: <包名>',
   },
 ];
+
+function isSpaceChar(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v';
+}
+
+// 取首个空白分隔 token 并校验为 [\w-]+
+function readIdentifier(value) {
+  const text = String(value ?? '').trim();
+  let end = 0;
+  while (end < text.length && !isSpaceChar(text.charAt(end))) end += 1;
+  const token = text.slice(0, end);
+  return /^[\w-]+$/.test(token) ? token : null;
+}
+
+// 取整行内容并校验为单个 [\w-]+（参数行 name: xxx 用）
+function readWholeIdentifier(value) {
+  const token = String(value ?? '').trim();
+  return /^[\w-]+$/.test(token) ? token : null;
+}
+
+// 收集形如 "key: ${other}" 的变量定义（自引用不记）
+function collectVarDefinitions(line, defs) {
+  let from = 0;
+  while (true) {
+    const marker = line.indexOf('${', from);
+    if (marker < 0) return;
+    from = marker + 2;
+    let cursor = marker - 1;
+    while (cursor >= 0 && isSpaceChar(line.charAt(cursor))) cursor -= 1;
+    if (cursor < 0) continue;
+    const op = line.charAt(cursor);
+    if (op !== ':' && op !== '：' && op !== '=') continue;
+    let keyEnd = cursor;
+    while (keyEnd > 0 && isSpaceChar(line.charAt(keyEnd - 1))) keyEnd -= 1;
+    let keyStart = keyEnd;
+    while (keyStart > 0 && isWordHyphen(line.charAt(keyStart - 1))) keyStart -= 1;
+    const key = line.slice(keyStart, keyEnd);
+    if (!key) continue;
+    let inner = marker + 2;
+    while (inner < line.length && isSpaceChar(line.charAt(inner))) inner += 1;
+    const first = line.charAt(inner);
+    if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first === '_')) continue;
+    let innerEnd = inner;
+    while (innerEnd < line.length && isWordChar(line.charAt(innerEnd))) innerEnd += 1;
+    const name = line.slice(inner, innerEnd);
+    if (name && key !== name) defs.add(key);
+  }
+}
 
 // 收集"变量定义行"（data_extract: xxx / vars 定义 / set: 等）
 function definedVars(text) {
@@ -149,16 +338,23 @@ function definedVars(text) {
   for (const line of text.split('\n')) {
     // 数据类命令：data_extract / aiQuery 的参数 name: 定义变量
     for (const m of line.matchAll(/\b(?:data_extract|data_query|aiQuery|aiExtract|set|var)\s*[:：]\s*([\w-]+)/g)) defs.add(m[1]);
-    for (const m of line.matchAll(/^\s*-\s*(?:name|as)\s*[:：]\s*([\w-]+)/gm)) defs.add(m[1]);
-    // 步骤参数行的 name:（aiQuery 落库名 / data_extract 数据集名）
-    for (const m of line.matchAll(/^\s+name\s*[:：]\s*([\w-]+)\s*$/gm)) defs.add(m[1]);
-    // 形如 "key: ${...}" 的行——只当**定义**当 key 出现在别处时（key: ${other}）
-    // 不算自引用；但 "phone: ${phone}" 是自引用，必须排除，否则 undefined-var
-    // 规则把 ${phone} 记成"已定义"，漏报未定义变量（变量未定义时 interpolate
-    // 会静默保留字面量 ${phone} 输入到 UI）。
-    for (const m of line.matchAll(/([\w-]+)\s*[:=]\s*\$\{\s*([A-Za-z_][\w]*)/g)) {
-      if (m[1] !== m[2]) defs.add(m[1]);
+    // 步骤项：`- name/as: xxx`
+    const step = splitStepCommand(line);
+    if (step && (step.name === 'name' || step.name === 'as')) {
+      const defined = readIdentifier(step.value);
+      if (defined) defs.add(defined);
     }
+    // 步骤参数行（缩进行）：`name: xxx`（整行只有 name 与值）
+    const isIndented = line.length > line.trimStart().length;
+    if (isIndented) {
+      const trimmed = line.trim();
+      const colon = colonIndex(trimmed);
+      if (colon > 0 && trimmed.slice(0, colon).trim().toLowerCase() === 'name') {
+        const defined = readWholeIdentifier(trimmed.slice(colon + 1));
+        if (defined) defs.add(defined);
+      }
+    }
+    collectVarDefinitions(line, defs);
   }
   return defs;
 }

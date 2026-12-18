@@ -9,6 +9,7 @@
 
 import { compressForContext } from '../image/png.js';
 import { decodePng, pixelAt, isBlueish, isColorish, parseHexColor } from '../device/png.js';
+import { stripCodeFence } from './json-fence.js';
 
 // 从 start 处的 '{' 起找配对 '}' 的下一位置（跳过字符串字面量与转义）；找不到返回 -1。
 function findBalancedEnd(text, start) {
@@ -55,11 +56,19 @@ function normalizeReply(obj) {
   };
 }
 
+// 题号归一：从「第1/5题」等文本提取「1/5」；无题号返回原值
+function ratioKey(value) {
+  const text = String(value ?? '');
+  const slash = text.indexOf('/');
+  if (slash <= 0) return text;
+  const left = text.slice(0, slash).replace(/\D/g, '');
+  const right = text.slice(slash + 1).replace(/\D/g, '');
+  return left && right ? `${left}/${right}` : text;
+}
+
 // 解析 VLM 回复：容忍代码围栏/前后杂文；返回 { kind: 'answer'|'done'|'scroll'|'invalid', row, option, bbox }
 export function parseVisualReply(raw) {
-  let text = String(raw ?? '').trim();
-  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  if (fence) text = fence[1].trim();
+  let text = stripCodeFence(String(raw ?? '')).trim();
   const brace = text.indexOf('{');
   if (brace >= 0) text = text.slice(brace, text.lastIndexOf('}') + 1); // 掐头去尾：VLM 常在 JSON 前后带解释性杂文
   let obj = null;
@@ -184,8 +193,8 @@ export async function runVisualAnswer(deps) {
               await onQuestion({ row: r2.row, option: r2.option, verified: true, taps: 1, buffer });
             } catch { /* 进度回调失败不阻断 */ }
           }
-          const rowKey2 = (/\d+\s*\/\s*\d+/.exec(r2.row) || [null])[0] || r2.row;
-          const lastKey2 = (/\d+\s*\/\s*\d+/.exec(lastRow) || [null])[0] || lastRow;
+          const rowKey2 = ratioKey(r2.row);
+          const lastKey2 = ratioKey(lastRow);
           if (rowKey2 && rowKey2 === lastKey2 && ++repeats >= 3) {
             result.error = `renderer_unresponsive: 同一题「${r2.row.slice(0, 20)}」连续 ${repeats} 轮未消失`; return result;
           }
@@ -235,9 +244,9 @@ export async function runVisualAnswer(deps) {
       }
     }
     // 同一题连续出现 = tap 未生效（挂死/误点），3 次即报错退出
-    const rowKey = (/\d+\s*\/\s*\d+/.exec(reply.row) || [null])[0] || reply.row
+    const rowKey = ratioKey(reply.row)
       || (reply.option + (reply.bbox ? ':' + reply.bbox.map((v) => Math.round(v / 10)).join(',') : '')); // 按题号归一；无题号时选项+量化坐标兜底
-    const lastKey = (/\d+\s*\/\s*\d+/.exec(lastRow) || [null])[0] || lastRow;
+    const lastKey = ratioKey(lastRow);
     if (rowKey && rowKey === lastKey) {
       if (++repeats >= 3) {
         result.error = `renderer_unresponsive: 同一题「${reply.row.slice(0, 20)}」连续 ${repeats} 轮未消失，tap 疑似未生效`;

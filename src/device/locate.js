@@ -121,11 +121,24 @@ function area([left, top, right, bottom]) {
  * 'within=<scopeSel>::<targetSel>'：行内作用域定位——先找 scope 节点，再在其 bounds 内匹配 target。
  * 用于点某一行右侧按钮这类需求（列表行序与 #index 不一致时 index 定位会点错行）。
  */
+// within= 前缀拆两段：'within=<scope>::<inner>'，两段都必须非空；不匹配返回 null。
+function splitWithinTarget(trimmed) {
+  const prefix = 'within=';
+  if (!trimmed.startsWith(prefix)) return null;
+  const index = trimmed.indexOf('::', prefix.length);
+  if (index <= prefix.length) return null;
+  const scope = trimmed.slice(prefix.length, index);
+  const inner = trimmed.slice(index + 2);
+  if (!scope || !inner) return null;
+  return { scope, inner };
+}
+
 export function parseTarget(target) {
   const trimmed = String(target ?? '').trim();
   let match;
-  if ((match = /^within=(.+?)::(.+)$/s.exec(trimmed))) {
-    return { kind: 'within', scope: match[1], inner: match[2] };
+  const within = splitWithinTarget(trimmed);
+  if (within) {
+    return { kind: 'within', scope: within.scope, inner: within.inner };
   }
   // resourceId= 驼峰与 id=/resource-id= 同义（工具层描述向模型承诺 resourceId=，
   // 共享层统一认账，消除跨端 DSL 分叉——web 门面 normalizeSelector 因此可退役）

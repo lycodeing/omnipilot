@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { resolvePlatform, listPlatforms } from '../src/platform/index.js';
 import { androidPlatform } from '../src/platform/android.js';
 import { miniprogramPlatform } from '../src/platform/miniprogram.js';
+import { wmpfPlatform } from '../src/platform/wmpf.js';
 import { assemblePrompt } from '../src/session/prompt.js';
 
 test('resolvePlatform：缺省 android，未知平台报错', () => {
@@ -28,8 +29,8 @@ test('androidPlatform：清弹窗判定正则收敛在平台包（tools/action.j
   assert.ok(!re.test('com.daimajia.gold'), '普通 App 包不得命中');
 });
 
-test('listPlatforms：注册 android、web 与 miniprogram', () => {
-  assert.deepEqual(listPlatforms(), ['android', 'web', 'miniprogram']);
+test('listPlatforms：注册 android、web、miniprogram 与 wmpf', () => {
+  assert.deepEqual(listPlatforms(), ['android', 'web', 'miniprogram', 'wmpf']);
 });
 
 test('miniprogramPlatform：平台知识与 L2 装配一致', () => {
@@ -40,6 +41,17 @@ test('miniprogramPlatform：平台知识与 L2 装配一致', () => {
   assert.ok(assembled.contextLayers.some((layer) => layer.name === 'L2-miniprogram'));
   assert.match(assembled.systemPrompt, /390×844/);
   assert.match(assembled.systemPrompt, /pages\/home\/home/);
+  assert.match(assembled.systemPrompt, /不支持 `net`/);
+  assert.doesNotMatch(assembled.systemPrompt, /{{SCREEN_SIZE}}|{{NET_PROFILE_SECTION}}/);
+});
+
+test('wmpfPlatform：平台知识与 L2 装配一致', () => {
+  assert.equal(resolvePlatform('WMPF'), wmpfPlatform);
+  assert.equal(wmpfPlatform.systemDialogPackagePattern, null);
+  assert.ok(wmpfPlatform.lintPlatformFragments.includes('wmpf:'));
+  const assembled = assemblePrompt({ platform: wmpfPlatform, facts: { screenSize: { w: 408, h: 774 }, netSupported: false } });
+  assert.ok(assembled.contextLayers.some((layer) => layer.name === 'L2-wmpf'));
+  assert.match(assembled.systemPrompt, /408×774/);
   assert.match(assembled.systemPrompt, /不支持 `net`/);
   assert.doesNotMatch(assembled.systemPrompt, /{{SCREEN_SIZE}}|{{NET_PROFILE_SECTION}}/);
 });
@@ -71,7 +83,7 @@ test('createDevice：缺省 android（向后兼容既有调用）', async () => 
   }
 });
 
-test('listDevicePlatforms：与平台注册表同步（android/web/miniprogram）', () => {
-  assert.deepEqual(listDevicePlatforms(), ['android', 'web', 'miniprogram']);
+test('listDevicePlatforms：与平台注册表同步（android/web/miniprogram/wmpf）', () => {
+  assert.deepEqual(listDevicePlatforms(), ['android', 'web', 'miniprogram', 'wmpf']);
   assert.deepEqual(listDevicePlatforms(), listPlatforms());
 });
