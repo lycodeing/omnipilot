@@ -6,7 +6,8 @@
 
 ## 未发布（Unreleased）
 
-WMPF（PC 微信小程序）平台接入、小程序横向手势，以及 Web/Android 评审修复与插件集成面。
+WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android 评审修复与插件集成面，
+以及设备层正确性、证据链路与测试卫生的加固。
 
 ### 新功能
 
@@ -43,18 +44,36 @@ WMPF（PC 微信小程序）平台接入、小程序横向手势，以及 Web/An
 - **断言图**：改用 640 宽 PNG，避免 Web 1280 视口被缩到 320 或 JPEG 压缩丢失小字。
 - **代码质量**：清理 SonarQube 全部 bug/漏洞/异味（正则改手动解析、弱哈希换 sha256、Promise 显式处理）。
 - **测试**：临时目录清理容忍异步写入未落盘，消除 ENOTEMPTY flaky。
+- **设备层正确性**：WMPF 写命令投递结果未知（命令可能已送达、只是响应丢了）时不再自动重发，
+  抛 `ACTION_COMMIT_UNCERTAIN` 交上层裁决，对齐小程序的 delivery 三态；触摸兜底在 press 投递未知时
+  补发 release 释放按下态。小程序门面自报 `platform`，报告端据此识别 miniprogram/wmpf 舞台；
+  web/wmpf 的 `screenDiffHash` 强制 fresh 取树，避免缓存吞掉画面变化。
+- **证据链路**：`run` 把三层提示词 `contextLayers` 写入 run.json（此前装配了但没登记）；
+  `ui_dump` 落盘后登记到 `artifacts.uiDumps`（此前文件写了但不记账，平台侧无从得知）。
+- **文档**：README 平台表补 WMPF、示例数与测试数对齐实测；平台清单注释补 wmpf；小程序提示词
+  纠正「不支持 `swipe`」（已支持横向拖动）；`--vlm-locate` 说明纠正为只对 `ask` 生效。
+  `docs/` 未入库时文档对账与 mermaid 校验不再报错。
 
 ### 重构
 
 - WMPF 适配器分层拆分：766 行单闭包 → constants / util / targets / render-scripts / session /
   gestures / input 7 模块，门面只做装配。
 - tools 公共代码去重：JSON 围栏解析抽公共模块、文档对账计数逻辑合并。
+- `scenario.js`（1335 行）把 Web 快路径迁出到 `web-form-flow.js`，通用引擎回到 672 行。
+- 删除 run.json 里恒空的 `extracts` 字段与 `setExtracts`（契约 §7 已登记）。
 
 ### 测试
 
-- 全量 `npm test`：1474 项 / 1444 通过 / 30 跳过 / 0 失败。
+- 全量 `npm test`：1494 项 / 1465 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
 - 新增 device-wmpf、recorder-events、session-case-snapshot 等测试；补慢失败 dump、CDP 重连、
   伪执行纠偏等回归用例。
+- 新增 device-stage（报告端舞台识别）、session-evidence-wiring（证据链接线）、WMPF 投递三态等测试。
+- 临时目录清理根因修复：新增 `cleanupDirAsync`，删目录前先排空 RunRecorder 的在途写盘；
+  此前 7 个测试文件直接 `rmSync`、16 个有临时目录却不清理，现在全量跑完零残留。
+- `device-facade` 用 mock 时钟取代真实等待：单文件 71.7s → 1.7s，全量 78s → 43s。
+- 抽取共用假件 `test/helpers/fakes.js`；viewer 测试在依赖缺失时明确跳过。
+- 新增 GitHub Actions CI（push 到 main 与 PR：安装依赖、构建 viewer、全量测试）；
+  sonar 把 `report/` 下的测试目录登记为测试代码。
 
 ## v0.3.0 — 2026-12-11
 
