@@ -32,5 +32,5 @@
 
 {{NET_PROFILE_SECTION}}
 
-- 当前不支持 `swipe`、`terminate`、home/recent 键；滚动使用 `scroll`，返回使用 `key(back)`。
+- 当前不支持 `terminate`、home/recent 键；`swipe` 仅支持横向拖动（起终点须有横向位移），纵向滚动使用 `scroll`，返回使用 `key(back)`。
 - CDP 真机链路、开发者工具版本差异与具体业务页面的实际表现若未经本次运行工具确认，只能报告为未验证，不得写成已通过的事实。

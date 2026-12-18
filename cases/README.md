@@ -190,8 +190,8 @@ steps:
 ## 覆盖边界（明确不适用/未覆盖的功能点）
 
 - `--parallel N`：Android 本机仅 1 台设备（emulator-5554），并发跑批不适用；设备独占锁 `.ask/locks/` 已在矩阵跑批中实际生效。小程序按规范化 CDP runtime 独占，同端点 case 始终串行；WMPF 按代理 `host:port` 作 serial 独占；不同端点的多项目隔离均待真机验收，不以多开 IDE 为并发基础，大规模跑批优先多 runner/云测。
-- VLM 视觉接地：配置 ASK_MODEL_* 后**默认启用**（aiTap MISS 自动降级，用主模型看图接地，已验证为外部框架兼容点）；
-  `--vlm-locate` 为历史 flag，当前为 no-op（无独立 VLM 端点配置路径）。
+- VLM 视觉接地：配置 ASK_MODEL_* 后 `run` 下**默认启用**（aiTap MISS 自动降级，用主模型看图接地，已验证为外部框架兼容点）；
+  `run` 下 `--vlm-locate` 已无额外作用，该 flag 只对 `ask` 生效——`ask` 默认不带视觉兜底，显式加上才给 `locate` 接入。
 - 会话策略 `--keep/--fresh/--continue/--session`：矩阵用默认 `--keep`；secret 强制不落盘（§9.1）已由 C2 实测触发。
 - MCP 桥：`mcp.json` 交付默认空 servers，`mcp list/check` 已验证命令路径，桥接工具注册/调用路径未验证。
 - minimax 模型：网关（u2a/uni2api）的 minimax-m3.1-flash 在工具结果回传后的续轮返回空响应（多种消息格式均复现），
