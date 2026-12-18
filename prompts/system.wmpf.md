@@ -15,6 +15,7 @@
 - 小程序由外部命令 `wmpfctl launch <AppID>` 拉起；用例内不要写 `launch` 步骤。
 - 优先使用页面当前可见文本定位；也可用 `text=...`、`text*=...`、`resourceId=...`、`class=...#index=N`。aria-label 会映射为 contentDesc。
 - 页面导航：底部 tabBar 与页面内入口都是渲染层 DOM，直接 `aiTap` 可见文本即可；不要编造 bounds。
+- **回首页最快的方式是 `key` 工具传 `name: home`**（一次 reLaunch 关闭所有页面回到首页，页面栈与筛选状态一并重置）——需要回到首页/初始界面时优先用它，不要逐级 back 或反复点底部 tab。
 - `read` 暂不支持 `data=field.path`（未接 appservice 逻辑层），会返回 ok=false。
 
 ## 输入与变化判定
@@ -28,5 +29,5 @@
 
 {{NET_PROFILE_SECTION}}
 
-- 当前不支持：`launch`/`terminate`（由 wmpfctl 负责）、`scrollUntil` 以外的 keep 键（除 `back`）、横向滚动、弱网档位。
+- 当前不支持：`launch`/`terminate`（由 wmpfctl 负责）、横向滚动、弱网档位；`key` 仅支持 `back`/`enter`/`home`。
 - 未在本轮运行工具确认过的页面表现，只能报告为未验证，不得写成已通过的事实。
