@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createDevice } from '../src/device/miniprogram/index.js';
 import { planScrollDelta, SCROLL_TARGET_TOLERANCE_PX } from '../src/device/miniprogram/scroll-policy.js';
 import { encodePng, decodePng } from '../src/image/png.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 const PNG = encodePng(2, 2, Buffer.alloc(16, 128));
 
@@ -180,7 +181,9 @@ test('输入框回读无聚焦原生控件时不假成功', async () => {
   await device.close();
 });
 
-test('locate 使用共享策略链，missDumpDir 透传后落盘诊断', async () => {  const dir = await mkdtemp(join(tmpdir(), 'omnipilot-mp-facade-'));
+test('locate 使用共享策略链，missDumpDir 透传后落盘诊断', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'omnipilot-mp-facade-'));
+  t.after(() => cleanupDir(dir));
   const { device } = await makeDevice({ missDumpDir: dir, probeFile: join(dir, 'probe.json') }, {
     async evalRender() { return TREE; },
   });
@@ -263,7 +266,7 @@ test('密码框回读按长度校验：长度不符必须失败且不泄漏明�
   await matching.device.close();
 });
 
-test('点位动作、缓存置脏与取证使用小程序坐标和 JSON 树', async () => {
+test('点位动作、缓存置脏与取证使用小程序坐标和 JSON 树', async (t) => {
   const { device, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
   await device.dumpTree();
   const tapped = await device.tap([10, 20, 110, 50]);
@@ -279,7 +282,9 @@ test('点位动作、缓存置脏与取证使用小程序坐标和 JSON 树', as
   assert.equal(await device.screenDiffHash(), (await device.dumpTree()).hash);
   assert.equal(device.cachePeek().nodes.length, 1, '普通页面不得追加虚构 tabBar');
   assert.equal(device.cachePeek().nodes[0].isTabBar, undefined);
-  const path = join(await mkdtemp(join(tmpdir(), 'omnipilot-mp-dump-')), 'tree.json');
+  const dumpDir = await mkdtemp(join(tmpdir(), 'omnipilot-mp-dump-'));
+  t.after(() => cleanupDir(dumpDir));
+  const path = join(dumpDir, 'tree.json');
   assert.equal(await device.dumpToFile(path), path);
   const dump = JSON.parse(await readFile(path, 'utf8'));
   assert.equal(dump.hash, (await device.dumpTree()).hash);

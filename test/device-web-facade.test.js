@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDevice, listDevicePlatforms } from '../src/device/index.js';
 import { createBrowser, DEFAULT_VIEWPORT } from '../src/device/web/browser.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 // —— 假 playwright：只实现门面装配用到的最小面 ——
 // hangEvaluateMs：evaluate 悬挂时长（模拟 busy 页面 JS 长任务，测预算竞速）
@@ -458,7 +459,7 @@ test('readText：password 框返回等长掩码，账号框不受影响（W2：�
   } finally { await device.close(); }
 });
 
-test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面，repro-06 同源）', async () => {
+test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面，repro-06 同源）', async (t) => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -467,6 +468,7 @@ test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面
   const device = await createDevice({ platform: 'web', playwright: withLoginAnchors(fake) });
   try {
     const dir = mkdtempSync(join(tmpdir(), 'ask-web-w2-'));
+    t.after(() => cleanupDir(dir));
     const p = join(dir, 'ui-dump.json');
     assert.equal(await device.dumpToFile(p), p);
     const saved = await readFile(p, 'utf8');
