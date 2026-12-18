@@ -34,14 +34,21 @@ function fakeCdp() {
     viewport: { width: 408, height: 774 },
     offset: { x: 0, y: 0 },
   };
+  const evaluations = [];
   return {
     closed: false,
+    evaluations,
     targets: async () => [{ type: 'page', url: PAGE_URL, targetId: 'A' }],
     attach: async () => 'SESSION',
     send: async (method, params) => {
       if (method === 'Runtime.evaluate') {
         const expr = String(params.expression);
+        evaluations.push(expr);
+        // 分支顺序：先匹配「更具体的动作表达式」——所有渲染层表达式都含 ACTIVE_FRAME_SNIPPET
+        // 里的 #page_stack，若先匹配 #page_stack 会把 wx.reLaunch/navigateBack 一并吞掉。
         if (expr.includes('elementFromPoint')) return { result: { value: JSON.stringify({ ok: true }) } };
+        if (expr.includes('wx.reLaunch')) return { result: { value: JSON.stringify({ ok: true, url: '/pages/home/index' }) } };
+        if (expr.includes('wx.navigateBack')) return { result: { value: JSON.stringify({ ok: true }) } };
         if (expr.includes('#page_stack')) return { result: { value: JSON.stringify(snapshot) } };
         if (expr.includes('innerWidth')) return { result: { value: JSON.stringify({ w: 408, h: 774 }) } };
         return { result: { value: 'null' } };
@@ -133,6 +140,32 @@ test('createDevice：显式 close 后不再重连（响亮报错）', async () =
     connect: async () => { const cdp = reconnectableCdp(); created.push(cdp); return cdp; },
   });
   await device.close();
-  await assert.rejects(() => device.screencap(), /已关闭|关闭/);
+  await assert.rejects(async () => device.screencap(), /已关闭|关闭/);
   assert.equal(created.length, 1, 'close 后不得再建连接');
+});
+
+// —— 一键回首页（key: home）——
+// 研究结论（微信官方路由语义）：回首页/重置页面栈的正确 API 是 wx.reLaunch（关闭所有页面
+// 后打开首页，tabBar 页也可达）；渲染层 wx 无 getLaunchOptionsSync，首页路径需显式配置。
+// 实测 2026-12-18：深链路页面上一次 reLaunch 即回首页，页面栈与筛选状态一并重置。
+
+test('key(home)：配置 homePath → 渲染层 wx.reLaunch 到绝对路径', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', homePath: 'pages/homenew/uptodateindex', connect: async () => cdp });
+  const result = await device.key('home');
+  assert.equal(result.ok, true);
+  const relaunchExpr = cdp.evaluations.find((expr) => expr.includes('wx.reLaunch'));
+  assert.ok(relaunchExpr, '应调用渲染层 wx.reLaunch');
+  assert.ok(relaunchExpr.includes('/pages/homenew/uptodateindex'), '路径应归一为绝对路径（补前导斜杠）');
+  await device.close();
+});
+
+test('key(home)：未配置首页路径 → 响亮失败且不发起导航', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', homePath: '', connect: async () => cdp });
+  const result = await device.key('home');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /ASK_WMPF_HOME/);
+  assert.equal(cdp.evaluations.filter((expr) => expr.includes('wx.reLaunch')).length, 0, '未配置时不得发起 reLaunch');
+  await device.close();
 });

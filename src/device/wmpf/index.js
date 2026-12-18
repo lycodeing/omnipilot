@@ -6,6 +6,8 @@
 //   2. 输入：点击/拖拽在「渲染层页面 target」合成 TouchEvent（与 uni-app @tap 同语义，
 //      2026-12-17 在 i龙岗 实测 tabBar 切换生效）；CDP Input.dispatchTouchEvent 作为兜底。
 //   3. 逻辑层：不接 appservice，`data=` 读取与页面栈查询按显式降级返回 ok:false。
+//   4. 回首页：key('home') 走渲染层 wx.reLaunch（关闭所有页面回到首页，需 ASK_WMPF_HOME
+//      配置首页路径）；比逐级 back + 点底部 tab 快得多。
 // 未实现的能力一律按门面契约为「响亮报错/结构化失败」，不静默成功。
 
 import { writeFile } from 'node:fs/promises';
@@ -64,6 +66,14 @@ export function appIdOf(url) {
   return matched ? matched[1] : null;
 }
 
+// 首页路径归一：配置可写 pages/x 或 /pages/x（wx.reLaunch 需要绝对路径）。
+// 空值返回 null——回首页能力需要显式配置（渲染层 wx 不提供 getLaunchOptionsSync）。
+export function normalizeHomePath(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  return raw.startsWith('/') ? raw : `/${raw}`;
+}
+
 /**
  * 从 Target.getTargets 结果中挑选小程序渲染层 page target。
  * appId 未指定且只有一个候选时自动选中；多个候选要求显式指定，避免点错小程序。
@@ -106,7 +116,8 @@ function readTreeText(tree, selector) {
  * @param {object} options serial（host:port 或 cdp:host:port）、appId、依赖注入、缓存与工作目录
  */
 export async function createDevice({
-  serial = null, appId = process.env.ASK_WMPF_APPID || null, probeFile = null, missDumpDir = null,
+  serial = null, appId = process.env.ASK_WMPF_APPID || null, homePath = process.env.ASK_WMPF_HOME || null,
+  probeFile = null, missDumpDir = null,
   connect = connectWmpfCdp, connectionOptions = {}, maxNodes, cache = new TreeCache(), now = Date.now,
 } = {}) {
   const endpoint = parseWmpfSerial(serial);
@@ -535,8 +546,34 @@ export async function createDevice({
         return { ok: false, error: `enter 失败: ${errorMessage(error)}` };
       }
     }
+    if (normalized === 'home') {
+      // 一键回首页（实测 2026-12-18）：wx.reLaunch 关闭所有页面后打开首页，页面栈与
+      // 筛选状态一并重置——比逐级 back + 点底部 tab 快得多。首页路径需显式配置：
+      // 渲染层 wx 没有 getLaunchOptionsSync，无法自动发现。
+      const route = normalizeHomePath(homePath);
+      if (!route) {
+        return { ok: false, error: 'wmpf 回首页需要首页路径：设置环境变量 ASK_WMPF_HOME（如 pages/homenew/uptodateindex）或 createDevice({ homePath })' };
+      }
+      try {
+        const raw = await evalValue(`JSON.stringify((() => {
+          ${ACTIVE_FRAME_SNIPPET}
+          const active = __activeFrame();
+          const win = active ? active.frame.contentWindow : null;
+          if (!win || !win.wx || typeof win.wx.reLaunch !== 'function') return { ok: false, error: 'wx.reLaunch 不可用' };
+          try { win.wx.reLaunch({ url: ${JSON.stringify(route)} }); return { ok: true, url: ${JSON.stringify(route)} }; }
+          catch (error) { return { ok: false, error: String(error) }; }
+        })())`);
+        const result = raw ? JSON.parse(raw) : null;
+        markDirty();
+        await sleep(300); // 页面栈切换是异步的，留一个渲染窗口；落点由调用方 wait_element 校验
+        return result && result.ok ? { ok: true, url: result.url } : { ok: false, error: result?.error ?? 'home 失败' };
+      } catch (error) {
+        markDirty();
+        return { ok: false, error: `home 失败: ${errorMessage(error)}` };
+      }
+    }
     if (normalized !== 'back') {
-      return { ok: false, error: `wmpf 平台暂不支持 key(${name})（仅 back/enter）` };
+      return { ok: false, error: `wmpf 平台暂不支持 key(${name})（仅 back/enter/home）` };
     }
     try {
       const raw = await evalValue(`JSON.stringify((() => {
