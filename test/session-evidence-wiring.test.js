@@ -162,3 +162,66 @@ test('run 路径：三层提示词 contextLayers 经 recorder 落 run.json（恒
   assert.ok(names.indexOf('recorder-setContextLayers') < names.indexOf('recorder-finish'));
 });
 
+// —— ② ui_dump → artifacts.uiDumps ——
+
+const toPosix = (p) => p.split(path.sep).join('/');
+
+function makeUiDumpDevice() {
+  return {
+    async dumpToFile(target) {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, '<hierarchy/>');
+      return target;
+    },
+  };
+}
+
+function findUiDumpTool(ctx) {
+  const tool = buildEnvTools(ctx).find((candidate) => candidate.name === 'ui_dump');
+  assert.ok(tool, 'ui_dump 工具应注册');
+  return tool;
+}
+
+const parseBody = (result) => JSON.parse(result.content.find((c) => c.type === 'text').text);
+
+test('ui_dump：落盘后登记 artifacts.uiDumps，与 steps[].screenshot 同基准', async (t) => {
+  const runsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipilot-uidep-'));
+  t.after(() => cleanupDir(runsDir));
+  const rec = new RunRecorder({ runsDir, caseName: 'case.yaml' });
+  const ctx = { device: makeUiDumpDevice(), recorder: rec, stateDir: path.join(runsDir, 'state'), opts: {}, platform: { name: 'web' } };
+  const body = parseBody(await findUiDumpTool(ctx).execute('id1', {}, undefined, undefined, {}));
+  assert.equal(body.ok, true);
+  assert.ok(fs.existsSync(body.path), '取证文件应已落盘');
+
+  const shotRel = rec.attachScreenshot(0, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const doc = await rec.finish('pass');
+  assert.equal(doc.artifacts.uiDumps.length, 1, 'ui_dump 落盘后应登记一条');
+  const [rel] = doc.artifacts.uiDumps;
+  assert.equal(rel, toPosix(body.path), '登记值应为 posix 化路径');
+  // 与截图同基准：同为 runsDir/runId 前缀的 posix 路径（dirname 相等）
+  assert.equal(path.posix.dirname(rel), path.posix.dirname(shotRel));
+  assert.equal(path.posix.dirname(rel), toPosix(path.join(runsDir, rec.runId)));
+  const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
+  assert.deepEqual(onDisk.artifacts.uiDumps, [rel], '落盘 run.json 与内存 doc 一致');
+});
+
+test('ui_dump：显式 path 相对 run 目录解析后按该文件登记', async (t) => {
+  const runsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipilot-uidep-'));
+  t.after(() => cleanupDir(runsDir));
+  const rec = new RunRecorder({ runsDir, caseName: 'case.yaml' });
+  const ctx = { device: makeUiDumpDevice(), recorder: rec, stateDir: path.join(runsDir, 'state'), opts: {}, platform: { name: 'web' } };
+  const body = parseBody(await findUiDumpTool(ctx).execute('id1', { path: 'evidence/list.json' }, undefined, undefined, {}));
+  assert.equal(body.ok, true);
+  const doc = await rec.finish('pass');
+  assert.deepEqual(doc.artifacts.uiDumps, [`${toPosix(path.join(runsDir, rec.runId))}/evidence/list.json`]);
+});
+
+test('ui_dump：无 recorder（ask 只读路径）落 stateDir，不登记不崩', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipilot-uidep-state-'));
+  t.after(() => cleanupDir(stateDir));
+  const ctx = { device: makeUiDumpDevice(), recorder: null, stateDir, opts: {}, platform: { name: 'android' } };
+  const body = parseBody(await findUiDumpTool(ctx).execute('id1', {}, undefined, undefined, {}));
+  assert.equal(body.ok, true);
+  assert.ok(body.path.startsWith(stateDir), '无 recorder 时应落 stateDir 兜底');
+  assert.ok(fs.existsSync(body.path));
+});

@@ -186,6 +186,19 @@ export function buildEnvTools(ctx) {
         }
       }
       const p = await device.dumpToFile(target);
+      // 取证登记（run.json artifacts.uiDumps 恒空修复）：仅当落点确实在 run 目录内才登记。
+      // 路径基准与 steps[].screenshot 一致——posix 化、含 runsDir/runId 前缀
+      // （见 recorder 的 toPosix(path.join(runsDir, runId, file))，同一 artifacts 对象内
+      // 不许混基准）。无 recorder（ask 只读路径）或落 ctx.stateDir 兜底时无登记对象，跳过。
+      try {
+        if (recorder?.dir && typeof recorder.addUiDump === 'function') {
+          const abs = path.resolve(p);
+          if (abs.startsWith(path.resolve(recorder.dir) + path.sep)) {
+            const rel = path.join(recorder.dir, path.relative(path.resolve(recorder.dir), abs));
+            recorder.addUiDump(rel.split(path.sep).join('/'));
+          }
+        }
+      } catch { /* 登记失败不阻断取证 */ }
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, path: p }) }], details: { ok: true, path: p } };
     },
   });
