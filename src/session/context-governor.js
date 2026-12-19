@@ -14,9 +14,11 @@
 import { countImages, placeholderFor, TOOLRESULT_PLACEHOLDER } from './image-prune.js';
 import { STEP_DIGEST_PREFIX } from './context-window.js';
 
-// 折叠摘要的措辞前缀（run-loop 的伪调用检测共用同一常量）。用陈述句、不带方括号：
-// 旧写法「[调用工具 tap {…}]」会被小模型当成调用语法照抄进正文（本步零工具执行，
-// 白付一轮纠偏往返；实测一次运行 3 次，全发生在折叠后的步骤开头）。
+// 折叠摘要前缀：结果摘要用于注入折叠后的工具返回。
+// 旧版会把 assistant 的 toolCall 转写成「[调用工具 tap {…}]」甚至「此前已执行的工具调用：tap（…）」
+// 文本放进上下文——模型会照着这个样式把调用写进回复正文（本步零工具执行，实测多次、每次白付
+// 一轮纠偏往返）。现在折叠时直接删掉 toolCall 消息（有正文只留正文），上下文里不再有任何
+// 「工具名 + 参数」的调用样式文本。FOLDED_CALL_PREFIX 仅供 run-loop 的伪调用检测识别旧写法。
 export const FOLDED_CALL_PREFIX = '此前已执行的工具调用：';
 export const FOLDED_RESULT_PREFIX = '工具结果摘要：';
 
@@ -135,8 +137,8 @@ export function createContextGovernor({ sessionManager }) {
     return { replaced, changed: replaced > 0 };
   }
 
-  // 工具轮折叠：assistant toolCall → 纯文本 content（toolCall 块消失 → 请求侧无 tool_calls）；
-  // toolResult → null 删除 + user 摘要注入（role 不可改，只能删后补）。
+  // 工具轮折叠：assistant toolCall 消息整条删除（有正文只留正文 → 请求侧无 tool_calls，也不留可照抄的
+  // 调用样式文本）；toolResult → null 删除 + user 摘要注入（role 不可改，只能删后补）。
   // ids 与 msgs 来自同一次投影（resolveIds 位置对齐），批量 appendContextEdit 只认 id，
   // 不受"每次 edit 后投影重建换对象"影响（评审 C1）。
   function foldToolRound(msgs, ids, fromIdx, toIdx) {
@@ -145,12 +147,10 @@ export function createContextGovernor({ sessionManager }) {
     for (let i = fromIdx; i < toIdx; i++) {
       const m = msgs[i];
       if (m?.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b?.type === 'toolCall')) {
-        const calls = m.content.filter((b) => b?.type === 'toolCall')
-          .map((b) => `${b.name ?? b.toolName ?? '?'}（${JSON.stringify(b.arguments ?? b.input ?? {}).slice(0, 120)}）`)
-          .join('，');
-        const texts = m.content.filter((b) => b?.type === 'text').map((b) => b.text ?? '');
-        const callDigest = FOLDED_CALL_PREFIX + calls;
-        if (editContentById(ids[i], [{ type: 'text', text: [...texts, callDigest].filter(Boolean).join(' ') }])) folded++;
+        // 不再把 toolCall 转写成任何调用样式的文本：整条消息删掉，有正文则只留正文。
+        const texts = m.content.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('').trim();
+        const removed = texts ? editContentById(ids[i], [{ type: 'text', text: texts }]) : omitById(ids[i]);
+        if (removed) folded++;
       } else if (m?.role === 'toolResult') {
         const c = m.content;
         const txt = Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join(' ') : String(c ?? '');
