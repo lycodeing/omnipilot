@@ -50,7 +50,9 @@ jobs:
   approval-policy:
     runs-on: ubuntu-latest
     steps:
-      - name: Evaluate approvals
+      # 只在 pull_request 事件判定；main 上的 push CI 没有 PR 上下文
+      - if: github.event_name == 'pull_request'
+        name: Evaluate approvals
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
