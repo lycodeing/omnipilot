@@ -273,3 +273,62 @@ test('governor I1：跨步折叠早期摘要保留（步1 A 折叠 → 步3 B �
   assert.equal(r.trs, 0, '零 toolResult 残留');
   assert.equal(r.tcs, 0, '零 toolCall 块');
 });
+
+// —— 缓存友好：攒批改写 ——
+// 治理经 appendContextEdit 改写的是历史深处的消息；提示词缓存按前缀命中，历史里改一处，
+// 其后所有内容的缓存都失效（实测未命中轮平均 3.34s、命中轮 2.46s）。旧逻辑每步都改：
+// 图片每多 1 张就剪 1 张、步骤窗口每多 1 步就折 1 步。改为攒到阈值再一次性处理。
+
+test('governor.pruneImages：给了 threshold 时攒到阈值才一次性剪，阈值内不动', () => {
+  const sm = makeSession();
+  const img = { type: 'image', mimeType: 'image/png', data: 'A'.repeat(10 * 1024) };
+  const appendImage = (label) => sm.appendMessage({ role: 'user', content: [img, { type: 'text', text: label }], timestamp: Date.now() });
+  for (let i = 1; i <= 6; i++) appendImage(`q${i}`);
+  const gov = createContextGovernor({ sessionManager: sm });
+  const imageCount = () => sm.buildSessionProjection().messages.flatMap((m) => Array.isArray(m.content) ? m.content.filter((b) => b.type === 'image') : []).length;
+  const r1 = gov.pruneImages({ keepRecent: 3, threshold: 6 });
+  assert.equal(r1.changed, false, '6 张未超阈值：不动');
+  assert.equal(imageCount(), 6);
+  appendImage('q7');
+  const r2 = gov.pruneImages({ keepRecent: 3, threshold: 6 });
+  assert.equal(r2.replaced, 4, '第 7 张到来时一次剪掉最旧 4 张');
+  assert.equal(imageCount(), 3, '剪后只留最近 3 张');
+});
+
+test('governor.pruneStepHistory：给了 threshold 时攒到阈值才折叠，一次折到保留窗口', () => {
+  const sm = makeSession();
+  const gov = createContextGovernor({ sessionManager: sm });
+  const appendStep = (i) => { sm.appendMessage(u(`s${i}`)); sm.appendMessage(a(`r${i}`)); };
+  for (let i = 1; i <= 6; i++) appendStep(i);
+  const texts = () => sm.buildSessionProjection().messages
+    .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
+  const r1 = gov.pruneStepHistory([2, 2, 2, 2, 2, 2], { keepSteps: 3, threshold: 6, digest: 'DIGEST' });
+  assert.equal(r1.changed, false, '6 步未超阈值：不动');
+  assert.ok(texts().includes('s1'), '最旧一步原文仍在');
+  appendStep(7);
+  const r2 = gov.pruneStepHistory([2, 2, 2, 2, 2, 2, 2], { keepSteps: 3, threshold: 6, digest: 'DIGEST' });
+  assert.equal(r2.removed, 8, '第 7 步到来时一次删掉最旧 4 步的 8 条原文');
+  const t = texts();
+  for (const old of ['s1', 's2', 's3', 's4']) assert.ok(!t.includes(old), `${old} 已删除`);
+  for (const kept of ['s5', 'r5', 's6', 'r6', 's7', 'r7']) assert.ok(t.includes(kept), `保留段 ${kept} 不得被误删`);
+  assert.ok(t.some((x) => x.includes('DIGEST')), 'digest 已注入');
+});
+
+// —— 折叠摘要的写法 ——
+// 旧摘要把历史工具轮写成「[调用工具 tap {…}]」：模型会把这个渲染格式当调用语法照抄进正文
+//（实测一次运行 3 次，全发生在折叠后的步骤开头），本步零工具执行，白付一轮纠偏往返。
+
+test('governor.foldToolHistory：折叠摘要不用会被当成调用语法的写法', () => {
+  const sm = makeSession();
+  sm.appendMessage(u('点重置'));
+  sm.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'tap', arguments: { target: '重置' } }], timestamp: Date.now(), provider: 'p', model: 'm', api: 'openai-completions', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, stopReason: 'toolUse' });
+  sm.appendMessage(trN('c1', 'tap', '{"ok":true,"target":"重置"}'));
+  const gov = createContextGovernor({ sessionManager: sm });
+  gov.foldToolHistory();
+  const texts = sm.buildSessionProjection().messages
+    .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
+  assert.ok(!texts.some((t) => t.includes('[调用工具')), '不得出现方括号调用写法');
+  assert.ok(!texts.some((t) => t.includes('[工具结果]')), '工具结果摘要同样不用方括号写法');
+  assert.ok(texts.some((t) => /已执行/.test(t) && t.includes('tap') && t.includes('重置')), '动作摘要保留工具名与参数，供模型回溯做过什么');
+  assert.ok(texts.some((t) => t.includes('{"ok":true')), '工具结果摘要保留原文开头');
+});
