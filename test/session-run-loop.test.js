@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runCaseLoop } from '../src/session/run-loop.js';
-import { makeAttachStepShot } from '../src/session/run-loop-helpers.js';
+import { makeAttachStepShot, lastAssistantFailure } from '../src/session/run-loop-helpers.js';
 import { encodePng, decodePng } from '../src/image/png.js';
 import { createRunContext } from '../src/session/create.js';
 import { RunRecorder } from '../src/recorder/index.js';
@@ -1118,4 +1118,70 @@ test('断言附图：发给模型的是 JPEG（噪点画面），入档的仍是
   const saved = fs.readFileSync(path.isAbsolute(shotRel) ? shotRel : path.join(recorder.dir, shotRel));
   assert.deepEqual([...saved.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], '入档仍是 PNG（可解码、可遮罩）');
   assert.doesNotThrow(() => decodePng(saved));
+});
+
+// —— 显示：控制台逐步耗时用本步墙钟 ——
+// logStepResult 原先打印「本步内最后一个被记账的工具步」的耗时：一个实际 24 秒的 ai 步显示成
+// 最后那个 screen 工具步的 337ms，aiQuery 显示 4ms（data_store 的耗时），严重误导排查。
+test('控制台逐步日志：耗时是本步墙钟时长，不是最后一个工具步的耗时', async (t) => {
+  const caseObj = { name: 'wall-log', steps: [{ type: 'ai', text: '点开热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    await sleepMs(120); // 模拟模型往返耗时（墙钟的大头）
+    await toolMap.get('tap').execute('c1', { target: '热榜' }); // tap 本身 ~0ms
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点开' }] });
+  };
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  t.after(() => { console.log = origLog; });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  console.log = origLog;
+  assert.equal(status, 'pass');
+  const line = logs.find((l) => /^\[step 1\/1\] ✓ ai \(/.test(l));
+  assert.ok(line, `有逐步结果日志：\n${logs.join('\n')}`);
+  const m = line.match(/\((\d+(?:\.\d+)?)(ms|s)\)/);
+  assert.ok(m, `日志带耗时：${line}`);
+  const ms = m[2] === 's' ? Number(m[1]) * 1000 : Number(m[1]);
+  assert.ok(ms >= 100, `逐步耗时应为本步墙钟（≥100ms 含模型往返），实际 ${ms}ms：${line}`);
+});
+
+// —— 诊断：模型接口报错显式落日志并快速失败 ——
+// SDK 把接口错误编码成 stopReason:'error' 的 assistant 消息（errorMessage 带原因）。不读它，
+// 引擎会把报错当「模型空轮」重试 3 次后继续下一步，最终以断言失败收场——真实原因（如 403
+// Token 额度不足）在日志/run.json/transcript 里都看不到。
+test('模型接口报错（stopReason=error）：显式打日志并判 error，不再当空轮重试', async (t) => {
+  const caseObj = { name: 'model-error', steps: [{ type: 'ai', text: '点开热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text) => {
+    session.calls.push({ text, images: [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    session.agent.state.messages.push({ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'HTTP 403：Token 额度不足' });
+  };
+  const errors = [];
+  const origErr = console.error;
+  console.error = (...a) => { errors.push(a.join(' ')); };
+  t.after(() => { console.error = origErr; });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  console.error = origErr;
+  assert.equal(status, 'error', '接口报错 → run 终态 error（不是继续跑下一断言）');
+  assert.equal(session.calls.length, 1, '不再空轮重试（原先会重试到 4 次 prompt）');
+  assert.ok(errors.some((e) => e.includes('Token 额度不足')), `真实错误原因进日志：\n${errors.join('\n')}`);
+});
+
+test('lastAssistantFailure：识别本轮报错消息，正常轮次/工具结果在前时不误报', () => {
+  const mk = (msgs) => ({ agent: { state: { messages: msgs } } });
+  const u = { role: 'user', content: [{ type: 'text', text: 'q' }] };
+  const errMsg = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'HTTP 403：Token 额度不足' };
+  const okMsg = { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' };
+  const toolRes = { role: 'toolResult', content: [{ type: 'text', text: '{}' }] };
+  assert.deepEqual(lastAssistantFailure(mk([u, errMsg])), { stopReason: 'error', error: 'HTTP 403：Token 额度不足' });
+  assert.equal(lastAssistantFailure(mk([u, okMsg])), null);
+  assert.equal(lastAssistantFailure(mk([u, errMsg, u, okMsg])), null, '上一步的报错不带到下一步');
+  assert.equal(lastAssistantFailure(mk([u, okMsg, toolRes])), null, '截断在 user 之前');
+  assert.equal(lastAssistantFailure(null), null);
 });

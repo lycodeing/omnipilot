@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RunRecorder } from '../src/recorder/index.js';
 import { createChatClient } from '../src/tools/ai.js';
-import { subscribeModelTurns } from '../src/recorder/transcript.js';
+import { subscribeModelTurns, subscribeAgentTranscript } from '../src/recorder/transcript.js';
 import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -180,5 +180,22 @@ describe('subscribeModelTurns', () => {
     const session = fakeAgentSession();
     subscribeModelTurns(session, { recordModelTurn() { throw new Error('记账故障'); } });
     assert.doesNotThrow(() => session.emit({ type: 'message_end', message: { role: 'assistant', durationMs: 1, content: [] } }));
+  });
+});
+
+describe('subscribeAgentTranscript', () => {
+  test('接口报错的轮次把 stopReason 与 errorMessage 写进 transcript', () => {
+    const listeners = new Set();
+    const session = { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }, emit(e) { for (const fn of [...listeners]) fn(e); } };
+    const entries = [];
+    subscribeAgentTranscript(session, (e) => entries.push(e), { currentStepIndex: 2 });
+    session.emit({ type: 'turn_start' });
+    session.emit({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'HTTP 403：Token 额度不足', durationMs: 210, usage: null, model: 'm' } });
+    session.emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '完成' }], stopReason: 'stop', durationMs: 90, usage: null, model: 'm' } });
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].stopReason, 'error');
+    assert.equal(entries[0].errorMessage, 'HTTP 403：Token 额度不足', '报错原因进 transcript');
+    assert.equal(entries[1].errorMessage, null, '正常轮次为 null');
+    assert.equal(entries[0].stepIndex, 2);
   });
 });

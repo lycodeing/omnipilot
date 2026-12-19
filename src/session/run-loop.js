@@ -32,7 +32,7 @@ import { interpolate } from './case.js';
 import { LOCATE_DEGRADE_POLICY } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
-import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
+import { lastAssistantText, lastAssistantFailure, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
 import { FOLDED_CALL_PREFIX } from './context-governor.js';
 // 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
@@ -392,6 +392,7 @@ async function runAgentVisualFallback({ ctx, device, session, recorder, step, ca
     `引擎定位失败，改用视觉接地：请在随附截屏对应的当前屏幕上找到并${verb}以下目标。**必须调用 ${call.tool} 工具完成${verb}**——只调 locate/uitree 查看不算完成本步。只这一次操作，做完即止，不要滚动/返回/做其它事：${step.text}\n若确实找不到，回复"未找到"并说明原因。`,
     { images: fallbackImages },
   );
+  assertModelOk(session);
   const acted = recorder.stepsSince(engineStepsBefore)
     .some((recordedStep) => REPLAY_ACTION_TYPES.includes(recordedStep.type) && recordedStep.result === 'ok');
   ctx.engineLog.push({ step: stepIndex, type: `${step.type}+visual-fallback`, tool: 'agent', ok: acted, error: acted ? null : '降级轮未产生成功的动作步' });
@@ -530,10 +531,12 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
       `视觉确认（不要调用任何工具）：随附截屏中，目标元素「${selector}」当前是否真实可见？若可见回复 VISIBLE；若不可见（隐藏层/未打开的页面/不在屏上）回复 NOT_VISIBLE。只回复这一个词。`,
       { images: confirmImages },
     );
+    assertModelOk(session);
     let answerText = lastAssistantText(session);
     if (!answerText) {
       foldForGateway();
       await session.prompt('只回复一个词：VISIBLE 或 NOT_VISIBLE。', { images: confirmImages });
+      assertModelOk(session);
       answerText = lastAssistantText(session);
     }
     // 空响应/只调工具（无文本）不是「可见」的证据——不得判 confirmed，
@@ -737,6 +740,7 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
       `视觉判定（不要调用任何工具）：随附截屏中，以下条件是否已满足？「${stepText}」\n若已满足回复 YES；若未满足回复 NO。只回复这一个词。`,
       { images },
     );
+    assertModelOk(session);
     const answer = lastAssistantText(session);
     if (answer && /^(YES|是|满足|已满足|true)/i.test(answer.trim())) return true;
     // 未满足或空响应：等待后重试
@@ -882,6 +886,7 @@ async function runMarathonLoop({ loopPlan, answer, promptText, device, session, 
     // loop-primitives.js buildNudgeText（逐字节保持原实现，既有测试子串断言锁住）。
     const nudgeText = buildNudgeText(loopBatch, promptText);
     await session.prompt(nudgeText, { images: freshImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   return { answer: currentAnswer, marathonRan };
@@ -896,6 +901,16 @@ const RETRY_MESSAGES = [
 ];
 // 重试日志标签（与话术同口径：附屏 / 去图 / 换措辞去图）
 const RETRY_LABELS = ['附屏', '去图', '换措辞去图'];
+
+// 模型接口报错 → 显式打日志并抛错（run 终态 error）。SDK 把接口错误编码成 stopReason:'error' 的
+// assistant 消息（errorMessage 带原因）；不读它，引擎会把报错当「模型空轮」重试 3 次后继续下一步，
+// 最终以断言失败收场，真实原因（如 403 Token 额度不足）在日志/run.json/transcript 里全程看不到。
+function assertModelOk(session) {
+  const failure = lastAssistantFailure(session);
+  if (!failure) return;
+  console.error(`[error] 模型调用失败（${failure.stopReason}）：${failure.error}`);
+  throw new Error(`模型调用失败：${failure.error}`);
+}
 
 // 伪工具调用文本：上下文治理把历史工具轮折叠成纯文本（旧写法「[调用工具 name {…}]」，
 // 现写法「此前已执行的工具调用：name（{…}）」），小模型会把这个**渲染格式**当成调用语法
@@ -932,6 +947,7 @@ async function retryEmptyRound({ answer, promptText, aiImages, session, flags, r
     const extraText = hallucinated && retryIndex === 0 ? FAKE_TOOL_ECHO_NUDGE : RETRY_MESSAGES[retryIndex](promptText);
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt(`${promptText}\n${extraText}`, { images: retryImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   return currentAnswer;
@@ -955,6 +971,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     }
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt('不要再调用工具。直接输出一行 JSON：{"passed": true/false, "reason": "不超过30字"}', { images: nudgeImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   if (!currentAnswer && ctx.chat) {
@@ -988,6 +1005,7 @@ async function nudgeQueryReport({ step, session, recorder, stepsBefore, foldForG
       : '不要再调用工具。用一句话报告你刚才查询/提取到的结果。',
     { images: [] },
   );
+  assertModelOk(session);
   return lastAssistantText(session);
 }
 
@@ -1225,6 +1243,7 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
     lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
     const stepsBefore = recorder.stepCount;
     await session.prompt(promptText, { images: promptImages });
+    assertModelOk(session);
     const answer = lastAssistantText(session);
 
     const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
@@ -1251,13 +1270,16 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
 
 /**
  * 逐步状态日志（每步 finally）：用本步开始时的记账快照判断是否有新记账，
- * 避免显示上一步结果。
+ * 避免显示上一步结果。耗时用本步墙钟（stepStartedAt → 现在）：一个 ai 步可含多轮模型往返 +
+ * 多个工具步（实测 24 秒的步），原先打印最后一个工具步的 durationMs（337ms）严重误导排查。
+ * 工具步明细在 run.json 与报告里。
  */
-function logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags }) {
+function logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags, stepStartedAt }) {
   if (flags.quiet) return;
   const newSteps = recorder.stepsSince(stepCountBefore);
   const lastNew = newSteps.length ? newSteps[newSteps.length - 1] : null;
-  const dur = lastNew ? `${lastNew.durationMs}ms` : '—';
+  const wallMs = Number.isFinite(stepStartedAt) ? Date.now() - stepStartedAt : null;
+  const dur = wallMs == null ? '—' : wallMs >= 1000 ? `${(wallMs / 1000).toFixed(1)}s` : `${wallMs}ms`;
   const result = lastNew ? (lastNew.result === 'ok' ? '✓' : '✗ ' + (lastNew.result || '?')) : '·';
   console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
 }
@@ -1369,6 +1391,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     if (status !== 'pass') break;
     const step = steps[stepIndex];
     const { stepCountBefore, engineFailedBefore } = beginStep({ step, stepIndex, state, engineFailed, getMessages });
+    const stepStartedAt = Date.now();
     try {
       const direct = await dispatchDirectStep({ step, stepIndex, state, engineFailed });
       engineFailed = direct.engineFailed;
@@ -1383,7 +1406,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       break;
     } finally {
       pushStepMsgDelta();
-      logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags });
+      logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags, stepStartedAt });
       status = applyFailFast(status, { stepIndex, engineFailed, engineFailedBefore, ctx, caseObj, steps });
       await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
       try { session.refreshContext?.(); } catch { /* 刷新失败不阻断 */ }

@@ -55,6 +55,27 @@ export function makeFoldForGateway(gov) {
   return () => { try { gov.foldToolHistory(); } catch { /* 折叠失败不阻断 */ } };
 }
 
+// 本轮（最后一次 user 消息之后）最后一条 assistant 消息若是模型接口报错（stopReason 为
+// error/aborted），返回 { stopReason, error }；否则 null。SDK 把接口错误编码成 stopReason:'error'
+// 的 assistant 消息（原因在 errorMessage）——不读它，引擎会把报错当「模型空轮」重试后继续。
+export function lastAssistantFailure(session) {
+  try {
+    const msgs = session?.agent?.state?.messages ?? session?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (!m) continue;
+      if (m.role === 'user') break;
+      if (m.role === 'toolResult') continue; // 工具结果往前找发起它的 assistant
+      if (m.role !== 'assistant') continue;
+      if (m.stopReason === 'error' || m.stopReason === 'aborted') {
+        return { stopReason: m.stopReason, error: String(m.errorMessage || m.error || m.stopReason) };
+      }
+      return null; // 本轮有正常回复 → 不是接口报错
+    }
+  } catch { /* 会话不可读 */ }
+  return null;
+}
+
 // 订阅 session 事件，记下当前这轮 assistant 消息里的工具调用清单（id + name）到 ctx，
 // 供动作后观察包装判断「同批后面还有没有会附图的调用」（并行批量动作只给最后一张附图）。
 // message_end 在工具执行之前发出（SDK agent 循环时序）；同时清掉上一批的 final 命中标记
