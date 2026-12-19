@@ -29,16 +29,31 @@ export function createGestures({ session, markDirty, screenSize }) {
   }
 
   // CDP 原生触摸（合成事件不可用时兜底；也用于输入聚焦——合成分支不建立原生焦点）。
+  // press 与 release 是两条独立 CDP 命令，unknown 的收尾取舍见各分支注释
+  // （对齐 miniprogram cdp-mp.dispatchPointerGesture 的 press/release 分支）。
   async function cdpTouchTap(x, y) {
     try {
       await session.send('Input.dispatchTouchEvent', {
         type: 'touchStart',
         touchPoints: [{ x, y, radiusX: 1, radiusY: 1, force: 1 }],
       });
+    } catch (error) {
+      if (error?.code === 'ACTION_COMMIT_UNCERTAIN') {
+        // press 可能已送达：不重发 press，但必须尽力补发一条 release，否则目标停在按下态。
+        // 补发失败静默（连接不可用等），原错误照常上报。
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }).catch(() => {});
+        return { ok: false, error: `CDP dispatchTouchEvent 失败: ${errorMessage(error)}（touchStart 可能已送达，已尝试补发 touchEnd 释放按下态）` };
+      }
+      return { ok: false, error: `CDP dispatchTouchEvent 失败: ${errorMessage(error)}` };
+    }
+    try {
       await sleep(CDP_TOUCH_GAP_MS);
       await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       return { ok: true };
     } catch (error) {
+      // release 的 unknown 绝不再补发：unknown 的语义正是「这条 touchEnd 可能已送达」，
+      // 重复 release 会在同一坐标再触发一次业务点击（重复提交）。按下态要么已释放，
+      // 要么随旧连接废弃而失效，无需也不得再补。
       return { ok: false, error: `CDP dispatchTouchEvent 失败: ${errorMessage(error)}` };
     }
   }

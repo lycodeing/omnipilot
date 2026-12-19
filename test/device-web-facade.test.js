@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDevice, listDevicePlatforms } from '../src/device/index.js';
 import { createBrowser, DEFAULT_VIEWPORT } from '../src/device/web/browser.js';
+import { cleanupDir } from './helpers/cleanup.js';
 
 // —— 假 playwright：只实现门面装配用到的最小面 ——
 // hangEvaluateMs：evaluate 悬挂时长（模拟 busy 页面 JS 长任务，测预算竞速）
@@ -265,6 +266,18 @@ test('screenDiffHash：当前树 hash（变化判定口径，禁止截图 hash�
   } finally { await device.close(); }
 });
 
+test('screenDiffHash：必须 fresh 取树，缓存命中不得吞掉刚发生的画面变化', async () => {
+  const { device, calls } = await makeDevice();
+  try {
+    await device.dumpTree(); // 先建立缓存：默认 dumpTree 在 TTL 内会直接命中
+    calls.length = 0;
+    const hash = await device.screenDiffHash();
+    assert.equal(calls.filter(([name]) => name === 'ariaSnapshotJSON').length, 1, 'screenDiffHash 必须忽略缓存重新取树');
+    assert.equal(device.cacheStats().dumps, 2, 'screenDiffHash 应产生一次新的 fresh dump');
+    assert.equal(hash, (await device.dumpTree()).hash, 'hash 口径仍是当前树 hash');
+  } finally { await device.close(); }
+});
+
 test('readText：共享 selector 语法求值（text=/id=/resourceId= 归一/class=#index=），零模型调用', async () => {
   const { device } = await makeDevice({
     ariaNodes: [
@@ -446,7 +459,7 @@ test('readText：password 框返回等长掩码，账号框不受影响（W2：�
   } finally { await device.close(); }
 });
 
-test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面，repro-06 同源）', async () => {
+test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面，repro-06 同源）', async (t) => {
   const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -455,6 +468,7 @@ test('dumpToFile：落盘取证文件不含明文密码（W2：ui_dump 泄露面
   const device = await createDevice({ platform: 'web', playwright: withLoginAnchors(fake) });
   try {
     const dir = mkdtempSync(join(tmpdir(), 'ask-web-w2-'));
+    t.after(() => cleanupDir(dir));
     const p = join(dir, 'ui-dump.json');
     assert.equal(await device.dumpToFile(p), p);
     const saved = await readFile(p, 'utf8');

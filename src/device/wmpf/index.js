@@ -104,8 +104,11 @@ export async function createDevice({
     return treeDump({ ...options, timeoutMs: options.timeoutMs ?? DEFAULT_DUMP_TIMEOUT_MS });
   }
 
+  // screen_diff 语义是「现在和上一次画面比」：必须 fresh 取树。TreeCache 的 TTL 内缓存
+  // 会把刚发生的勾选/弹窗变化吞掉，返回陈旧 hash 让 changed 误判为 false
+  // （与 android dumpTree({fresh:true}) / miniprogram screenDiffHash 同口径）。
   async function screenDiffHash() {
-    return (await dumpTree()).hash;
+    return (await dumpTree({ fresh: true })).hash;
   }
 
   function markDirty() { cache.markDirty(); }
