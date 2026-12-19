@@ -1075,7 +1075,11 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
     if (toolHistoryPrune.folded > 0) ctx.toolHistoryFolded = (ctx.toolHistoryFolded || 0) + toolHistoryPrune.folded;
   } catch { /* 剪枝失败不阻断 */ }
   try {
-    if (Number.isFinite(contextKeep) && ctx.stepMsgCounts.length > contextKeep * 2) {
+    // 攒批门槛按「仍保留原文的步数」算：stepMsgCounts.length 是全部步数（只增不减），拿它比阈值
+    // 会让折叠在窗口满后每步都触发（实测 17 步折了 8 次）。折一次后已移出 k-keepSteps 步，
+    // 要再攒回两倍窗口才折下一次。
+    const retainedSteps = ctx.stepMsgCounts.length - (ctx.windowPrunedSteps || 0);
+    if (Number.isFinite(contextKeep) && retainedSteps > contextKeep * 2) {
       const { buildStepDigest } = await import('./context-window.js');
       const digest = buildStepDigest({
         caseName: caseObj.name,
@@ -1085,8 +1089,11 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
         vars: ctx.vars,
         datasets: ctx.datasetWrites ?? null,
       });
-      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, threshold: contextKeep * 2, digest });
-      if (windowPrune.changed && !flags.quiet) console.warn(`[context] 窗口折叠：移除最旧 ${windowPrune.removed} 条消息，保留最近 ${contextKeep} 步原文 + 整体描述`);
+      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, digest });
+      if (windowPrune.changed) {
+        ctx.windowPrunedSteps = Math.max(0, ctx.stepMsgCounts.length - contextKeep);
+        if (!flags.quiet) console.warn(`[context] 窗口折叠：移除最旧 ${windowPrune.removed} 条消息，保留最近 ${contextKeep} 步原文 + 整体描述`);
+      }
     }
   } catch { /* 窗口治理失败不阻断 */ }
 }
@@ -1372,6 +1379,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
   const contextKeep = resolveContextKeepSteps({ flags, caseObj });
   const getMessages = makeMessagesReader(session);
   ctx.stepMsgCounts = []; // 每步产生的消息数（delta），供 pruneStepHistory 分段（delta 跨多轮剪枝稳定）
+  ctx.windowPrunedSteps = 0; // 已被窗口折叠移出原文的步数（stepMsgCounts 只增不减，攒批门槛要按「保留步数」算）
   const pushStepMsgDelta = () => {
     try { ctx.stepMsgCounts.push(Math.max(0, (getMessages()?.length ?? 0) - (ctx._msgStart ?? 0))); } catch { /* 记账失败不阻断 */ }
   };
