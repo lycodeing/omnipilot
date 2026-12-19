@@ -814,6 +814,11 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
     platform: ctx.platform, // L2 按平台包选（android/web/…），与设备实现同源
   });
   for (const warning of prompt.warnings) console.warn(`[warn] ${warning}`);
+  // 三层提示词装配证据落 run.json（contextLayers 恒空修复）：assemblePrompt 已算出各层
+  // 名称与字符数，此前只取 systemPrompt/warnings 把它丢了。赋值时机：recorder 在本函数
+  // 调用前（runOne 装配段）创建，此处远早于 runCaseLoop/finish，不在收尾窗口内。
+  // ask 只读路径无 recorder（ctx.recorder=null），可选调用天然跳过。
+  ctx.recorder?.setContextLayers?.(prompt.contextLayers);
 
   const runTools = buildTools(ctx);
   const session = await createAskSession(ctx, {

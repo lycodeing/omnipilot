@@ -94,7 +94,6 @@ function makeFakeRecorder() {
     addAssertion() {},
     addNetworkEvent() {},
     addRollback() {},
-    setExtracts() {},
     setContextLayers() {},
     attachScreenshot() {},
     trackPending() {},

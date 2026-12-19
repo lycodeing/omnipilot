@@ -428,6 +428,7 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 > 登记原则：只登记**已实现且已验证**的偏差；登记项须给出可复核的理由。
 
 | 2026-12-16 插件集成面 | §2 新增可选 `caseSnapshot`（用例身份快照，run.json 与 dump 同名透传）；新增 §8 进度事件流协议 | 平台侧需自证「报告对应哪版用例」并实时跟踪执行进度。两者均为**向后兼容的加法**：`caseSnapshot` 缺省不落键（viewer 零改动）；事件流仅在 `--events` 显式开启时存在，不影响 run.json/dump 形状与既有 stdout 契约。回归：test/session-case-snapshot.test.js、test/recorder-run.test.js、report/test/recorder.test.js、test/recorder-events.test.js |
+| 2026-12-18 证据接线修复 | run.json 删除 `extracts` 键（`RunRecorder.setExtracts` 方法一并删除；本仓 `report/test/fixtures/run.sample.json` 同步移除） | 该键自诞生起无生产调用方（全仓唯一调用点在测试自身）也无消费方（`buildDump`/viewer 均不读取），恒为 `null`，属死字段清理。dump 形状不受影响——`buildDump` 从未透传该键，§2 缺省规则原本也未收录它。回归：test/recorder-run.test.js、report/test/recorder.test.js |
 
 ---
 
