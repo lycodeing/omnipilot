@@ -56,12 +56,17 @@ Agent 调用过程的效率优化：系统提示词净化、动作后附图、fi
 - **提示词同步**：规则 1/4/7c/7d 与行为对齐——动作后附图可能已带（不必再调 screen）、网络任务仅当
   工具面提供 net_profile、final 仅标在成功即代表达成的工具且同轮多调用须全部带 final 或单独一轮、
   没调工具不算执行（只读确认带 final 或 BLOCKED；aiQuery(name) 须落库且 name 写对）。
+- **Android 中文输入（yadb 推送路径）**：yadb 默认本地路径少退一层（解析成 `src/vendor/yadb`，
+  文件不存在），首次自动推送永远失败——设备上没有预置 yadb 时中文输入静默失败
+  （`inputText` 返回 `ok:false` / `readBack:null`）。修正为包根 `vendor/yadb`，
+  `package.json` 的 `files` 补上 `vendor/`（缺包时安装后同样不可用）。
 
 ### 测试
 
 - 新增 session-resource-loader、tools-observation、tools-completion 测试；run-loop 补
   final、步首附图复用、断言附图 JPEG、墙钟日志、接口报错失败、「只说不做」清零失败等用例。
-- 全量 `npm test`：1570 项 / 1541 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+- device-input 补两条守卫：yadb 默认本地路径必须存在且位于包根 `vendor/` 下、打包清单必须含 `vendor/`。
+- 全量 `npm test`：1572 项 / 1543 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
 
 ## v0.4.0 — 2026-12-19
 
