@@ -2,6 +2,8 @@
 export const wmpfPlatform = {
   name: 'wmpf',
   displayName: '微信小程序（WMPF）',
+  // CDP 截图 ~0.3~0.5s：动作后附图默认开、wait_element 默认 6 秒
+  fastUi: true,
   l2PromptFile: 'prompts/system.wmpf.md',
   // WMPF 没有 Android getprop；设备事实仅使用门面 screenSize 与 netStatus。
   factsProps: [],

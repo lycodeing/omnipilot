@@ -12,6 +12,7 @@ import { buildDataTools } from './data.js';
 import { buildMcpTools } from './mcp.js';
 import { buildScenarioTools } from './scenario.js';
 import { createCachedLocate } from './locate-cache.js';
+import { PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY } from '../session/loop-primitives.js';
 
 function ensureLocateCache(ctx) {
   // 带缓存的定位在工具层共享一份（§1.5）：locate/tap/long_press/input/swipe 统一入口，
@@ -19,6 +20,130 @@ function ensureLocateCache(ctx) {
   if (!ctx.locateWithCache) {
     ctx.locateWithCache = createCachedLocate({ device: ctx.device, store: ctx.store, opts: ctx.opts, ctx });
   }
+}
+
+// —— 动作后观察（附图）与提前结束（final）共用的策略 ——
+
+// 动作/等待类工具：执行后附一张动作后的压缩截图，模型一次往返同时拿到「结果 + 画面」。
+// 「先看后动」规则要求每次操作后确认画面，但动作工具的返回原先只有文字——模型只能再调
+// 一次 screen（实测一次运行 10 次 screen：模型 26.1 秒 + 执行 3.8 秒，占总耗时 15%）。
+export const OBSERVED_TOOLS = new Set(['tap', 'long_press', 'input', 'swipe', 'scroll', 'key', 'wait_element', 'wait_idle', 'launch', 'terminate']);
+
+// 平台开关：截图便宜的轻量平台（web / wmpf / miniprogram，平台包 fastUi）默认开；
+// Android 的 adb 截屏 0.5~1.5s，历史运行里模型主动看屏的频率 0.27（动作+等待步），按成本摊算
+// 大致打平 → 默认关（实测真机数据后再定）。ASK_ACTION_SHOT=1/0 可强制开关。
+export function actionShotEnabled(platform, env = process.env) {
+  const flag = String(env?.ASK_ACTION_SHOT ?? '').trim().toLowerCase();
+  if (['1', 'true', 'on'].includes(flag)) return true;
+  if (['0', 'false', 'off'].includes(flag)) return false;
+  return platform?.fastUi === true;
+}
+
+// 是否给这次调用附图：
+// - 引擎直执行（engine- 前缀）与计划回放（plan- 前缀）不是模型在看，不附；
+// - 同一轮模型消息里并行发了多个调用时，只给同批最后一个会附图的调用附（中间态没用，还多截屏）；
+// - 没有批次信息（直接调用/测试）视为最后一个。
+function wantsObservation(ctx, toolName, callId) {
+  if (!OBSERVED_TOOLS.has(toolName) || !actionShotEnabled(ctx?.platform)) return false;
+  if (/^(engine|plan)-/.test(String(callId ?? ''))) return false;
+  const batch = Array.isArray(ctx._turnToolCalls) ? ctx._turnToolCalls : null;
+  if (batch && batch.length) {
+    const idx = batch.findIndex((b) => b?.id === callId);
+    if (idx >= 0) {
+      for (let j = idx + 1; j < batch.length; j++) {
+        if (OBSERVED_TOOLS.has(batch[j]?.name)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+// 动作后观察包装：只包 OBSERVED_TOOLS；失败步（details.ok === false）同样附图（画面就是诊断依据）。
+// 截屏与取证共用同一次：遮罩后的原图经 details._rawShot 交给 withRecording 入档（不进会话），
+// 压缩图附在结果里。截屏/压缩失败不附图，取证仍走 withRecording 的异步兜底。
+export function withObservation(tool, ctx) {
+  if (!OBSERVED_TOOLS.has(tool.name)) return tool;
+  const execute = tool.execute;
+  return {
+    ...tool,
+    execute: async (id, params, signal, onUpdate, execCtx) => {
+      const res = await execute(id, params, signal, onUpdate, execCtx);
+      if (!wantsObservation(ctx, tool.name, id)) return res;
+      try {
+        const { compressForContext } = await import('../image/png.js');
+        const shot = await ctx.device.screencap();
+        const raw = await redactShot(shot.buffer, ctx);
+        const compressed = await compressForContext(raw, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+        const data = compressed.buffer.toString('base64');
+        // 最近一次观察：下一步开始需附图且足够新时直接复用，省一次截屏（见 buildStepInputs）
+        ctx.lastObservation = { data, mimeType: compressed.mimeType, at: Date.now() };
+        return {
+          ...res,
+          content: [...(res?.content ?? []), { type: 'image', data, mimeType: compressed.mimeType }],
+          details: { ...(res?.details ?? {}), _rawShot: raw },
+        };
+      } catch {
+        return res;
+      }
+    },
+  };
+}
+
+// —— 提前结束本步（final + SDK terminate）——
+// SDK 的 agent 核心：同一批工具结果**全部**带 terminate:true 时，循环不再发起下一次模型请求
+//（pi-agent-core 1.6.0 AgentToolResult.terminate）。让模型在「成功即代表本步目标达成」的
+// 调用上标 final:true（如 wait_element 等到目标页标志、data_store 落库成功），成功即结束本步，
+// 省掉单独一轮「已完成」收尾文本（实测 11 轮 25.7 秒、占总耗时 13%）。失败不带 terminate →
+// 循环照常继续，模型看到失败自行处理。纯动作工具不接受 final：动作本身不确定是否达成目标，
+// 必须由能确认达成的调用（wait_element / wait_idle / 落库类 / 场景引擎）收尾。
+export const FINAL_CAPABLE_TOOLS = new Set(['wait_element', 'wait_idle', 'data_store', 'data_extract', 'data_query', 'auto_flow', 'tap_each_row', 'web_form_flow']);
+
+export function withStepCompletion(tool, ctx) {
+  if (!FINAL_CAPABLE_TOOLS.has(tool.name)) return tool;
+  const params = tool.parameters;
+  const schema = params && typeof params === 'object' && params.type === 'object'
+    ? {
+        ...params,
+        properties: {
+          ...(params.properties ?? {}),
+          final: { type: 'boolean', description: '本步最后一个调用且成功即代表目标达成时置 true：成功后立即结束本步（不必再回复），失败照常继续' },
+        },
+      }
+    : params;
+  const execute = tool.execute;
+  return {
+    ...tool,
+    parameters: schema,
+    execute: async (id, callParams, signal, onUpdate, execCtx) => {
+      const res = await execute(id, callParams, signal, onUpdate, execCtx);
+      if (callParams?.final !== true) return res;
+      if (/^(engine|plan)-/.test(String(id ?? ''))) return res; // 引擎直执行 / 计划回放：不是模型在收尾
+      const d = res?.details ?? {};
+      const succeeded = d.ok !== false && d.denied !== true;
+      if (!succeeded) return res;
+      ctx.stepFinalHit = { stepIndex: ctx.currentStepIndex ?? null, tool: tool.name };
+      return { ...res, terminate: true };
+    },
+  };
+}
+
+// 平台工具面裁剪表：只列「该平台上调用必然失败 / 明确不支持」的工具——与其让模型调用了再吃
+// 一个 ok:false（白付一轮往返），不如不放进工具面。依据（设备门面实现）：
+// web/wmpf/miniprogram 的 netSetProfile 恒返回不支持、无 readSms 能力；wmpf 的 launch/terminate
+// 提示走外部 wmpfctl；miniprogram 的 terminate 不支持；web_form_flow 只支持 web（scenario.js）。
+const PLATFORM_EXCLUDED_TOOLS = {
+  android: new Set(['web_form_flow']),
+  web: new Set(['net_profile', 'sms_read']),
+  miniprogram: new Set(['web_form_flow', 'terminate', 'net_profile', 'sms_read']),
+  wmpf: new Set(['web_form_flow', 'launch', 'terminate', 'net_profile', 'sms_read']),
+};
+
+// 返回该平台模型可见的工具子集（只影响交给会话的工具数组；toolMap 仍保留全部工具，
+// 引擎直执行与计划回放要用）。未知平台不裁剪（保守）。
+export function visibleToolsForPlatform(tools, platformName) {
+  const excluded = PLATFORM_EXCLUDED_TOOLS[String(platformName ?? '').toLowerCase()];
+  if (!excluded) return tools;
+  return tools.filter((tool) => !excluded.has(tool.name));
 }
 
 // 契约工具（28 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow）：模型工具面 = 契约工具面。
@@ -33,7 +158,7 @@ export function buildTools(ctx) {
     ...buildDataTools(ctx),
     ...buildMcpTools(ctx),
     ...buildScenarioTools(ctx),
-  ].filter((t) => !ENGINE_ONLY_TOOLS.has(t.name)).map((t) => withRecording(t, ctx));
+  ].filter((t) => !ENGINE_ONLY_TOOLS.has(t.name)).map((t) => withRecording(withStepCompletion(withObservation(t, ctx), ctx), ctx));
 }
 
 // 引擎专用工具（不在 EXPECTED_TOOLS / 模型工具面）：仅由 buildToolCall 产出的调用命中。
@@ -88,6 +213,15 @@ export function withRecording(tool, ctx) {
         const res = await execute(id, params, signal, onUpdate, execCtx);
         const d = res?.details ?? {};
         const denied = d.denied === true;
+        // 观察包装（withObservation）或 screen 工具已同步截好的遮罩原图：拿出来供入档复用，
+        // 不留在 details 里进会话（大 buffer 不能随工具结果进上下文）。
+        let observedRaw = null;
+        let result = res;
+        if (d && typeof d === 'object' && '_rawShot' in d) {
+          const { _rawShot, ...rest } = d;
+          observedRaw = _rawShot;
+          result = { ...res, details: rest };
+        }
         handle.end({
           result: denied ? 'cancelled' : d.ok === false ? 'failed' : 'ok',
           locate: d.locate ?? null,
@@ -101,35 +235,39 @@ export function withRecording(tool, ctx) {
         }
         try {
           if (tool.name === 'screen' && res?.content?.[0]?.type === 'image') {
-            // screen 返回的是压缩图（可能是 JPEG），无法遮罩；重新 screencap 取原始 PNG 入档。
-            // 同步入档（不甩后台）：screen 是取证工具，截图缺失会让报告缺证；失败退回返回值遮罩。
+            // 入档复用工具自己截的遮罩原图（details._rawShot）；缺失才补截一次。
+            // 同步入档（不甩后台）：screen 是取证工具，截图缺失会让报告缺证。
             try {
-              const shot = typeof ctx.device?.screencap === 'function'
-                ? await ctx.device.screencap().catch(() => null)
-                : null;
-              const raw = shot?.buffer ?? Buffer.from(res.content[0].data, 'base64');
+              const raw = observedRaw
+                ?? (typeof ctx.device?.screencap === 'function' ? (await ctx.device.screencap().catch(() => null))?.buffer : null)
+                ?? Buffer.from(res.content[0].data, 'base64');
               recorder.attachScreenshot(handle.index, await redactShot(raw, ctx));
             } catch { /* 取证失败不影响动作 */ }
           } else if (!denied) {
-            // 报告截图**全覆盖**：每个工具步都留终态截图——失败步的截图
-            // 恰是诊断依据，只读工具（read/uitree/wait_element）的截图则是"决策当时画面"的证据。取证截图移出关键路径
-            // （性能）：不 await（adb 回传 0.5~1.5s），serial 队列保证"截图排在下一动作
-            // 之前"的画面时序；Promise 挂 recorder 待写队列，finish 前统一排空不丢图。
-            // busy 态下 serial 队列可能被 40-55s 的长 dump 堵住，screencap 15s 客户端预算
-            // 会排队超时 → 失败后隔 2s 重试，最多 3 次（穿透拥堵窗口）
-            const chain = (async () => {
-              for (let i = 0; i < 3; i++) {
-                try {
-                  const shot = await ctx.device.screencap();
-                  recorder.attachScreenshot(handle.index, await redactShot(shot.buffer, ctx));
-                  return;
-                } catch { if (i < 2) await new Promise((r) => setTimeout(r, 2000)); }
-              }
-            })();
-            recorder.trackPending?.(chain);
+            if (observedRaw) {
+              // 观察包装已截好（动作后附图）：直接入档，不再二次截屏
+              recorder.attachScreenshot(handle.index, observedRaw);
+            } else {
+              // 报告截图**全覆盖**：每个工具步都留终态截图——失败步的截图
+              // 恰是诊断依据，只读工具（read/uitree/wait_element）的截图则是"决策当时画面"的证据。取证截图移出关键路径
+              // （性能）：不 await（adb 回传 0.5~1.5s），serial 队列保证"截图排在下一动作
+              // 之前"的画面时序；Promise 挂 recorder 待写队列，finish 前统一排空不丢图。
+              // busy 态下 serial 队列可能被 40-55s 的长 dump 堵住，screencap 15s 客户端预算
+              // 会排队超时 → 失败后隔 2s 重试，最多 3 次（穿透拥堵窗口）
+              const chain = (async () => {
+                for (let i = 0; i < 3; i++) {
+                  try {
+                    const shot = await ctx.device.screencap();
+                    recorder.attachScreenshot(handle.index, await redactShot(shot.buffer, ctx));
+                    return;
+                  } catch { if (i < 2) await new Promise((r) => setTimeout(r, 2000)); }
+                }
+              })();
+              recorder.trackPending?.(chain);
+            }
           }
         } catch { /* 取证截图失败不影响动作 */ }
-        return res;
+        return result;
       } catch (e) {
         // 工具执行异常不再上抛：转成结构化失败返回，让模型看到原因并可自行重试。
         // 上抛会穿透到 run 的步骤级 catch → 整个 run 判 error 并 break（冷启动期

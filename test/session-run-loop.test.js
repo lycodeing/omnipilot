@@ -1008,3 +1008,58 @@ test('上下文治理攒批：步数未超两倍窗口不折叠，超了才一�
   assert.equal(imageCalls.length, 7, '每步仍执行图片治理（阈值内为空操作）');
   assert.ok(imageCalls.every((o) => o.keepRecent === 3 && o.threshold === 6), '图片治理阈值同样放宽到两倍');
 });
+
+// —— final 提前结束本步（第 3 项）：成功即完成，不跑收尾/催报/续作 ——
+// 真实 SDK 里工具结果全部带 terminate 时循环直接结束（不再发下一轮请求）；假会话模拟
+//「prompt 返回后无收尾文本」，验证 run-loop 不因缺少收尾文本而催报/续作。
+test('final：aiQuery 的 data_store(final) 成功 → 不催报，不发起收尾轮', async (t) => {
+  const caseObj = { name: 'final-query', steps: [{ type: 'aiQuery', text: '当前匹配结果多少场？', name: 'initial' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  ctx.store = { clear: async () => {}, append: async () => ({ written: 1 }), upsert: async () => ({ written: 1 }), read: async () => [] };
+  for (const tool of buildTools(ctx)) toolMap.set(tool.name, tool); // 工具闭包捕获 build 时的 store，补设后重建
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    const r = await toolMap.get('data_store').execute('c1', { name: 'initial', action: 'upsert', key: 'v', rows: [{ v: '13' }], final: true });
+    assert.equal(r.terminate, true);
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'data_store', arguments: {} }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 1, 'final 命中后不再催报（原先必多一轮「一句话报告结果」）');
+  assert.ok(String(ctx.lastThought ?? '').includes('data_store'), '合成 thought 记下 final 命中的工具');
+});
+
+test('final：带续作关键词的 ai 步命中 final → 不跑续作催促', async (t) => {
+  const caseObj = { name: 'final-marathon', steps: [{ type: 'ai', text: '逐题作答直到完成' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    const r = await toolMap.get('wait_element').execute('c1', { selectors: ['text=完成'], final: true });
+    assert.equal(r.terminate, true);
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'wait_element', arguments: {} }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 1, '命中 final 的续作步不再被催促继续');
+});
+
+test('final：未命中 final 的 aiQuery 仍按原逻辑催报（不误伤）', async (t) => {
+  const caseObj = { name: 'no-final-query', steps: [{ type: 'aiQuery', text: '当前匹配结果多少场？', name: 'initial' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  ctx.store = { clear: async () => {}, append: async () => ({ written: 1 }), upsert: async () => ({ written: 1 }), read: async () => [] };
+  for (const tool of buildTools(ctx)) toolMap.set(tool.name, tool);
+  const session = recordingSession({ answers: [''] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (session.calls.length === 1) await toolMap.get('data_store').execute('c1', { name: 'initial', action: 'clear' });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '' }] });
+  };
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(session.calls.length, 2, '没有 final 命中时照常催报一轮');
+  assert.equal(session.calls[1].text, '不要再调用工具。用一句话报告你刚才查询/提取到的结果。');
+});
