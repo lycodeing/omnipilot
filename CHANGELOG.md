@@ -4,6 +4,77 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## 未发布（Unreleased）
+
+WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android 评审修复与插件集成面，
+以及设备层正确性、证据链路与测试卫生的加固。
+
+### 新功能
+
+- **WMPF 平台（PC 微信小程序）**：新增 `wmpf` 设备平台（`src/device/wmpf/`、`src/platform/wmpf.js`、
+  `prompts/system.wmpf.md`），经第三方 WMPFDebugger 代理的标准 CDP 接入 PC 微信 Linux 小程序：
+  iframe 渲染层 DOM 树感知、CSS 视口坐标、渲染层合成 TouchEvent 动作（tap/longPress/swipe）与
+  `Input.insertText` 输入回读；不接 appservice 逻辑层（`data=` 显式降级 ok:false）；
+  `key(home)` 走 `wx.reLaunch` 一键回首页（`ASK_WMPF_HOME`），enter/back 直达渲染层；
+  CDP 断线自动重连 + 命令级重试。感知层复用 miniprogram 的 DOM 遍历与树转换模块。
+- **小程序横向手势**：`scroll` 新增 `left`/`right` 方向；`swipe` 横向拖拽与 tap/文本输入改走渲染层
+  合成 TouchEvent，修复 IDE 输入桥丢弃 press+move 拖拽序列、uni-app `@tap` 不响应 IDE click、
+  `Input.insertText` 到不了渲染层原生 input 等问题；`ASK_MP_PROJECT_PATH` 支持多项目窗口消歧。
+- **插件集成面（PR #7）**：新增进度事件流 `--events [stdout|stderr|file]`，NDJSON 逐行发
+  run_start / step_start / step_end / assert / network / rollback / run_end，协议带 `v/runId/seq/at`，
+  事件脱敏后发出、写入失败静默降级不阻断 run；run.json 顶层新增用例快照指纹
+  `caseSnapshot{source,sha,stepCount,steps}`（sha 只覆盖 `steps[]`，改名/注释/空行不改指纹，缺省不落键）。
+- **Web 平台增强**：输入框按 placeholder 定位（含「只有 placeholder」「label+placeholder」两种形态）、
+  文件上传（Playwright `setInputFiles`，默认工作区相对路径约束 + 多控件歧义报错）、
+  侧边栏展开/菜单语义、截图遮罩修复、输入回读与定位顺序优化、`aiWaitFor` 稳定判定加变化观察窗口。
+
+### 修复
+
+- **run-loop 伪执行纠偏**：模型把上下文里折叠的工具轮渲染格式当调用语法照抄进正文并宣称已执行，
+  动作步零工具记账也曾判完成；现在零工具执行且正文含伪调用时先纠偏催促，纠偏耗尽判 `engineFailed`
+  并留证，零断言用例不再假通过。
+- **Web / run-loop 评审修复**：`aiWaitFor` 证据核对假通过（否定动词残留、词尾只剥一个、失败页命中成功词、
+  启发式词无字面证据）与上传沙箱 Windows 反斜杠路径绕过；label 文本定位输入框优先可点控件、
+  不可点缓存 hint 失效重选；定位 MISS/等待不假通过；「等待X完成」按「等待」优先抽取，避免得到「待X」，
+  input 工具 details 透传 error 诊断。
+- **Android**：uni-app WebView 空回读按焦点兜底放行，但兜底限定 WebView 壳内，原生控件假成功防线
+  不被绕过；`input` 响应透传 `verified`/`strategy`。
+- **设备层 dump**：legacy dump 三通道加时间维度重试（600/1500ms 渐进退避）；慢失败下间隙不占预算、
+  补试轮保留 500ms 地板，保证重试真正发生且超支有界。
+- **断言图**：改用 640 宽 PNG，避免 Web 1280 视口被缩到 320 或 JPEG 压缩丢失小字。
+- **代码质量**：清理 SonarQube 全部 bug/漏洞/异味（正则改手动解析、弱哈希换 sha256、Promise 显式处理）。
+- **测试**：临时目录清理容忍异步写入未落盘，消除 ENOTEMPTY flaky。
+- **设备层正确性**：WMPF 写命令投递结果未知（命令可能已送达、只是响应丢了）时不再自动重发，
+  抛 `ACTION_COMMIT_UNCERTAIN` 交上层裁决，对齐小程序的 delivery 三态；触摸兜底在 press 投递未知时
+  补发 release 释放按下态。小程序门面自报 `platform`，报告端据此识别 miniprogram/wmpf 舞台；
+  web/wmpf 的 `screenDiffHash` 强制 fresh 取树，避免缓存吞掉画面变化。
+- **证据链路**：`run` 把三层提示词 `contextLayers` 写入 run.json（此前装配了但没登记）；
+  `ui_dump` 落盘后登记到 `artifacts.uiDumps`（此前文件写了但不记账，平台侧无从得知）。
+- **文档**：README 平台表补 WMPF、示例数与测试数对齐实测；平台清单注释补 wmpf；小程序提示词
+  纠正「不支持 `swipe`」（已支持横向拖动）；`--vlm-locate` 说明纠正为只对 `ask` 生效。
+  `docs/` 未入库时文档对账与 mermaid 校验不再报错。
+
+### 重构
+
+- WMPF 适配器分层拆分：766 行单闭包 → constants / util / targets / render-scripts / session /
+  gestures / input 7 模块，门面只做装配。
+- tools 公共代码去重：JSON 围栏解析抽公共模块、文档对账计数逻辑合并。
+- `scenario.js`（1335 行）把 Web 快路径迁出到 `web-form-flow.js`，通用引擎回到 672 行。
+- 删除 run.json 里恒空的 `extracts` 字段与 `setExtracts`（契约 §7 已登记）。
+
+### 测试
+
+- 全量 `npm test`：1494 项 / 1465 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+- 新增 device-wmpf、recorder-events、session-case-snapshot 等测试；补慢失败 dump、CDP 重连、
+  伪执行纠偏等回归用例。
+- 新增 device-stage（报告端舞台识别）、session-evidence-wiring（证据链接线）、WMPF 投递三态等测试。
+- 临时目录清理根因修复：新增 `cleanupDirAsync`，删目录前先排空 RunRecorder 的在途写盘；
+  此前 7 个测试文件直接 `rmSync`、16 个有临时目录却不清理，现在全量跑完零残留。
+- `device-facade` 用 mock 时钟取代真实等待：单文件 71.7s → 1.7s，全量 78s → 43s。
+- 抽取共用假件 `test/helpers/fakes.js`；viewer 测试在依赖缺失时明确跳过。
+- 新增 GitHub Actions CI（push 到 main 与 PR：安装依赖、构建 viewer、全量测试）；
+  sonar 把 `report/` 下的测试目录登记为测试代码。
+
 ## v0.3.0 — 2026-12-11
 
 微信小程序平台接入，并在合并 Web 平台后统一修复功能评审发现的问题。

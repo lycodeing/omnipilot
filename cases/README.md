@@ -1,6 +1,7 @@
 # cases/ — 稀土掘金验证用例集
 
-> 目标设备：emulator-5554（Android 15，1080×2400），掘金包名 `com.daimajia.gold`（已登录）。
+> 目标设备：Android 系列为 emulator-5554（Android 15，1080×2400），掘金包名 `com.daimajia.gold`（已登录）；
+> Web 系列为本机 Chromium（问卷 fixture 由 `scripts/serve-survey.mjs` 伺服）。
 > 两种格式：`*.yaml`（`omnipilot run` 执行）与 `nl-cases.md`（`omnipilot do` / `omnipilot ask` 执行）。
 > 分级：简单 3-5 页（S1/S2）、中等 5-10 页（M1/M2）、复杂 10-20 页（C1/C2）。
 
@@ -49,9 +50,10 @@ flow:
 更早步骤原文折叠删除——上下文不随步数线性膨胀。默认 N=3；`context: all` 保留全部；CLI `--context-steps=<n|all>` 优先。
 设计依据见 `docs/CONTEXT-COMPRESSION-RESEARCH.md`（Cline/Claude Code"保近摘要远"共识 + Manus 前缀稳定 + OpenHands 确定性压缩）。
 
-**目标平台**（顶层 `platform:` 键）：当前注册 `android` 与 `miniprogram`；web/iOS/桌面仍按同一缝扩展。
+**目标平台**（顶层 `platform:` 键）：当前注册 `android` / `web` / `miniprogram` / `wmpf`；iOS/桌面仍按同一缝扩展。
 缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2），单次 run 不支持混合平台 case。
-小程序使用 `ASK_MP_HOST/ASK_MP_PORT` 或 `--device cdp:host:port` 指向已手动开放远程调试的端点，不自动启动开发者工具。
+Web 用 `--platform web`（本机 Chrome/chromium，无需 adb）；小程序使用 `ASK_MP_HOST/ASK_MP_PORT` 或 `--device cdp:host:port` 指向已手动开放远程调试的端点，不自动启动开发者工具。
+WMPF（PC 微信小程序）使用 `--platform wmpf --device host:port` 指向 WMPFDebugger 的 CDP 代理（默认 `127.0.0.1:62000`），小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID` 消歧，`key(home)` 回首页需 `ASK_WMPF_HOME`。
 平台决定三件事：设备实现工厂（`src/device/<平台>/`）、L2 系统提示词（`prompts/system.<平台>.md`）、平台知识包（`src/platform/<平台>.js`）。
 
 **混合执行的意义**：`aiTap` 这类显式命令由引擎直接调用对应工具（不经 agent 选工具），更快、更省 token、
@@ -98,6 +100,20 @@ steps:
 | c1-grand-tour.yaml | 复杂 | 12-18 | 全站导航、ui_dump 落盘、data_extract(ai)、页面计数、崩溃监控 |
 | c2-data-pipeline.yaml | 复杂 | 12-16 | collection 采集、data_query(orderBy/limit)、data_store(upsert)、terminate/launch、processAlive、secret_get/sms_read 不可用路径、${var} 插值 |
 | nl-cases.md | 同上 | 同上 | 同上功能点的自然语言形态（do ×6 + ask ×2） |
+
+## Web 系列（`--platform web`）
+
+> 首期 Chromium 先行；Web 用例与 Android 用例共用同一 DSL 与报告契约，站点核实时点见各文件头注释。
+
+| 用例 | 级别 | 页面数 | 主验证点 |
+|---|---|---|---|
+| web-s1-hotlist.yaml | 简单 | 3-4 | HN 榜单速览：launch(URL)、aiWaitFor、aiScroll、aiTap 顶部导航、aiQuery 落库、aiAssert |
+| web-s2-nav.yaml | 简单 | 4-5 | 掘金首页导航巡检：顶部导航、课程排序 tab、滚动、数据落库 |
+| web-m1-search.yaml | 中等 | 5-7 | 掘金搜索全流程：搜索框定位输入、回车、结果类型筛选、数据提取 |
+| web-s3-survey.yaml | 复杂 | 6 个页面状态 | 多页面问卷长链路：单选/多选/自定义下拉/滑块/矩阵/文本/日期、全量数据核验（先 `node scripts/serve-survey.mjs 8791`） |
+| web-s4-survey-auto.yaml | 复杂（探针） | 6 个页面状态 | `autoFlow` 单条引擎步自主完成同一问卷（对照 S3 的逐步硬编码），终态 until 确定性停 |
+
+> Web 平台约束：不支持 `tapEachRow`（响亮报错）、弱网档位；`key` 无 home/recent 浏览器对应物。
 
 ## P 系列（参数族用例，2026-10-28 追加）
 
@@ -173,9 +189,9 @@ steps:
 
 ## 覆盖边界（明确不适用/未覆盖的功能点）
 
-- `--parallel N`：Android 本机仅 1 台设备（emulator-5554），并发跑批不适用；设备独占锁 `.ask/locks/` 已在矩阵跑批中实际生效。小程序按规范化 CDP runtime 独占，同端点 case 始终串行；不同端点的多项目隔离仍待真机验收，不以多开 IDE 为并发基础，大规模跑批优先多 runner/云测。
-- VLM 视觉接地：配置 ASK_MODEL_* 后**默认启用**（aiTap MISS 自动降级，用主模型看图接地，已验证为外部框架兼容点）；
-  `--vlm-locate` 为历史 flag，当前为 no-op（无独立 VLM 端点配置路径）。
+- `--parallel N`：Android 本机仅 1 台设备（emulator-5554），并发跑批不适用；设备独占锁 `.ask/locks/` 已在矩阵跑批中实际生效。小程序按规范化 CDP runtime 独占，同端点 case 始终串行；WMPF 按代理 `host:port` 作 serial 独占；不同端点的多项目隔离均待真机验收，不以多开 IDE 为并发基础，大规模跑批优先多 runner/云测。
+- VLM 视觉接地：配置 ASK_MODEL_* 后 `run` 下**默认启用**（aiTap MISS 自动降级，用主模型看图接地，已验证为外部框架兼容点）；
+  `run` 下 `--vlm-locate` 已无额外作用，该 flag 只对 `ask` 生效——`ask` 默认不带视觉兜底，显式加上才给 `locate` 接入。
 - 会话策略 `--keep/--fresh/--continue/--session`：矩阵用默认 `--keep`；secret 强制不落盘（§9.1）已由 C2 实测触发。
 - MCP 桥：`mcp.json` 交付默认空 servers，`mcp list/check` 已验证命令路径，桥接工具注册/调用路径未验证。
 - minimax 模型：网关（u2a/uni2api）的 minimax-m3.1-flash 在工具结果回传后的续轮返回空响应（多种消息格式均复现），

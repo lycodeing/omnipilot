@@ -1,6 +1,6 @@
 // 设备门面工厂（契约 §1.1）：工具层只认 createDevice，不直接 import 平台实现内部模块。
 //
-// 平台分发缝：createDevice({ platform }) 按平台名选实现工厂。已注册 android/web/miniprogram；
+// 平台分发缝：createDevice({ platform }) 按平台名选实现工厂。已注册 android/web/miniprogram/wmpf；
 // 新增 iOS/桌面 = 在 FACTORIES 注册一行 + 对应子目录实现同一门面契约，
 // 引擎（session/tools）只消费门面方法，不感知传输层（平台薄分发见 src/platform/）。
 //
