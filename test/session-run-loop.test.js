@@ -894,3 +894,73 @@ test('aiAssert 图：判定输入/催答/chat 兜底统一 900 上限 PNG（行�
     assert.equal(widthOf(img.data), 720, '900 上限下 1440 源应缩到 720（540 上限会缩到 360）');
   }
 });
+
+// —— 模型耗时的记账窗口 ——
+// aiAssert 此前等模型判定完成才 startStep，中间只包住同步的判定文本解析：真实运行里一次
+// 3.8 秒的断言在 run.json 里记 1ms，报告耗时分析的「模型往返」因此恒为 0。记账步必须在
+// 步骤开头开记，覆盖判定输入截图、模型判定与催答兜底，与 sleep/net/aiWaitFor 同口径。
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function runCase(session, recorder, ctx, gov, toolMap, caseObj) {
+  return runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+}
+
+test('aiAssert 记账步覆盖模型判定全程（耗时不再恒为 0）', async (t) => {
+  const caseObj = { name: 'assert-span', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['{"passed": true, "reason": "热榜可见"}'] });
+  const basePrompt = session.prompt.bind(session);
+  session.prompt = async (text, opts) => { await sleepMs(60); return basePrompt(text, opts); }; // 模型往返 60ms
+  assert.equal((await runCase(session, recorder, ctx, gov, toolMap, caseObj)).status, 'pass');
+  const doc = await recorder.finish('pass');
+  const step = doc.steps.find((s) => s.type === 'aiAssert');
+  assert.ok(step, 'aiAssert 应有记账步');
+  assert.ok(step.durationMs >= 50, `记账步应覆盖模型判定耗时，实际 ${step.durationMs}ms`);
+  assert.equal(step.result, 'ok');
+});
+
+test('aiAssert 打开期间的模型轮次记到该步的 modelMs，并进 run 级总账', async (t) => {
+  const caseObj = { name: 'assert-model', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['{"passed": true, "reason": "热榜可见"}'] });
+  const basePrompt = session.prompt.bind(session);
+  session.prompt = async (text, opts) => { recorder.recordModelTurn({ durationMs: 60, toolCalls: 0 }); return basePrompt(text, opts); };
+  assert.equal((await runCase(session, recorder, ctx, gov, toolMap, caseObj)).status, 'pass');
+  const doc = await recorder.finish('pass');
+  const step = doc.steps.find((s) => s.type === 'aiAssert');
+  assert.equal(step.modelMs, 60, '判定轮的模型耗时应归 aiAssert 记账步');
+  assert.equal('modelOutsideMs' in step, false, '判定轮发生在 aiAssert 计时窗口内');
+  assert.deepEqual(doc.modelStats, { turns: 1, totalMs: 60, maxMs: 60 });
+});
+
+test('aiAssert 判定过程抛错：记账步以 error 收口并带原因，不是没有记录', async (t) => {
+  const caseObj = { name: 'assert-throw', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async () => { throw new Error('模型网关 502'); };
+  assert.equal((await runCase(session, recorder, ctx, gov, toolMap, caseObj)).status, 'error');
+  const doc = await recorder.finish('error');
+  const step = doc.steps.find((s) => s.type === 'aiAssert');
+  assert.ok(step, '判定抛错也应留下 aiAssert 记账步');
+  assert.equal(step.result, 'error');
+  assert.match(step.error, /模型网关 502/);
+});
+
+test('agent 步：模型决定工具调用的轮次挂到该工具步，步骤外的收尾轮只进 run 级总账', async (t) => {
+  const caseObj = { name: 'agent-model', steps: [{ type: 'ai', text: '点开热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: ['已点开热榜'] });
+  const basePrompt = session.prompt.bind(session);
+  session.prompt = async (text, opts) => {
+    recorder.recordModelTurn({ durationMs: 100, toolCalls: 1 });
+    await toolMap.get('tap').execute('c1', { target: '热榜' }); // 本轮模型决定调用 tap
+    recorder.recordModelTurn({ durationMs: 250, toolCalls: 0 }); // 收尾文本轮：不产生步骤
+    return basePrompt(text, opts);
+  };
+  assert.equal((await runCase(session, recorder, ctx, gov, toolMap, caseObj)).status, 'pass');
+  const doc = await recorder.finish('pass');
+  assert.deepEqual(doc.steps.map((s) => s.type), ['tap']);
+  assert.equal(doc.steps[0].modelMs, 100, '模型决定 tap 的那一轮记在 tap 步上');
+  assert.equal(doc.steps[0].modelOutsideMs, 100, '那一轮发生在 tap 步计时开始之前');
+  assert.deepEqual(doc.modelStats, { turns: 2, totalMs: 350, maxMs: 250 });
+});

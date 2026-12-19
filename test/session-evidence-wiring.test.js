@@ -74,6 +74,7 @@ const modules = new Map([
     '  startStep() { return { index: 0, end() {} }; }',
     '  attachScreenshot() {} attachAssertionShot() {} addAssertion() {} addNetworkEvent() {} addRollback() {} addUiDump() {} setEngineLog() {}',
     '  setContextLayers(layers) { record("recorder-setContextLayers", layers); }',
+    '  recordModelTurn(turn) { record("recorder-model-turn", turn); }',
     '  async flushPending() {}',
     '  async finish(status) { record("recorder-finish"); return { status }; }',
     '}',
@@ -90,7 +91,15 @@ const modules = new Map([
     '}',
     'export async function createAskSession() {',
     '  record("session");',
-    '  return { sessionFile: null, agent: { state: { messages: [] } }, dispose() {} };',
+    '  // 模拟 SDK 事件流：被订阅时立刻推一轮带耗时的 assistant message_end——',
+    '  // bin/ask.js 若把 session 接到 recorder.recordModelTurn，证据文件里就会出现 recorder-model-turn',
+    '  return {',
+    '    sessionFile: null, agent: { state: { messages: [] } }, dispose() {},',
+    '    subscribe(listener) {',
+    '      listener({ type: "message_end", message: { role: "assistant", durationMs: 7, content: [] } });',
+    '      return () => {};',
+    '    },',
+    '  };',
     '}',
   ].join(NL)],
   ['/session/run-loop.js', prelude + NL + [
@@ -160,6 +169,22 @@ test('run 路径：三层提示词 contextLayers 经 recorder 落 run.json（恒
   // 时序：必须在 recorder finish 之前登记（finish 后赋值不再进 run.json）
   assert.ok(names.includes('recorder-finish'), `run 未收尾：事件=${names.join(',')}`);
   assert.ok(names.indexOf('recorder-setContextLayers') < names.indexOf('recorder-finish'));
+});
+
+// —— ①b agent 每轮模型耗时 → recorder（报告「模型往返」恒为 0 的修复守卫）——
+
+test('run 路径：agent 每轮 message_end 的模型耗时经 recorder 记账（撤掉接线即转红）', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipilot-evidence-'));
+  t.after(() => cleanupDir(home));
+  const { result, events } = runOffline(home);
+  assert.equal(result.status, 0, `run 应通过：${result.stderr}`);
+
+  const names = events.map((e) => e.event);
+  const turn = events.find((e) => e.event === 'recorder-model-turn');
+  assert.ok(turn, `未接线：recorder.recordModelTurn 未被调用（事件=${names.join(',')}）`);
+  assert.equal(turn.payload.durationMs, 7);
+  assert.equal(turn.payload.toolCalls, 0);
+  assert.ok(names.indexOf('recorder-model-turn') < names.indexOf('recorder-finish'), '须在 recorder 收尾前记账');
 });
 
 // —— ② ui_dump → artifacts.uiDumps ——

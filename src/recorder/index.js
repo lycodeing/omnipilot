@@ -1,6 +1,7 @@
 // 执行记录器（§1.4 / §14.1）：run.json 的唯一写入口。
 // - runId = run-YYYYMMDD-HHmmss-<4位随机>；目录 runs/<runId>/，记录 runs/<runId>.json
 // - startStep/end 记 startedAt（相对 run 起点 ms）与 durationMs；locate 原样透传
+// - recordModelTurn 记模型往返耗时：归属到步骤（steps[].modelMs，计时窗口外的部分另记 modelOutsideMs），并汇总为 run 级 modelStats
 // - attachScreenshot 落 runs/<runId>/step-<i>.png，回填 step.screenshot 相对路径
 // - attachAssertionShot 落 runs/<runId>/assert-<i>.png（断言判定输入，不挂 step 索引）
 // - finish(status,{exitCode}) 组装 §14.1 完整形状，tmp+rename 原子写
@@ -107,6 +108,11 @@ export class RunRecorder {
     this._engineLog = [];
     this._contextLayers = [];
     this._uiDumps = [];
+    // 模型往返耗时（报告「模型往返」的数据源）：_modelStats 是 run 级总账，首次记账才建——
+    // 从未记过则 run.json 不落 modelStats 键；_pendingModelMs 是步骤外「模型决定下一步工具
+    // 调用」的耗时，等紧随其后开始的步骤来认领。
+    this._modelStats = null;
+    this._pendingModelMs = 0;
     this._secrets = []; // { provider, key, value }
     this._pendingWrites = []; // attachScreenshot 的后台写盘 Promise，finish 前统一 await
     this._finished = false;
@@ -276,6 +282,14 @@ export class RunRecorder {
     };
     this._steps.push(step);
     this._stepStarts.push(absStart);
+    // 步骤外带工具调用的模型轮次（模型决定本次动作的时间）由本步认领，只认领一次。
+    // 这段时间发生在本步计时窗口开始之前，不计入 durationMs——用 modelOutsideMs 标出，
+    // 报告端才能把「总时长 = 各步耗时 + 步骤外的模型往返 + 未记账开销」对平。
+    if (this._pendingModelMs > 0) {
+      step.modelMs = this._pendingModelMs;
+      step.modelOutsideMs = this._pendingModelMs;
+      this._pendingModelMs = 0;
+    }
     this._emit('step_start', { index, stepType: type, target });
     return {
       index,
@@ -308,6 +322,37 @@ export class RunRecorder {
         });
       },
     };
+  }
+
+  // 模型往返耗时记账。此前报告的「模型往返」按步骤类型汇总 ai* 步骤的耗时，而 agent 每轮
+  // 调工具前的模型耗时不落在任何步骤上——实测一次 117 秒的运行模型调用合计 68.2 秒，报告显示 2ms。
+  // 数据源：agent 主循环每轮 assistant 消息的 durationMs（subscribeModelTurns）、小模型
+  // HTTP 调用的墙钟耗时（createChatClient）。
+  // 归属规则：
+  // - 步骤打开期间发生的轮次记到该步（steps[].modelMs；步骤嵌套时归最内层未收口的步骤），
+  //   这段时间在本步计时窗口内，已计入 durationMs；
+  // - 步骤外且带工具调用的轮次 = 模型「决定下一步动作」的时间，挂给紧随其后开始的步骤：
+  //   同样累加进 steps[].modelMs，并用 steps[].modelOutsideMs 标出它在本步计时窗口之外
+  //   （不计入 durationMs）；
+  // - 步骤外且无工具调用的轮次（收尾文本轮）不归属任何步骤。
+  // 全部轮次都进 run 级总账（modelStats）；未落到步骤上的部分由报告端用总账减去各步认领值得出。
+  // durationMs 缺失或非法的轮次不记账（SDK 对未计时的消息不下发该字段）。
+  recordModelTurn({ durationMs, toolCalls = 0 } = {}) {
+    if (this._finished) return;
+    const ms = Number(durationMs);
+    if (!Number.isFinite(ms) || ms < 0) return;
+    if (!this._modelStats) this._modelStats = { turns: 0, totalMs: 0, maxMs: 0 };
+    this._modelStats.turns += 1;
+    this._modelStats.totalMs += ms;
+    if (ms > this._modelStats.maxMs) this._modelStats.maxMs = ms;
+    for (let i = this._steps.length - 1; i >= 0; i--) {
+      const step = this._steps[i];
+      if (step.result === null) {
+        step.modelMs = (step.modelMs ?? 0) + ms;
+        return;
+      }
+    }
+    if (Number(toolCalls) > 0) this._pendingModelMs += ms;
   }
 
   // 落 PNG（契约签名同步返回 string 路径）。写盘用异步后台，避免 writeFileSync
@@ -406,6 +451,8 @@ export class RunRecorder {
     // 用例身份快照：可选字段，缺省不落键——旧调用点与旧 run.json 形状不变。
     // 深拷贝：快照须与运行期可能被改写的步骤对象解耦（报告端 redactDump 会原地改写）。
     if (this._caseSnapshot) doc.caseSnapshot = structuredClone(this._caseSnapshot);
+    // 模型往返总账：可选字段，从未记账不落键——旧 run.json 形状不变
+    if (this._modelStats) doc.modelStats = { ...this._modelStats };
     return doc;
   }
 

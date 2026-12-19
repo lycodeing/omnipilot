@@ -42,14 +42,22 @@ const totalDurationMs = computed(() => {
   return allTasks.value.reduce((acc, t) => acc + (Number(t && t.timing && t.timing.durationMs) || 0), 0)
 })
 
+// run 级模型往返总账（可选字段）：旧报告没有 → null，环图退回按步骤类型归类的旧口径
+const modelStats = computed(() => {
+  const s = props.meta.modelStats
+  return s && Number(s.turns) > 0 && Number.isFinite(Number(s.totalMs)) ? s : null
+})
+const modelTotalMs = computed(() => (modelStats.value ? Number(modelStats.value.totalMs) : null))
+
 // ---- 环图数据（委托纯函数工厂）----
 const MODEL_TYPES = new Set(['aiAssert', 'aiWaitFor', 'tap_each_row', 'aiTap', 'aiInput', 'aiScroll', 'ai'])
 const WAIT_TYPES = new Set(['sleep', 'wait_idle'])
 const TYPE_COLORS = { aiWaitFor: '#ea580c', tap_each_row: '#1677ff', tap: '#7c3aed', aiAssert: '#0ea5e9', scroll: '#f59e0b', sleep: '#9ca3af', wait_idle: '#d1d5db', answer_row: '#6366f1' }
 const STRATEGY_COLORS = { exact_text: '#15803d', vlm: '#1677ff', within: '#7c3aed', text: '#0ea5e9', unknown: '#9ca3af' }
 
+// 执行性质四段：模型往返 / 引擎操作 / 等待 / 其他开销（未记账时间，给了总时长才出现）
 const dimSegments = computed(() =>
-  buildDonutSegments(aggregateDurationByNature(allTasks.value, MODEL_TYPES, WAIT_TYPES), 3)
+  buildDonutSegments(aggregateDurationByNature(allTasks.value, MODEL_TYPES, WAIT_TYPES, totalDurationMs.value, modelTotalMs.value), 4)
 )
 const typeDurationSegments = computed(() =>
   buildDonutSegments(aggregateDurationByType(allTasks.value, TYPE_COLORS), 5)
@@ -113,6 +121,7 @@ function onAssertClick(item) {
             <span>{{ allTasks.length }} 步 · {{ finishedCount }} 完成<template v-if="failedCount"> · {{ failedCount }} 失败</template><template v-if="pendingCount"> · {{ pendingCount }} 未执行</template></span>
             <span>断言 {{ assertPassed }}/{{ assertTotal }} 通过</span>
             <span class="mono">{{ meta.device && meta.device.serial ? meta.device.serial : '—' }} · {{ meta.modelBriefs && meta.modelBriefs[0] ? meta.modelBriefs[0].name : '—' }}</span>
+            <span v-if="modelStats" class="mono">模型调用 {{ modelStats.turns }} 次 · 往返合计 {{ fmtDuration(modelStats.totalMs) }} · 均值 {{ fmtDuration(Math.round(modelStats.totalMs / modelStats.turns)) }}</span>
           </div>
         </div>
       </div>
