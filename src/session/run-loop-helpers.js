@@ -54,3 +54,53 @@ export function makeAttachStepShot(device, recorder) {
 export function makeFoldForGateway(gov) {
   return () => { try { gov.foldToolHistory(); } catch { /* 折叠失败不阻断 */ } };
 }
+
+// 本轮（最后一次 user 消息之后）最后一条 assistant 消息若是模型接口报错（stopReason 为
+// error/aborted），返回 { stopReason, error }；否则 null。SDK 把接口错误编码成 stopReason:'error'
+// 的 assistant 消息（原因在 errorMessage）——不读它，引擎会把报错当「模型空轮」重试后继续。
+export function lastAssistantFailure(session) {
+  try {
+    const msgs = session?.agent?.state?.messages ?? session?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (!m) continue;
+      if (m.role === 'user') break;
+      if (m.role === 'toolResult') continue; // 工具结果往前找发起它的 assistant
+      if (m.role !== 'assistant') continue;
+      if (m.stopReason === 'error' || m.stopReason === 'aborted') {
+        return { stopReason: m.stopReason, error: String(m.errorMessage || m.error || m.stopReason) };
+      }
+      return null; // 本轮有正常回复 → 不是接口报错
+    }
+  } catch { /* 会话不可读 */ }
+  return null;
+}
+
+// 模型接口报错 → 显式打日志并抛错（run 终态 error / ask 立即失败）。SDK 把接口错误编码成
+// stopReason:'error' 的 assistant 消息（errorMessage 带原因）；不读它，引擎会把报错当「模型空轮」
+// 重试 3 次后继续下一步，最终以断言失败收场，真实原因（如 403 Token 额度不足）全程看不到。
+export function assertModelOk(session) {
+  const failure = lastAssistantFailure(session);
+  if (!failure) return;
+  console.error(`[error] 模型调用失败（${failure.stopReason}）：${failure.error}`);
+  throw new Error(`模型调用失败：${failure.error}`);
+}
+
+// 订阅 session 事件，记下当前这轮 assistant 消息里的工具调用清单（id + name）到 ctx，
+// 供动作后观察包装判断「同批后面还有没有会附图的调用」（并行批量动作只给最后一张附图）。
+// message_end 在工具执行之前发出（SDK agent 循环时序）；同时清掉上一批的 final 命中标记
+//（模型接口报错、工具批次未全部终止而继续下一轮时，旧标记不能留到下一步）。
+// 假会话/无 subscribe 的会话为空操作：没有批次信息时观察包装按「最后一个」处理。
+export function subscribeTurnToolCalls(session, ctx) {
+  if (!session || typeof session.subscribe !== 'function' || !ctx) return () => {};
+  return session.subscribe((event) => {
+    try {
+      if (event?.type !== 'message_end' || event.message?.role !== 'assistant') return;
+      const content = Array.isArray(event.message.content) ? event.message.content : [];
+      ctx._turnToolCalls = content
+        .filter((c) => c?.type === 'toolCall' && c?.id)
+        .map((c) => ({ id: c.id, name: c.name }));
+      ctx.stepFinalHit = null;
+    } catch { /* 记账失败不阻断主流程 */ }
+  });
+}

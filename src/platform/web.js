@@ -4,6 +4,8 @@
 export const webPlatform = {
   name: 'web',
   displayName: 'Web',
+  // 浏览器截图 ~0.1~0.3s：动作后附图默认开、wait_element 默认 6 秒
+  fastUi: true,
   l2PromptFile: 'prompts/system.web.md',
   // 无 getprop：facts 由 collectDeviceFacts 的 web 分支调 device.browserFacts() 采集
   factsProps: [],

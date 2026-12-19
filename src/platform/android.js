@@ -10,6 +10,8 @@ const FACTS_PROPS = [
 export const androidPlatform = {
   name: 'android',
   displayName: 'Android',
+  // adb 截屏 0.5~1.5s、转场慢：动作后附图默认关、wait_element 默认 10 秒（见 tools/index.js actionShotEnabled）
+  fastUi: false,
   l2PromptFile: 'prompts/system.android.md',
   // facts 采集：getprop 键 → facts 字段名
   factsProps: FACTS_PROPS,

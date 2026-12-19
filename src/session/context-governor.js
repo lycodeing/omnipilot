@@ -14,6 +14,12 @@
 import { countImages, placeholderFor, TOOLRESULT_PLACEHOLDER } from './image-prune.js';
 import { STEP_DIGEST_PREFIX } from './context-window.js';
 
+// 折叠结果摘要的前缀：工具返回的文本摘要注入成 user 消息。
+// 旧版还会把 assistant 的 toolCall 转写成「[调用工具 tap {…}]」文本放进上下文——模型会照着
+// 这个样式把调用写进回复正文（只说不做；本步零工具执行，实测多次、每次白付一轮纠偏往返）。
+// 现在折叠时直接删掉 toolCall 消息（有正文只留正文），上下文里不再有任何「工具名 + 参数」的调用样式文本。
+export const FOLDED_RESULT_PREFIX = '工具结果摘要：';
+
 export function createContextGovernor({ sessionManager }) {
   function projection() { return sessionManager.buildSessionProjection(); }
 
@@ -65,12 +71,15 @@ export function createContextGovernor({ sessionManager }) {
     }
   }
 
-  function pruneImages({ keepRecent = 3 } = {}) {
+  // threshold：图片总数超过它才剪，一次剪到只剩最近 keepRecent 张。缺省等于 keepRecent（每多
+  // 一张就剪一张）。调用方可放宽（如 keepRecent 的 2 倍）攒批：每次剪枝改写的是历史深处的
+  // 消息，其后所有内容的提示词缓存都会失效——攒批把「每步一次缓存未命中」摊成「几步一次」。
+  function pruneImages({ keepRecent = 3, threshold = keepRecent } = {}) {
     const proj = projection();
     const msgs = proj.messages;
     const ids = resolveIds(proj);
     const total = countImages(msgs);
-    if (total <= keepRecent) return { total, kept: total, replaced: 0, changed: false };
+    if (total <= threshold) return { total, kept: total, replaced: 0, changed: false };
     const keep = new Set();
     let seen = 0;
     for (let mi = msgs.length - 1; mi >= 0 && seen < keepRecent; mi--) {
@@ -126,8 +135,8 @@ export function createContextGovernor({ sessionManager }) {
     return { replaced, changed: replaced > 0 };
   }
 
-  // 工具轮折叠：assistant toolCall → 纯文本 content（toolCall 块消失 → 请求侧无 tool_calls）；
-  // toolResult → null 删除 + user 摘要注入（role 不可改，只能删后补）。
+  // 工具轮折叠：assistant toolCall 消息整条删除（有正文只留正文 → 请求侧无 tool_calls，也不留可照抄的
+  // 调用样式文本）；toolResult → null 删除 + user 摘要注入（role 不可改，只能删后补）。
   // ids 与 msgs 来自同一次投影（resolveIds 位置对齐），批量 appendContextEdit 只认 id，
   // 不受"每次 edit 后投影重建换对象"影响（评审 C1）。
   function foldToolRound(msgs, ids, fromIdx, toIdx) {
@@ -136,17 +145,16 @@ export function createContextGovernor({ sessionManager }) {
     for (let i = fromIdx; i < toIdx; i++) {
       const m = msgs[i];
       if (m?.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b?.type === 'toolCall')) {
-        const calls = m.content.filter((b) => b?.type === 'toolCall')
-          .map((b) => `[调用工具 ${b.name ?? b.toolName ?? '?'} ${JSON.stringify(b.arguments ?? b.input ?? {}).slice(0, 120)}]`)
-          .join(' ');
-        const texts = m.content.filter((b) => b?.type === 'text').map((b) => b.text ?? '');
-        if (editContentById(ids[i], [{ type: 'text', text: [...texts, calls].filter(Boolean).join(' ') || calls }])) folded++;
+        // 不再把 toolCall 转写成任何调用样式的文本：整条消息删掉，有正文则只留正文。
+        const texts = m.content.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('').trim();
+        const removed = texts ? editContentById(ids[i], [{ type: 'text', text: texts }]) : omitById(ids[i]);
+        if (removed) folded++;
       } else if (m?.role === 'toolResult') {
         const c = m.content;
         const txt = Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join(' ') : String(c ?? '');
         // 摘要先收集、omit 成功才计入（失败不注入孤儿摘要）
         if (omitById(ids[i])) {
-          summaries.push(`[工具结果] ${txt.slice(0, 300)}${txt.length > 300 ? '…' : ''}`);
+          summaries.push(`${FOLDED_RESULT_PREFIX}${txt.slice(0, 300)}${txt.length > 300 ? '…' : ''}`);
           folded++;
         }
       }
@@ -177,7 +185,24 @@ export function createContextGovernor({ sessionManager }) {
 
   function foldToolHistory() { return pruneToolHistory({ keepRecent: 0 }); }
 
-  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '' } = {}) {
+  // 当前投影里计入步骤窗口的非 custom 消息 entry id（与下方 msgs/ids 同口径）：
+  // run-loop 每步尾记录「归本步的 id 集」，窗口折叠据此按投影里实际幸存的条数取边界。
+  function stepMessageIds() {
+    const proj = projection();
+    const allIds = resolveIds(proj);
+    const out = [];
+    for (let i = 0; i < proj.messages.length; i++) {
+      if (proj.messages[i]?.role === 'custom') continue;
+      out.push(allIds[i]);
+    }
+    return out;
+  }
+
+  // 何时折叠由调用方决定（run-loop 攒批：保留原文步数 > 两倍窗口才折）。
+  // stepIdSets（可选，与 stepCounts 等长）：各步归属的投影消息 id 集。给了就以「投影里实际幸存的条数」
+  // 求和 tail——折叠会删掉 toolCall/toolResult，原始 stepCounts delta 仍把它们算进去，tail 偏大 →
+  // keepFrom 偏小、欠折叠甚至直接不折（评审 Critical：真实工具步下窗口治理失效）。
+  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '', stepIdSets = null } = {}) {
     const proj = projection();
     // stepCounts 按步内真实消息 delta 记账（state.messages），不含治理注入的 custom
     // 消息（digest 占位、折叠摘要 ask-folded-tool-result）。分段计算前先把**全部
@@ -197,10 +222,17 @@ export function createContextGovernor({ sessionManager }) {
     const k = stepCounts.length;
     if (k <= keepSteps) return { removed: 0, changed: false };
     let tail = 0;
-    for (let i = k - keepSteps; i < k; i++) {
-      const c = Number(stepCounts[i]);
-      if (!Number.isFinite(c) || c < 0) return { removed: 0, changed: false };
-      tail += c;
+    if (Array.isArray(stepIdSets) && stepIdSets.length === k) {
+      const present = new Set(ids.filter(Boolean));
+      for (let i = k - keepSteps; i < k; i++) {
+        for (const id of stepIdSets[i] || []) if (present.has(id)) tail++;
+      }
+    } else {
+      for (let i = k - keepSteps; i < k; i++) {
+        const c = Number(stepCounts[i]);
+        if (!Number.isFinite(c) || c < 0) return { removed: 0, changed: false };
+        tail += c;
+      }
     }
     const keepFrom = msgs.length - tail;
     const start = msgs[0]?.role === 'system' ? 1 : 0;
@@ -219,5 +251,5 @@ export function createContextGovernor({ sessionManager }) {
     return { removed, keptSteps: keepSteps, changed: removed > 0 || hadDigest };
   }
 
-  return { pruneImages, pruneToolResults, pruneToolHistory, pruneStepHistory, foldToolHistory };
+  return { pruneImages, pruneToolResults, pruneToolHistory, pruneStepHistory, foldToolHistory, stepMessageIds };
 }

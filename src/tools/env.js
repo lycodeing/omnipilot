@@ -10,6 +10,9 @@ import { confirmWrite, denied } from './action.js';
 export function buildEnvTools(ctx) {
   const { device, recorder, opts } = ctx;
   const isWeb = ctx.platform?.name === 'web';
+  // wait_element 默认超时按平台：轻量平台（web / wmpf / miniprogram，平台包 fastUi）转场快，
+  // 单 selector 猜错白等满超时的代价更显眼（实测一次 10 秒、页面其实已加载）；Android 保持 10 秒。
+  const defaultWaitTimeoutMs = ctx.platform?.fastUi === true ? 6_000 : 10_000;
 
   const netProfile = defineTool({
     name: 'net_profile',
@@ -111,7 +114,7 @@ export function buildEnvTools(ctx) {
     parameters: Type.Object({
       selector: Type.Optional(Type.String({ description: '单个元素 selector' })),
       selectors: Type.Optional(Type.Array(Type.String(), { description: '多个候选 selector，任一出现即返回' })),
-      timeoutMs: Type.Optional(Type.Number({ description: '最长等待，默认 10000' })),
+      timeoutMs: Type.Optional(Type.Number({ description: `最长等待，默认 ${defaultWaitTimeoutMs}` })),
     }),
     execute: async (_id, params) => {
       const sels = Array.isArray(params.selectors) && params.selectors.length
@@ -121,8 +124,8 @@ export function buildEnvTools(ctx) {
         return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: '需要 selector 或 selectors 参数' }) }], details: { ok: false } };
       }
       const r = sels.length === 1
-        ? await device.waitForElement(sels[0], { timeoutMs: params.timeoutMs ?? 10_000 })
-        : await device.waitForAnyElement(sels, { timeoutMs: params.timeoutMs ?? 10_000 });
+        ? await device.waitForElement(sels[0], { timeoutMs: params.timeoutMs ?? defaultWaitTimeoutMs })
+        : await device.waitForAnyElement(sels, { timeoutMs: params.timeoutMs ?? defaultWaitTimeoutMs });
       return {
         content: [{ type: 'text', text: JSON.stringify({ ok: r.appeared, appeared: r.appeared, matched: r.matched ?? null, dumps: r.dumps }) }],
         details: { ok: r.appeared, appeared: r.appeared },

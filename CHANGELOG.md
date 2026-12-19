@@ -4,6 +4,65 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## 未发布（Unreleased）
+
+Agent 调用过程的效率优化：系统提示词净化、动作后附图、final 提前结束、上下文治理攒批改写，
+两处显示/诊断修复，以及一轮全量代码评审的修复（窗口折叠边界、final 成功判据、落库目标校验等）。
+
+### 性能
+
+- **资源加载边界**：测试 agent 不再加载运行机器的编码助手环境——全局与项目的 AGENTS.md、
+  全局技能（含与包内技能同名的全局技能）、settings.json 登记的扩展包（实测系统提示词 52.9KB 里
+  46.6KB 来自这些，全局扩展还把 subagent 工具注册进了测试 agent）。系统提示词 52.9KB → 7.7KB，
+  技能 30 → 2（只留包内），工具 29 → 28。
+- **动作后附图**：动作/等待类工具（tap/key/input/swipe/scroll/long_press/wait_element/
+  wait_idle/launch/terminate）的结果附动作后的截图，与取证共用同一次截屏；模型不必再调
+  screen（实测一次运行 10 次 screen 占总耗时 15%）。web/wmpf/miniprogram 默认开（平台包
+  fastUi），android 默认关（adb 截屏慢，ASK_ACTION_SHOT=1/0 可覆盖）；同轮并行多个调用只给
+  最后一个会附图的调用附；screen 工具入档复用自己截的图。
+- **final 提前结束**：可确认目标达成的工具（wait_element/wait_idle/data_store/data_extract/
+  data_query/auto_flow/tap_each_row/web_form_flow）加可选 final；成功且带 final 时结果带
+  terminate:true，SDK 循环直接结束，不再发收尾轮（实测 11 轮 25.7 秒、占 13%）；失败照常继续。
+  成功判据排除未完成/未达成：done:false、data_extract 提取 0 行或剔除全空行、带 warning 都不算成功；
+  aiAssert 不走 final 提前结束（断言交付物是判定文本）；aiQuery(name) 的 final 若非落库调用命中，
+  仍校验结果已落到该数据集。
+- **上下文治理攒批改写**：图片剪枝与步骤窗口折叠攒到两倍阈值再一次性处理（提示词缓存按前缀
+  命中，历史深处每改一次、其后缓存全失效）；折叠历史工具轮时直接删掉 toolCall 消息（有正文只留
+  正文），不再转写成「[调用工具 …]」/「此前已执行的工具调用：…」这类会被模型照抄的调用样式文本；
+  窗口折叠按投影幸存条数（每步消息 id 集）取保留边界，折叠删掉 toolCall/toolResult 后仍准确
+  （原始 delta 求和会越界、欠折叠）。
+- **平台工具面裁剪**：web/wmpf/miniprogram 不给在该平台必然失败的工具（net_profile、sms_read、
+  wmpf 的 launch/terminate、小程序的 terminate、非 web 的 web_form_flow）；wait_element 默认
+  超时轻量平台 6 秒、android 10 秒。
+- **步首附图复用 / 断言附图 JPEG 化**：上一步刚附过画面且 ≤1.5s 时步骤开始直接复用；断言输入图
+  给模型的那份改用压缩器按体积选格式（PNG 单张 ~240KB → JPEG ~56KB），入档仍是 PNG。
+
+### 修复
+
+- **控制台逐步耗时/标记**：打印本步墙钟时长，不再是最后一个工具步的耗时（24 秒的 ai 步曾显示
+  337ms）；✓/✗ 按步骤最终结果判定（步内最后一个工具步失败但步骤 pass 不再误标 ✗）。
+- **模型接口报错显式化**：接口报错（stopReason=error）打日志并判 run 终态 error，不再被当成
+  「模型空轮」重试 3 次后继续；transcript 的 agent_turn 补 errorMessage。
+- **「只说不做」彻底治理**：折叠历史工具轮时直接删掉 toolCall 消息（上下文里不再有可照抄的调用
+  样式文本）；判定改为措辞无关——正文出现「工具名 + 参数括号」（如 tap({"target":"x"})）或动作步
+  零工具却声称「已点击/已打开…」即纠偏；`ai`/`aiAct` 步纠偏后仍零工具一律判失败（不再静默通过；
+  `BLOCKED:` 是合法逃生口且只认行首，正文夹带不算）；`aiQuery` 带 name 催报后仍未把结果落到
+  指定数据集（按 data_store/data_extract 的实际目标名核对，写错名/漏传 name 不算）同样判失败；
+  `final` 命中发生在纠偏轮时不再多催一轮（v3 实测多花一轮的回归）。
+- **工具执行串行化**：模型可见工具统一 `executionMode: 'sequential'`（同批调用按序执行、不再并行），
+  批次附图「只给最后一个」、final 命中与步骤耗时的记账不再有并行竞态；观察截屏计入所在步骤耗时。
+- **非 recorder 路径与报错**：`ask` 只读路径不做动作后观察图、screen 结果不挂原始 buffer；
+  `ask` 的模型接口报错与 run 共用 `assertModelOk` 显式失败；aiWaitFor 中途异常以 error 收口并写原因。
+- **提示词同步**：规则 1/4/7c/7d 与行为对齐——动作后附图可能已带（不必再调 screen）、网络任务仅当
+  工具面提供 net_profile、final 仅标在成功即代表达成的工具且同轮多调用须全部带 final 或单独一轮、
+  没调工具不算执行（只读确认带 final 或 BLOCKED；aiQuery(name) 须落库且 name 写对）。
+
+### 测试
+
+- 新增 session-resource-loader、tools-observation、tools-completion 测试；run-loop 补
+  final、步首附图复用、断言附图 JPEG、墙钟日志、接口报错失败、「只说不做」清零失败等用例。
+- 全量 `npm test`：1570 项 / 1541 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+
 ## v0.4.0 — 2026-12-19
 
 WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android 评审修复与插件集成面，
