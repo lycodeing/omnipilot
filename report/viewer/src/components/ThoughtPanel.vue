@@ -31,6 +31,11 @@ const durationMs = computed(() => {
   const d = Number(props.task && props.task.timing && props.task.timing.durationMs)
   return Number.isFinite(d) ? d : 0
 })
+// 本步认领的模型往返耗时（可选字段 timing.modelMs；旧报告没有 → 不展示）
+const modelMs = computed(() => {
+  const m = Number(props.task && props.task.timing && props.task.timing.modelMs)
+  return Number.isFinite(m) && m > 0 ? m : 0
+})
 
 // ---- 截图 ----
 const screenshotSrc = computed(() => {
@@ -262,6 +267,7 @@ const rawEngineLog = computed(() => stepEngineLog.value.length ? safeJsonStringi
     <!-- 底部元信息栏 -->
     <div class="sd-footer">
       <span class="sd-meta-item">耗时 <b class="mono">{{ fmtDuration(durationMs) }}</b></span>
+      <span v-if="modelMs" class="sd-meta-item">模型往返 <b class="mono">{{ fmtDuration(modelMs) }}</b></span>
       <span v-if="locateDumpMs != null" class="sd-meta-item">dump <b class="mono">{{ locateDumpMs }}ms</b></span>
       <span v-if="stepKind === 'composite' && subStats" class="sd-meta-item">均值 <b class="mono">{{ subStats.avg }}ms/题</b></span>
     </div>

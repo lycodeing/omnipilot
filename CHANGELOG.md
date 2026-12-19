@@ -7,7 +7,7 @@
 ## 未发布（Unreleased）
 
 WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android 评审修复与插件集成面，
-以及设备层正确性、证据链路与测试卫生的加固。
+以及设备层正确性、证据链路、报告模型耗时与测试卫生的加固。
 
 ### 新功能
 
@@ -50,6 +50,14 @@ WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android �
   web/wmpf 的 `screenDiffHash` 强制 fresh 取树，避免缓存吞掉画面变化。
 - **证据链路**：`run` 把三层提示词 `contextLayers` 写入 run.json（此前装配了但没登记）；
   `ui_dump` 落盘后登记到 `artifacts.uiDumps`（此前文件写了但不记账，平台侧无从得知）。
+- **报告模型耗时**：修复「模型往返」几乎恒为 0 的两层原因。`aiAssert` 此前等模型判定完成才记账，
+  一次数秒的断言显示 0～1ms；现在从步骤开头开记，覆盖判定输入截图、模型判定与催答兜底，判定过程
+  抛错以 `error` 收口。agent 每轮调工具前的模型耗时此前不落在任何步骤上（实测一次 117 秒的运行
+  模型调用合计 68.2 秒，报告显示 2ms）；现在 `RunRecorder.recordModelTurn` 记账，数据源为 agent
+  每轮响应的 `durationMs` 与小模型 HTTP 调用的墙钟耗时，落到 `steps[].modelMs`（步骤计时窗口外的
+  部分另记 `modelOutsideMs`）与 run 级 `modelStats`。报告与页面读取新字段：耗时分析环图改为
+  「模型往返 / 引擎操作 / 等待 / 其他开销」四段、各段之和等于总时长，步骤详情显示模型往返，
+  总览显示模型调用次数与合计；旧报告沿用按类型归类的口径渲染不变（契约 §7 已登记）。
 - **文档**：README 平台表补 WMPF、示例数与测试数对齐实测；平台清单注释补 wmpf；小程序提示词
   纠正「不支持 `swipe`」（已支持横向拖动）；`--vlm-locate` 说明纠正为只对 `ask` 生效。
   `docs/` 未入库时文档对账与 mermaid 校验不再报错。
@@ -64,7 +72,9 @@ WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android �
 
 ### 测试
 
-- 全量 `npm test`：1494 项 / 1465 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+- 全量 `npm test`：1523 项 / 1494 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+- 新增 recorder-model-turns（模型往返归属、agent 与小模型两条采集接线）、donut-data（环图四段
+  与总时长对平）测试；补 aiAssert 耗时覆盖模型判定、抛错以 error 收口的回归用例。
 - 新增 device-wmpf、recorder-events、session-case-snapshot 等测试；补慢失败 dump、CDP 重连、
   伪执行纠偏等回归用例。
 - 新增 device-stage（报告端舞台识别）、session-evidence-wiring（证据链接线）、WMPF 投递三态等测试。

@@ -756,7 +756,8 @@ async function assembleModelClient(ctx, modelConfig) {
       transcriptWriter = createTranscriptWriter(ctx.recorder.dir);
     } catch { /* transcript 初始化失败不阻断用例 */ }
   }
-  ctx.chat = createChatClient({ url: modelConfig.url, key: modelConfig.key, model: modelConfig.name, transcriptWriter });
+  // recorder：小模型/VLM 调用的往返耗时记账（报告「模型往返」的数据源）；ask 只读路径无 recorder
+  ctx.chat = createChatClient({ url: modelConfig.url, key: modelConfig.key, model: modelConfig.name, transcriptWriter, recorder: ctx.recorder });
   ctx._transcriptWriter = transcriptWriter; // assembleAgentSession 订阅 agent 主循环用
   ctx.modelCfg = modelConfig; // 视觉作答（tap_each_row 缺省形态）需要坐标族
   ctx.vlm = await buildVlmLocate(ctx, modelConfig);
@@ -833,6 +834,15 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
     try {
       const { subscribeAgentTranscript } = await import('../src/recorder/transcript.js');
       subscribeAgentTranscript(session, ctx._transcriptWriter, ctx);
+    } catch { /* 订阅失败不阻断用例 */ }
+  }
+  // 模型往返耗时记账：agent 每轮 message_end 的 durationMs → recorder（steps[].modelMs 与
+  // modelStats，报告「模型往返」的数据源）。与上面的 transcript 订阅相互独立——transcript
+  // 只在有 writer 时落盘，记账只要有 recorder 就要接；ask 只读路径无 recorder，天然跳过。
+  if (ctx.recorder) {
+    try {
+      const { subscribeModelTurns } = await import('../src/recorder/transcript.js');
+      subscribeModelTurns(session, ctx.recorder);
     } catch { /* 订阅失败不阻断用例 */ }
   }
   // 上下文治理执行后端：四道治理经 appendContextEdit 对实际请求生效，

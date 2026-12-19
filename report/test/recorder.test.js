@@ -557,3 +557,24 @@ test('buildDump：caseSnapshot 缺省时不落键（旧 run.json 兼容）', () 
   assert.equal('caseSnapshot' in buildDump({ steps: [], caseSnapshot: null }), false);
   assert.equal('caseSnapshot' in buildDump({ steps: [], caseSnapshot: undefined }), false);
 });
+
+// —— 模型往返耗时透传（可选字段，旧 run.json 缺省不落） ——
+
+test('buildDump：steps[].modelMs → timing.modelMs，窗口外的部分 → timing.modelOutsideMs；modelStats 同名透传', () => {
+  const stats = { turns: 4, totalMs: 9000, maxMs: 3000 };
+  const dump = buildDump({ steps: [{ index: 0, type: 'tap', target: '热榜', startedAt: 10, durationMs: 400, result: 'ok', modelMs: 2200, modelOutsideMs: 2200 }], modelStats: stats });
+  assert.deepEqual(dump.executions[0].tasks[0].timing, { start: 10, end: 410, durationMs: 400, modelMs: 2200, modelOutsideMs: 2200 });
+  assert.deepEqual(dump.modelStats, stats);
+});
+
+test('buildDump：窗口内发生的模型耗时不带 modelOutsideMs 键', () => {
+  const dump = buildDump({ steps: [{ index: 0, type: 'aiAssert', target: '已加载', startedAt: 10, durationMs: 3800, result: 'ok', modelMs: 3100 }] });
+  assert.deepEqual(dump.executions[0].tasks[0].timing, { start: 10, end: 3810, durationMs: 3800, modelMs: 3100 });
+});
+
+test('buildDump：modelMs / modelStats 缺省时不落键（旧 run.json 兼容）', () => {
+  const dump = buildDump({ steps: [{ index: 0, type: 'tap', target: '热榜', startedAt: 10, durationMs: 400, result: 'ok' }] });
+  assert.deepEqual(dump.executions[0].tasks[0].timing, { start: 10, end: 410, durationMs: 400 });
+  assert.equal('modelStats' in dump, false);
+  assert.equal('modelStats' in buildDump({ steps: [], modelStats: null }), false);
+});
