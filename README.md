@@ -1,40 +1,50 @@
+<div align="center">
+
 # OmniPilot
 
-跨端 UI 测试工具：用自然语言或 YAML 描述用户操作，由确定性引擎与视觉模型协同执行，
-输出包含截图、定位策略与断言判定的证据链报告。
+**用自然语言写 UI 测试，输出可回放的证据链报告**
 
-支持 Android、Web、微信小程序与 WMPF（PC 微信小程序），共用一套用例 DSL 与报告流水线。
+支持 Android · Web · 微信小程序 · WMPF 的跨端 UI 测试工具
 
-![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
+[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Web%20%7C%20%E5%B0%8F%E7%A8%8B%E5%BA%8F%20%7C%20WMPF-00a8f0?style=flat-square)](#平台支持)
+[![Agent](https://img.shields.io/badge/agent-Pi%20SDK%201.6-8a2be2?style=flat-square)](https://github.com/earendil-works/pi)
+
+[特性](#特性) · [平台支持](#平台支持) · [安装](#安装) · [快速开始](#快速开始) · [用例示例](#用例示例) · [命令行](#命令行) · [能力边界](#能力边界) · [贡献指南](./CONTRIBUTING.md)
+
+</div>
+
+---
 
 ## 特性
 
-- **自然语言用例**：`aiTap: 热榜`、`aiAssert: 页面显示热榜列表`，不写选择器也能执行。
-- **混合执行**：显式步骤由引擎直接执行，不产生模型往返；自由任务交给 agent 决策，
-  确定性定位失败时转视觉兜底。
-- **证据链报告**：每步截图、定位策略、模型输出、断言判定与网络时间线写入 run.json，
-  HTML 查看器可逐步回放。
-- **跨平台统一 DSL**：平台差异隔离在设备适配器，用例与报告结构不随平台变化。
-- **凭据保护**：secret 调用触发 transcript 清理，截图按控件位置脱敏。
+- **自然语言用例** — `aiTap: 热榜`、`aiAssert: 页面显示热榜列表`，不写选择器也能执行。
+- **混合执行** — 显式步骤由引擎直接执行，不产生模型往返；自由任务交给 agent 决策，确定性定位失败时转视觉兜底。
+- **证据链报告** — 每步截图、定位策略、模型输出、断言判定与网络时间线写入 `run.json`，HTML 查看器逐步回放。
+- **跨平台统一 DSL** — 平台差异隔离在设备适配器，用例与报告结构不随平台变化。
+- **凭据保护** — secret 调用触发 transcript 清理，截图按控件位置脱敏。
 
 ## 平台支持
 
 | 平台 | 感知通道 | 操作通道 | 状态 |
-|---|---|---|---|
-| Android | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am` / `monkey` | 可用 |
-| Web | 页面截图 + a11y / DOM 树（Playwright，Chromium） | `mouse.click/wheel`、`keyboard.insertText` | 可用 |
-| 微信小程序 | CDP 渲染层 DOM 树 + 逻辑层页面状态 + CSS 视口截图 | 渲染层合成触摸（tap / swipe）+ 输入桥、页面路径导航 | 开发中 |
-| WMPF（PC 微信小程序） | CDP 渲染层 DOM 树（iframe 内）+ CSS 视口截图 | 渲染层合成 TouchEvent（tap / swipe）+ `Input.insertText` | 开发中 |
-| iOS | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 规划中 |
-| 桌面 | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 规划中 |
+|---|---|:---:|:---:|
+| **Android** | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am` / `monkey` | 可用 |
+| **Web** | 页面截图 + a11y / DOM 树（Playwright，Chromium） | `mouse.click/wheel`、`keyboard.insertText` | 可用 |
+| **微信小程序** | CDP 渲染层 DOM 树 + 逻辑层页面状态 + CSS 视口截图 | 渲染层合成触摸（tap / swipe）+ 输入桥、页面路径导航 | 开发中 |
+| **WMPF**（PC 微信小程序） | CDP 渲染层 DOM 树（iframe 内）+ CSS 视口截图 | 渲染层合成 TouchEvent（tap / swipe）+ `Input.insertText` | 开发中 |
+| **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 规划中 |
+| **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 规划中 |
 
-状态说明：**可用** 表示有公开示例与端到端验证；**开发中** 表示核心链路已接入，
-尚无独立回归矩阵、未纳入 CI 真机回归；**规划中** 表示仅有设计。
+> 状态说明：**可用** 表示有公开示例与端到端验证；**开发中** 表示核心链路已接入，尚无独立回归矩阵、未纳入 CI 真机回归；**规划中** 表示仅有设计。
 
 ## 安装
 
-环境要求：Node.js 22+。Android 需要 adb 可达的设备或模拟器；Web 使用本机 Chrome
-（缺失时回退 Playwright Chromium）；小程序与 WMPF 需要已开放远程调试的端点。
+**环境要求**
+
+- Node.js 22 及以上（ESM）
+- Android：adb 可达的设备或模拟器
+- Web：本机 Chrome（缺失时回退 Playwright Chromium）
+- 小程序 / WMPF：已开放远程调试的端点
 
 ```bash
 git clone https://github.com/lycodeing/omnipilot.git
@@ -62,11 +72,14 @@ ASK_MODEL_NAME=qwen3-vl-plus
 ASK_MODEL_FAMILY=qwen-vl
 ```
 
-`ASK_MODEL_FAMILY` 决定视觉坐标的解析策略；未登记的模型家族可用
-`omnipilot doctor --probe-family` 探测。
+`ASK_MODEL_FAMILY` 决定视觉坐标的解析策略；未登记的模型家族可用 `omnipilot doctor --probe-family` 探测。
 
-运行产物统一写入 `<ASK_HOME>/<日期>/<实例>/`，`ASK_HOME` 默认 `/opt/omni-pilot`
-（Windows 为 `C:/opt/omni-pilot`）；`ASK_WORKSPACE` 可将实例目录固定在指定路径（CI 用）。
+| 变量 | 说明 |
+|---|---|
+| `ASK_HOME` | 运行产物根目录，默认 `/opt/omni-pilot`（Windows 为 `C:/opt/omni-pilot`） |
+| `ASK_WORKSPACE` | 将实例目录固定在指定路径（CI 用） |
+| `ASK_ACTION_SHOT` | 动作后截图开关，`1` / `0` 覆盖平台默认值 |
+
 `.env` 查找链：当前目录 → 仓库根。
 
 ## 快速开始
@@ -85,8 +98,7 @@ omnipilot ask "当前屏幕上是什么页面？"
 omnipilot do "打开应用，进入热榜，把前三条标题存入数据集 hotlist"
 ```
 
-执行完成后，报告位于 `<ASK_HOME>/<日期>/<实例>/report/<runId>/index.html`。
-查看器为三栏布局（步骤列表、设备回放、步骤详情），包含总览仪表盘与逐步结果归因。
+执行完成后，报告位于 `<ASK_HOME>/<日期>/<实例>/report/<runId>/index.html`，为三栏布局（步骤列表、设备回放、步骤详情），包含总览仪表盘与逐步结果归因。
 
 ## 用例示例
 
@@ -102,13 +114,14 @@ steps:
   - aiAssert: 数据集 hotlist 中至少有 3 条记录且每条标题文本非空
 ```
 
-- `ai` / `aiAct`：由 agent 自主决策的步骤。
-- `aiTap` / `aiInput` / `aiScroll` / `aiWaitFor` 等：引擎直接执行，不产生模型往返。
-- `aiQuery` + `name`：查询或提取结果并写入数据集。
-- `aiAssert`：基于当前屏幕可见元素做判定。
+| 步骤 | 说明 |
+|---|---|
+| `ai` / `aiAct` | 由 agent 自主决策的步骤 |
+| `aiTap` / `aiInput` / `aiScroll` / `aiWaitFor` 等 | 引擎直接执行，不产生模型往返 |
+| `aiQuery` + `name` | 查询或提取结果并写入数据集 |
+| `aiAssert` | 基于当前屏幕可见元素做判定 |
 
-完整步骤命令与 selector 语法见 [cases/README.md](./cases/README.md)；
-仓库内提供 17 份公开示例（Android 12 份、Web 5 份）。
+完整步骤命令与 selector 语法见 [cases/README.md](./cases/README.md)；仓库内提供 17 份公开示例（Android 12 份、Web 5 份）。
 
 ## 命令行
 
@@ -122,11 +135,18 @@ steps:
 | `doctor` | 环境自检（`--device` / `--model` / `--cache-report <run.json>`） |
 | `mcp list / check / call` | MCP 工具管理 |
 
-全局参数：`--device <serial>`、`--platform <name>`（`android` / `web` / `miniprogram` / `wmpf`）、
-`--model-url/-key/-name/-family`、`--prompt/-prompt-file/-prompt-mode`、`--vlm-locate`、`--yes`、
-`--timeout <sec>`、`--fresh-locate`、`--json`、`--quiet`、`--keep/-fresh/-continue/-session <file>`、`--keep-data`。
+**全局参数**
 
-退出码：`0` 通过，`1` 用例断言失败，`2` 环境或配置错误，`3` ask 未得到回答。
+`--device <serial>`、`--platform <name>`（`android` / `web` / `miniprogram` / `wmpf`）、`--model-url/-key/-name/-family`、`--prompt/-prompt-file/-prompt-mode`、`--vlm-locate`、`--yes`、`--timeout <sec>`、`--fresh-locate`、`--json`、`--quiet`、`--keep/-fresh/-continue/-session <file>`、`--keep-data`
+
+**退出码**
+
+| 退出码 | 含义 |
+|:---:|---|
+| `0` | 通过 |
+| `1` | 用例断言失败 |
+| `2` | 环境或配置错误 |
+| `3` | ask 未得到回答 |
 
 ## 工作区与目录结构
 
@@ -144,7 +164,7 @@ steps:
 └── family-probe.json   模型家族坐标探测缓存
 ```
 
-源码树：
+**源码树**
 
 ```
 bin/ask.js              CLI 入口
@@ -161,24 +181,20 @@ scripts/                文档预览与校验等构建脚本
 
 ## 能力边界
 
-- **弱网档位（net_profile）**：依赖设备侧 `/system/bin/net` 脚本（redroid 镜像自带）。
-  缺失时返回 `ok=false`，报告中的网络时间线为空。
+- **弱网档位（net_profile）**：依赖设备侧 `/system/bin/net` 脚本（redroid 镜像自带）。缺失时返回 `ok=false`，报告中的网络时间线为空。
 - **uia2 快通道**：依赖设备预装 Appium uiautomator2 server；缺失时自动降级 legacy dump 通道。
 - **Android 多机并发（--parallel）**：已实现，尚未在多机环境完整验证，设备农场接入前建议小规模验证。
-- **小程序**：只 attach 已手动开放调试的开发者工具，不自动启动或关闭 IDE；单项目严格串行，
-  不同 CDP 端点才形成独立 runtime。
-- **Web**：以 Chromium 为主，viewport 固定 1280×800。暂不支持 `tapEachRow` Web 版、弱网档位、
-  Firefox / WebKit、`--cdp` 接管既有 Chrome 与多 context 并发（`--cdp` 入口已保留）。
-- **WMPF**：依赖第三方调试器注入 PC 微信进程并代理 CDP；小程序由外部
-  `wmpfctl launch <AppID>` 拉起，用例内不写 `launch` / `terminate`；不支持横向滚动与弱网档位；
-  `read` 的 `data=` 不接 appservice 逻辑层；`key` 仅支持 back / enter / home。
+- **小程序**：只 attach 已手动开放调试的开发者工具，不自动启动或关闭 IDE；单项目严格串行，不同 CDP 端点才形成独立 runtime。
+- **Web**：以 Chromium 为主，viewport 固定 1280×800。暂不支持 `tapEachRow` Web 版、弱网档位、Firefox / WebKit、`--cdp` 接管既有 Chrome 与多 context 并发（`--cdp` 入口已保留）。
+- **WMPF**：依赖第三方调试器注入 PC 微信进程并代理 CDP；小程序由外部 `wmpfctl launch <AppID>` 拉起，用例内不写 `launch` / `terminate`；不支持横向滚动与弱网档位；`read` 的 `data=` 不接 appservice 逻辑层；`key` 仅支持 back / enter / home。
 
 ## 文档
 
-- [cases/README.md](./cases/README.md)：步骤命令表、selector 语法、外部框架兼容
-- [report/CONTRACT.md](./report/CONTRACT.md)：报告系统契约（run.json → dump → HTML）
-- `cases/`：17 份公开示例（Android 12 份、Web 5 份）
-- `docs/`：本地知识库（设计稿、开发契约、验证报告，不入库）
+- [cases/README.md](./cases/README.md) — 步骤命令表、selector 语法、外部框架兼容
+- [report/CONTRACT.md](./report/CONTRACT.md) — 报告系统契约（run.json → dump → HTML）
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — 提交 PR 与分支保护说明
+- `cases/` — 17 份公开示例（Android 12 份、Web 5 份）
+- `docs/` — 本地知识库（设计稿、开发契约、验证报告，不入库）
 
 ## 许可
 
@@ -186,6 +202,8 @@ scripts/                文档预览与校验等构建脚本
 
 ---
 
-构建于 [Pi](https://github.com/earendil-works/pi)（agent 底座）、
-[Appium uiautomator2](https://github.com/appium/appium-uiautomator2-server)（树抓取快通道）、
-[MCP](https://github.com/modelcontextprotocol)（工具桥接协议）。
+<div align="center">
+
+构建于 [Pi](https://github.com/earendil-works/pi)（agent 底座）、[Appium uiautomator2](https://github.com/appium/appium-uiautomator2-server)（树抓取快通道）、[MCP](https://github.com/modelcontextprotocol)（工具桥接协议）
+
+</div>
