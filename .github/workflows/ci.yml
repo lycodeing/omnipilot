@@ -5,20 +5,106 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # 必需状态检查「test」固定由本 job（默认分支的工作流定义）产出。
+  # 逻辑放在 scripts/ci-gate.mjs：门禁校验（.github/** 未被 PR 修改、审批条件）与测试同 job 内判定，
+  # 未通过时本 job 直接失败，无法被「删掉某个检查」或「改工作流逻辑」绕过。
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: |
             package-lock.json
             report/viewer/package-lock.json
+      - name: Gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: node scripts/ci-gate.mjs
       - run: npm ci
       - run: npm --prefix report/viewer ci
       # viewer/dist 是 gitignore 的构建产物；不构建则 loadShell 用例恒被跳过
       - run: npm --prefix report/viewer run build
       - run: npm test
+
+  # 必需状态检查「approval-policy」固定由本 job（默认分支的工作流定义）产出。
+  # 门禁文件本身是校验对象，故审批判定逻辑内联在此，不依赖 PR 可修改的脚本。
+  # 不提供独立 workflow：同名检查的并发组会互相取消，导致检查状态在轮次之间闪烁。
+  approval-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+
+          const EFFECTIVE = ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'];
+          const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' });
+          const apiPages = (path) => {
+            const raw = JSON.parse(gh('api', '--paginate', '--slurp', path));
+            return Array.isArray(raw[0]) ? raw.flat() : raw;
+          };
+
+          const owner = String(process.env.OWNER ?? '').toLowerCase();
+          const repo = process.env.REPO;
+          let pass = false;
+          if (process.env.NUMBER) {
+            const author = gh('api', `repos/${repo}/pulls/${process.env.NUMBER}`, '--jq', '.user.login').trim();
+            if (author.toLowerCase() === owner) {
+              console.log(`✓ PR 由仓库所有者（${author}）发起，视为作者同意`);
+              pass = true;
+            } else {
+              const reviews = apiPages(`repos/${repo}/pulls/${process.env.NUMBER}/reviews`)
+                .filter((r) => r?.user?.login && EFFECTIVE.includes(r.state))
+                .sort((a, b) => String(a.submitted_at ?? '').localeCompare(String(b.submitted_at ?? '')));
+              const latest = new Map();
+              for (const r of reviews) latest.set(r.user.login.toLowerCase(), { login: r.user.login, state: r.state, assoc: String(r.author_association ?? '').toUpperCase() });
+              let members = null;
+              try {
+                members = new Set(apiPages(`repos/${repo}/collaborators?per_page=100&affiliation=all`)
+                  .filter((u) => u?.permissions && (u.permissions.admin || u.permissions.maintain || u.permissions.push))
+                  .map((u) => String(u.login).toLowerCase()));
+              } catch { /* 回退 author_association */ }
+              const isMember = (e) => e.login.toLowerCase() === owner
+                || (members ? members.has(e.login.toLowerCase()) : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(e.assoc));
+              const approved = [...latest.values()]
+                .filter((e) => e.state === 'APPROVED' && e.login.toLowerCase() !== author.toLowerCase() && isMember(e))
+                .map((e) => e.login);
+              if (approved.some((l) => l.toLowerCase() === owner)) {
+                console.log(`✓ 仓库所有者（${approved.find((l) => l.toLowerCase() === owner)}）已批准`);
+                pass = true;
+              } else if (approved.length >= 2) {
+                console.log(`✓ 已有 ${approved.length} 名有写权限的仓库成员批准（${approved.join('、')}）`);
+                pass = true;
+              } else {
+                const detail = approved.length ? `当前有效批准：${approved.join('、')}（还需 1 名成员，或仓库所有者批准）` : '当前无有效批准';
+                console.log(`::error::PR 审批门禁未通过：需要仓库所有者批准，或至少 2 名有写权限的仓库成员批准；${detail}`);
+              }
+            }
+          }
+          if (!pass) process.exit(1);
+          JS
