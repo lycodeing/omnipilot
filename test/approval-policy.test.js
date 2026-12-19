@@ -1,8 +1,9 @@
-// PR 审批门禁（.github/scripts/approval-policy.mjs）逻辑测试：
-// 通过条件为「作者（仓库所有者）发起 / 仓库所有者批准 / 2 名有写权限成员批准」任一满足。
+// 门禁逻辑测试：scripts/ci-gate.mjs（CI 中执行）与 .github/scripts/approval-policy.mjs 两条实现须一致。
+// 通过条件为「PR 作者（仓库所有者）发起 / 仓库所有者批准 / 2 名有写权限成员批准」任一满足。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateApprovalPolicy, latestReviewStates } from '../.github/scripts/approval-policy.mjs';
+import { evaluateApprovalPolicy, latestReviewStates, hasProtectedChanges, PROTECTED_PATHS } from '../scripts/ci-gate.mjs';
+import { evaluateApprovalPolicy as evaluateLegacy } from '../.github/scripts/approval-policy.mjs';
 
 const review = (login, state, { at = '2026-12-20T00:00:00Z', association = 'COLLABORATOR' } = {}) => ({
   user: { login }, state, submitted_at: at, author_association: association,
@@ -55,16 +56,14 @@ test('门禁：PR 作者本人的批准不计入', () => {
 });
 
 test('门禁：collaborators 接口不可用时退回 author_association 判定成员', () => {
-  const pass = evaluateApprovalPolicy({
+  assert.equal(evaluateApprovalPolicy({
     owner: 'lycodeing', prAuthor: 'alice', members: null,
-    reviews: [review('bob', 'APPROVED', { association: 'COLLABORATOR' }), review('carol', 'APPROVED', { association: 'COLLABORATOR' })],
-  });
-  assert.equal(pass.pass, true);
-  const fail = evaluateApprovalPolicy({
+    reviews: [review('bob', 'APPROVED'), review('carol', 'APPROVED')],
+  }).pass, true);
+  assert.equal(evaluateApprovalPolicy({
     owner: 'lycodeing', prAuthor: 'alice', members: null,
-    reviews: [review('bob', 'APPROVED', { association: 'COLLABORATOR' }), review('ext', 'APPROVED', { association: 'CONTRIBUTOR' })],
-  });
-  assert.equal(fail.pass, false, '外部贡献者的批准不计数');
+    reviews: [review('bob', 'APPROVED'), review('ext', 'APPROVED', { association: 'CONTRIBUTOR' })],
+  }).pass, false, '外部贡献者的批准不计数');
 });
 
 test('latestReviewStates：按提交时间取每人最新有效状态', () => {
@@ -73,4 +72,28 @@ test('latestReviewStates：按提交时间取每人最新有效状态', () => {
     review('bob', 'CHANGES_REQUESTED', { at: '2026-12-20T01:00:00Z' }),
   ]);
   assert.equal(latest.get('bob').state, 'APPROVED');
+});
+
+test('门禁：CI 实现与保留的脚本实现判定一致', () => {
+  const cases = [
+    { reviews: [] },
+    { reviews: [review('lycodeing', 'APPROVED')] },
+    { reviews: [review('bob', 'APPROVED'), review('carol', 'APPROVED')] },
+    { reviews: [review('bob', 'APPROVED'), review('bob', 'CHANGES_REQUESTED', { at: '2026-12-20T03:00:00Z' })] },
+    { reviews: [review('alice', 'APPROVED')], members: null },
+  ];
+  for (const c of cases) {
+    const a = evaluate(c).pass;
+    const b = evaluateLegacy({ owner: 'lycodeing', prAuthor: 'alice', members: ['alice', 'bob', 'carol'], ...c }).pass;
+    assert.equal(a, b, `判定不一致：${JSON.stringify(c)}`);
+  }
+});
+
+test('受保护文件识别：.github/**、门禁脚本与门禁测试', () => {
+  assert.deepEqual(hasProtectedChanges(['README.md', 'src/a.js']), []);
+  assert.deepEqual(hasProtectedChanges(['.github/workflows/ci.yml']), ['.github/workflows/ci.yml']);
+  assert.deepEqual(hasProtectedChanges(['scripts/ci-gate.mjs']), ['scripts/ci-gate.mjs']);
+  assert.deepEqual(hasProtectedChanges(['test/approval-policy.test.js']), ['test/approval-policy.test.js']);
+  assert.deepEqual(hasProtectedChanges(['scripts/ci-gate.mjs.bak']), [], '只精确匹配门禁脚本本身');
+  assert.ok(PROTECTED_PATHS.includes('.github/'));
 });
