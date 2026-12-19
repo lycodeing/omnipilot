@@ -6,8 +6,11 @@ import { isZeroAreaBounds } from '../uitree.js';
 
 export const YADB_REMOTE = '/data/local/tmp/yadb';
 
+// 本文件在 src/device/android/ 下：到包根（仓库根）的 vendor/ 要退三层。
+// 退两层会解析成 src/vendor/yadb——文件不存在，首次推送必失败；设备上没有预置 yadb 时
+// Android 中文输入静默失败（设备层集成用例实测复现：ok:false / readBack:null）。
 function defaultLocalPath() {
-  return fileURLToPath(new URL('../../vendor/yadb', import.meta.url));
+  return fileURLToPath(new URL('../../../vendor/yadb', import.meta.url));
 }
 
 // 单引号包裹；文本含单引号时按 '\'' 转义（§5.4.5 要点 5）

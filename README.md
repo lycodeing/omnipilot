@@ -11,7 +11,7 @@
 
 ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Android_%E2%9C%85_%7C_Web_%E2%9C%85_%7C_%E5%B0%8F%E7%A8%8B%E5%BA%8F_%F0%9F%9A%A7_%7C_WMPF_%F0%9F%9A%A7_%7C_iOS_%F0%9F%93%8B-00a8f0?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-1570_%7C_0_fail-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-1572_%7C_0_fail-brightgreen?style=flat-square)
 ![Agent](https://img.shields.io/badge/agent-Pi_SDK_1.6-8a2be2?style=flat-square)
 
 </div>
@@ -127,7 +127,7 @@ busy 页面（WebView 模态态）下 uia2 快通道 157-958ms 出树，对比 l
 
 | 端到端耗时 | 断言通过率 | 逐题作答 | 单元测试 |
 |:---:|:---:|:---:|:---:|
-| **302s** <sub>（优化前 468s）</sub> | **8/8** | **666ms/行** <sub>（0 模型往返）</sub> | **1570 项 / 0 fail** |
+| **302s** <sub>（优化前 468s）</sub> | **8/8** | **666ms/行** <sub>（0 模型往返）</sub> | **1572 项 / 0 fail** |
 
 **系统弹窗自愈** — 权限授权/安装器/ANR 弹窗自动侦测关闭（locale 文案包 zh/en，窗口结构锚定防误判），
 不计入用例步骤、不打断流程。
@@ -250,7 +250,7 @@ scripts/                文档预览/校验等构建脚本
 ## 🧪 测试
 
 ```bash
-npm test              # node --test，1570 项；需真机/真浏览器的用例自动 skip（ASK_TEST_DEVICE=1 / ASK_TEST_WEB=1 开启）
+npm test              # node --test，1572 项；需真机/真浏览器的用例自动 skip（ASK_TEST_DEVICE=1 / ASK_TEST_WEB=1 开启）
 npm run docs:check    # 校验本地知识库 mermaid 图表可渲染
 npm run docs:drift    # 文档对账（工具数/lint 规则数/底座版本/契约路径）
 ```
