@@ -1063,3 +1063,59 @@ test('final：未命中 final 的 aiQuery 仍按原逻辑催报（不误伤）',
   assert.equal(session.calls.length, 2, '没有 final 命中时照常催报一轮');
   assert.equal(session.calls[1].text, '不要再调用工具。用一句话报告你刚才查询/提取到的结果。');
 });
+
+// —— 第 8 项：步骤开始的附图复用最近一次观察（足够新才复用）——
+test('步首附图复用：上一步刚附过画面（≤1.5s）→ 直接复用，不再截屏', async (t) => {
+  const caseObj = { name: 'reuse-shot', steps: [{ type: 'ai', text: '点开热榜' }] };
+  let caps = 0;
+  const device = fakeDevice({ screencap: async () => { caps++; return { buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } }; } });
+  const { ctx, recorder, gov, toolMap } = setup(t, { device, caseObj });
+  ctx.lastObservation = { data: 'TEFUTA9CU0VS', mimeType: 'image/jpeg', at: Date.now() };
+  const session = recordingSession({ answers: ['已点开'] });
+  await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(caps, 0, '复用了最近一次观察：步骤开始不再截屏');
+  assert.equal(session.calls[0].images[0].data, 'TEFUTA9CU0VS', '附的是那张观察图');
+});
+
+test('步首附图复用：观察图已过期（>1.5s）→ 重新截屏取新图；aiAssert 永不复用', async (t) => {
+  const staleCase = { name: 'stale-shot', steps: [{ type: 'ai', text: '点开热榜' }] };
+  let caps = 0;
+  const device = fakeDevice({ screencap: async () => { caps++; return { buffer: makeTestPng(64, 128, [10, 20, 30]), size: { w: 64, h: 128 } }; } });
+  const s1 = setup(t, { device, caseObj: staleCase });
+  s1.ctx.lastObservation = { data: 'TEFUTA9CU0VS', mimeType: 'image/jpeg', at: Date.now() - 5000 };
+  const session = recordingSession({ answers: ['已点开'] });
+  await runCaseLoop({ ctx: s1.ctx, session, recorder: s1.recorder, toolMap: s1.toolMap, gov: s1.gov, flags: { yes: true, quiet: true }, caseObj: staleCase, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(caps, 1, '过期观察图不复用：重新截屏');
+  assert.notEqual(session.calls[0].images[0].data, 'TEFUTA9CU0VS');
+  // aiAssert：判定输入图必须当场截（证据要准），即使刚有观察图也重新截
+  let assertCaps = 0;
+  const device2 = fakeDevice({ screencap: async () => { assertCaps++; return { buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } }; } });
+  const assertCase = { name: 'assert-shot', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const s2 = setup(t, { device: device2, caseObj: assertCase });
+  s2.ctx.lastObservation = { data: 'TEFUTA9CU0VS', mimeType: 'image/jpeg', at: Date.now() };
+  const session2 = recordingSession({ answers: ['{"passed":true,"reason":"可见"}'] });
+  await runCaseLoop({ ctx: s2.ctx, session: session2, recorder: s2.recorder, toolMap: s2.toolMap, gov: s2.gov, flags: { yes: true, quiet: true }, caseObj: assertCase, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.ok(assertCaps >= 1, 'aiAssert 当场截屏，不复用观察图');
+  assert.notEqual(session2.calls[0].images[0].data, 'TEFUTA9CU0VS');
+});
+
+// —— 第 9 项：断言输入图发给模型的那份用压缩率更高的格式，入档仍是 PNG ——
+test('断言附图：发给模型的是 JPEG（噪点画面），入档的仍是可解码的 PNG', async (t) => {
+  // 噪点画面：PNG 明显大于 JPEG，压缩器按体积选 JPEG；纯色小图 PNG 更小会保持 PNG（正常）
+  const w = 120; const h = 90; const rgba = Buffer.alloc(w * h * 4); let seed = 7;
+  for (let i = 0; i < w * h; i++) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; rgba[i * 4] = seed & 255; rgba[i * 4 + 1] = (seed >> 8) & 255; rgba[i * 4 + 2] = (seed >> 16) & 255; rgba[i * 4 + 3] = 255; }
+  const noisy = encodePng(w, h, rgba, 6);
+  const device = fakeDevice({ screencap: async () => ({ buffer: noisy, size: { w, h } }) });
+  const caseObj = { name: 'assert-jpeg', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { device, caseObj });
+  const session = recordingSession({ answers: ['{"passed":true,"reason":"可见"}'] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls[0].images[0].mimeType, 'image/jpeg', '断言输入图给模型用 JPEG');
+  const doc = await recorder.finish('pass');
+  const shotRel = doc.assertions[0].screenshotId || doc.assertions[0].screenshot;
+  assert.ok(shotRel, '断言证据图已入档');
+  const saved = fs.readFileSync(path.isAbsolute(shotRel) ? shotRel : path.join(recorder.dir, shotRel));
+  assert.deepEqual([...saved.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], '入档仍是 PNG（可解码、可遮罩）');
+  assert.doesNotThrow(() => decodePng(saved));
+});

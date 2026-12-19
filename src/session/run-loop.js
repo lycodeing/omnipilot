@@ -51,6 +51,8 @@ const NON_IDEMPOTENT = new Set(['data_store', 'net_profile', 'terminate', 'secre
 const DEFAULT_CONTEXT_KEEP_STEPS = 3;
 // 历史截图默认保留张数（--keep-images 未声明或非法时）
 const DEFAULT_KEEP_IMAGES = 3;
+// 步骤开始的附图可复用最近一次观察（动作后附图）的新鲜窗口：超过这个年龄可能页面已变，重新截
+const OBSERVATION_REUSE_MS = 1500;
 // 旧工具结果截断：只保留最近 1 条完整（当前步所需），更早截断为摘要
 const TOOL_RESULT_KEEP_RECENT = 1;
 // 旧工具结果摘要保留字符数
@@ -759,11 +761,17 @@ async function buildAssertInputs({ stepText, device, ctx }) {
   // JPEG 无法像素改写，宁可体积大些也不让密码区原色进报告。
   let assertShotBuffer = null;
   let foregroundNote = '';
-  const assertShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
-  if (assertShot) {
-    assertShotBuffer = assertShot.buffer;
-    promptImages = [{ type: 'image', data: assertShot.data, mimeType: assertShot.mimeType }];
-  }
+  // 只截一次：PNG 版留作证据（落盘前要按缓存树 password 节点像素级遮罩，redactScreenshot
+  // 只解 PNG）；发给模型的那份用压缩器按体积选格式（噪点画面 JPEG 比 PNG 小一个量级，实测断言
+  // 请求里的 PNG 单张 ~240KB、JPEG ~56KB）。
+  try {
+    const { compressForContext } = await import('../image/png.js');
+    const rawShot = await device.screencap();
+    const pngShot = await compressForContext(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+    assertShotBuffer = pngShot.buffer;
+    const modelShot = await compressForContext(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+    promptImages = [{ type: 'image', data: modelShot.buffer.toString('base64'), mimeType: modelShot.mimeType }];
+  } catch { /* 截图/压缩失败：保持无图（与 captureCompressedScreen 吞错返回 null 同口径） */ }
   try {
     const foreground = await device.foreground();
     if (foreground?.package) {
@@ -942,7 +950,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     nudges = nudgeRound + 1;
     let nudgeImages = [];
     if (nudgeRound >= 1) {
-      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
       if (nudgeShot) nudgeImages = [{ type: 'image', data: nudgeShot.data, mimeType: nudgeShot.mimeType }];
     }
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
@@ -953,7 +961,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     // 会话催答耗尽仍空（长上下文空响应）：无状态单发 chat 兜底判定
     nudges++; // 兜底也是一次催答，计入轮数
     try {
-      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
       const fallbackImages = fallbackShot ? [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] : [];
       currentAnswer = await ctx.chat(
         `【断言】${stepText}
@@ -1115,8 +1123,16 @@ async function buildStepInputs({ step, stepText, device, ctx }) {
     ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」）`
     : stepText;
   let promptImages = [];
-  const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-  if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
+  // 复用最近一次观察（动作后附图，见 tools/index.js withObservation）：上一步最后一个工具刚附过
+  // 画面且足够新（≤ OBSERVATION_REUSE_MS，通常发生在 final 提前结束后紧接着的下一步）就直接用，
+  // 不再截屏；超过这个年龄可能页面已变，仍重新截。
+  const lastObs = ctx.lastObservation;
+  if (lastObs && Number.isFinite(lastObs.at) && Date.now() - lastObs.at <= OBSERVATION_REUSE_MS) {
+    promptImages = [{ type: 'image', data: lastObs.data, mimeType: lastObs.mimeType }];
+  } else {
+    const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+    if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
+  }
   return { promptText, promptImages, assertShotBuffer: null, datasetFacts: null };
 }
 
