@@ -200,6 +200,10 @@ function mapStepToTask(step, { preset, screenshots }) {
       start: step.startedAt ?? 0,
       end: (step.startedAt ?? 0) + (step.durationMs ?? 0),
       durationMs: step.durationMs ?? 0,
+      // 模型往返耗时（可选）：>0 才落键，旧 run.json 的 timing 形状不变。
+      // modelOutsideMs：其中发生在本步计时窗口之外的部分（不计入 durationMs）
+      ...(Number(step.modelMs) > 0 ? { modelMs: Number(step.modelMs) } : {}),
+      ...(Number(step.modelOutsideMs) > 0 ? { modelOutsideMs: Number(step.modelOutsideMs) } : {}),
     },
   };
   const param = paramOf(step);
@@ -250,6 +254,8 @@ export function buildDump(runJson, opts = {}) {
   if (Array.isArray(run.engineLog)) dump.engineLog = run.engineLog;
   // 用例身份快照：可选字段，旧 run.json 无该键时不落（viewer 不消费即天然兼容）。
   if (run.caseSnapshot != null) dump.caseSnapshot = run.caseSnapshot;
+  // 模型往返总账：可选字段，旧 run.json 无该键时不落（viewer 耗时分析消费）。
+  if (run.modelStats != null) dump.modelStats = run.modelStats;
   return dump;
 }
 

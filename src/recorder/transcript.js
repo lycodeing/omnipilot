@@ -80,3 +80,28 @@ export function subscribeAgentTranscript(session, writer, ctx = {}) {
   });
   return unsubscribe;
 }
+
+/**
+ * 订阅 agent session 事件，把每轮模型往返的耗时记入 recorder（报告「模型往返」的数据源）。
+ * AssistantMessage.durationMs 由 SDK 用单调时钟从请求开始计到响应结束；content 里的
+ * toolCall 个数用于归属——带工具调用的轮次是模型「决定下一步动作」的时间（规则见
+ * RunRecorder.recordModelTurn）。
+ * 与 subscribeAgentTranscript 相互独立：transcript 只是排查产物（可能不落盘、涉密时还会被删），
+ * 记账只要有 recorder 就要接。session 不可订阅或 recorder 无此方法时为空操作。
+ * @param {object} session - AgentSession 实例（需有 subscribe 方法）
+ * @param {object} recorder - RunRecorder 实例
+ * @returns {() => void} unsubscribe 函数
+ */
+export function subscribeModelTurns(session, recorder) {
+  if (!session || typeof session.subscribe !== 'function' || typeof recorder?.recordModelTurn !== 'function') return () => {};
+  return session.subscribe((event) => {
+    try {
+      if (event?.type !== 'message_end') return;
+      const msg = event.message;
+      if (!msg || msg.role !== 'assistant') return;
+      const toolCalls = (Array.isArray(msg.content) ? msg.content : [])
+        .filter((c) => c && c.type === 'toolCall').length;
+      recorder.recordModelTurn({ durationMs: msg.durationMs, toolCalls });
+    } catch { /* 记账失败不阻断 agent 循环 */ }
+  });
+}

@@ -13,6 +13,7 @@ function emptyMeta() {
     modelBriefs: [],
     durationMs: null,
     status: '',
+    modelStats: null, // 模型往返总账（可选字段，旧报告为 null）
   }
 }
 
@@ -97,6 +98,9 @@ export function parseReportDocument(doc = document) {
     if (Array.isArray(dump.modelBriefs)) meta.modelBriefs = dump.modelBriefs
     if (Number.isFinite(dump.durationMs)) meta.durationMs = dump.durationMs
     if (isStr(dump.status)) meta.status = dump.status
+    if (dump.modelStats && typeof dump.modelStats === 'object' && !Array.isArray(dump.modelStats)) {
+      meta.modelStats = dump.modelStats
+    }
     if (dump.screenshots && typeof dump.screenshots === 'object' && !Array.isArray(dump.screenshots)) {
       for (const [id, src] of Object.entries(dump.screenshots)) {
         // single-html 为 "" 占位（真图在 ask-image 标签）；assets 模式为相对路径

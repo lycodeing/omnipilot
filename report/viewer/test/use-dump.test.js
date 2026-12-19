@@ -41,6 +41,18 @@ test('parseReportDocument：解析 dump 的 executions 与 meta', () => {
   assert.equal(r.executions[0].tasks[0].type, 'tap')
 })
 
+test('parseReportDocument：modelStats 有值则进 meta，缺省为 null', () => {
+  const stats = { turns: 24, totalMs: 62808, maxMs: 4903 }
+  const r = parseReportDocument(makeDoc({
+    dumps: [{ groupId: 'g1', json: JSON.stringify({ groupName: '巡检', modelStats: stats, executions: [{ tasks: [] }] }) }],
+  }))
+  assert.deepEqual(r.meta.modelStats, stats)
+  const legacy = parseReportDocument(makeDoc({
+    dumps: [{ groupId: 'g1', json: JSON.stringify({ groupName: '旧', executions: [{ tasks: [] }] }) }],
+  }))
+  assert.equal(legacy.meta.modelStats, null)
+})
+
 test('parseReportDocument：同 group 去重保最新', () => {
   const doc = makeDoc({
     dumps: [

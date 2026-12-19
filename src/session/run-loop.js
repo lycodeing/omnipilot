@@ -980,13 +980,12 @@ async function nudgeQueryReport({ step, session, recorder, stepsBefore, foldForG
 }
 
 /**
- * aiAssert 判定与记账：除 assertions[] 外补 startStep/end + 终态取证截图，
- * 让耗时、终态截图、催答轮数在 steps[]/报告时间线可见。判定输入截图独立落盘：
- * assertIndex 用判定前已记账的断言数，文件名 assert-<i>.png。
- * evidenceSource：注入了数据集事实 → dataset 口径；否则屏幕口径。
+ * aiAssert 判定落账：对 runAgentStep 开头开记的记账步收口（判定结果 + 终态取证截图），
+ * 并写 assertions[]。判定输入截图独立落盘：assertIndex 用判定前已记账的断言数，
+ * 文件名 assert-<i>.png。evidenceSource：注入了数据集事实 → dataset 口径；否则屏幕口径。
+ * 记账步由调用方开（覆盖判定输入截图、模型判定、催答兜底的全程），这里只负责收口。
  */
-async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, datasetFacts, assertNudges, ctx, recorder, attachStepShot }) {
-  const handle = recorder.startStep('aiAssert', stepText.slice(0, STEP_TITLE_MAX_CHARS));
+async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, datasetFacts, assertNudges, ctx, recorder, attachStepShot, handle }) {
   const { parseVerdict } = await import('../tools/ai.js');
   const verdict = parseVerdict(answer);
   handle.end({ result: verdict.passed ? 'ok' : 'failed', error: verdict.passed ? null : verdict.reason, thought: answer });
@@ -1176,31 +1175,47 @@ async function settleAgentAnswer({ step, stepText, answer, promptText, promptIma
  */
 async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) {
   const { ctx, device, session, recorder, toolMap, planCache, flags, attachStepShot, planKeyOf, lastTool } = state;
-  const { promptText, promptImages, assertShotBuffer, datasetFacts } = await buildStepInputs({ step, stepText, device, ctx });
+  // aiAssert 的记账步从步骤开头开记：判定输入截图、模型判定、催答兜底都在计时窗口内
+  //（与 sleep/net/aiWaitFor 同口径）。此前等判定完成才 startStep，中间只包住同步的判定
+  // 文本解析，耗时恒为 0～1ms——实测 6 个断言在报告里合计显示 2ms。
+  // 正常路径在 recordAssertVerdict 收口；判定过程抛错时在 catch 里以 error 收口后原样抛出。
+  const assertHandle = step.type === 'aiAssert'
+    ? recorder.startStep('aiAssert', stepText.slice(0, STEP_TITLE_MAX_CHARS))
+    : null;
+  try {
+    const { promptText, promptImages, assertShotBuffer, datasetFacts } = await buildStepInputs({ step, stepText, device, ctx });
 
-  // —— 动作计划缓存回放（0 模型往返）——
-  const curPlanKey = (step.type === 'ai' || step.type === 'aiAct') ? planKeyOf(stepIndex, stepText) : null;
-  if (curPlanKey) {
-    const replayed = await replayPlanCache({ planCache, cacheKey: curPlanKey, stepIndex, toolMap, lastTool, recorder, flags, attachStepShot });
-    if (replayed) return engineFailed;
-  }
-  lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
-  const stepsBefore = recorder.stepCount;
-  await session.prompt(promptText, { images: promptImages });
-  const answer = lastAssistantText(session);
+    // —— 动作计划缓存回放（0 模型往返）——
+    const curPlanKey = (step.type === 'ai' || step.type === 'aiAct') ? planKeyOf(stepIndex, stepText) : null;
+    if (curPlanKey) {
+      const replayed = await replayPlanCache({ planCache, cacheKey: curPlanKey, stepIndex, toolMap, lastTool, recorder, flags, attachStepShot });
+      if (replayed) return engineFailed;
+    }
+    lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
+    const stepsBefore = recorder.stepCount;
+    await session.prompt(promptText, { images: promptImages });
+    const answer = lastAssistantText(session);
 
-  const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
-  if (settled.hallucinatedUnexecuted) {
-    // 伪调用未被纠偏 → 本步动作未发生：与「坐标步被拒」同口径，零断言用例也不能判 pass。
-    ctx.engineLog.push({ step: stepIndex, type: step.type, tool: 'hallucinated-tool-call', ok: false, error: '模型把工具调用写成文本，本步未执行任何工具（纠偏催促后仍无真实执行）' });
-    engineFailed = true;
+    const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
+    if (settled.hallucinatedUnexecuted) {
+      // 伪调用未被纠偏 → 本步动作未发生：与「坐标步被拒」同口径，零断言用例也不能判 pass。
+      ctx.engineLog.push({ step: stepIndex, type: step.type, tool: 'hallucinated-tool-call', ok: false, error: '模型把工具调用写成文本，本步未执行任何工具（纠偏催促后仍无真实执行）' });
+      engineFailed = true;
+    }
+    writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
+    ctx.lastThought = settled.answer;
+    if (assertHandle) {
+      await recordAssertVerdict({ step, stepText, answer: settled.answer, assertShotBuffer, datasetFacts, assertNudges: settled.assertNudges, ctx, recorder, attachStepShot, handle: assertHandle });
+    }
+    return engineFailed;
+  } catch (error) {
+    if (assertHandle) {
+      // 与工具记账包装同口径：失败步留 error 与原因。收口后 recordAssertVerdict 自身再抛错时
+      // 会走到重复收口，这里吞掉——那说明步骤已正常收口。
+      try { assertHandle.end({ result: 'error', error: String(error?.message ?? error), thought: ctx.lastThought ?? null }); } catch { /* 已收口 */ }
+    }
+    throw error;
   }
-  writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
-  ctx.lastThought = settled.answer;
-  if (step.type === 'aiAssert') {
-    await recordAssertVerdict({ step, stepText, answer: settled.answer, assertShotBuffer, datasetFacts, assertNudges: settled.assertNudges, ctx, recorder, attachStepShot });
-  }
-  return engineFailed;
 }
 
 /**

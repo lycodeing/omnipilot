@@ -47,6 +47,10 @@ function taskLines(task) {
   const out = [`### 任务 ${task?.taskId ?? '?'} · ${task?.type ?? '?'}`];
   out.push(`- 状态：${task?.status ?? '?'}`);
   if (task?.timing?.durationMs != null) out.push(`- 耗时：${task.timing.durationMs}ms`);
+  if (task?.timing?.modelMs != null) {
+    const outside = Number(task.timing.modelOutsideMs) || 0;
+    out.push(`- 模型往返：${task.timing.modelMs}ms${outside > 0 ? `（步骤计时外 ${outside}ms）` : ''}`);
+  }
   if (task?.thought) out.push(`- thought：${task.thought}`);
   if (task?.param != null) out.push(`- param：\`${JSON.stringify(task.param)}\``);
   if (task?.errorMessage) out.push(`- 错误：${task.errorMessage}`);
@@ -74,6 +78,9 @@ export function reportToMarkdown(dump) {
   if (d.device?.size) meta.push(`- 设备：${[d.device.model, d.device.size].filter(Boolean).join(' ')}`);
   if (Array.isArray(d.modelBriefs) && d.modelBriefs.length) {
     meta.push(`- 模型：${d.modelBriefs.map((m) => m?.name).filter(Boolean).join(', ')}`);
+  }
+  if (d.modelStats?.turns > 0) {
+    meta.push(`- 模型调用：${d.modelStats.turns} 次，合计 ${d.modelStats.totalMs}ms，最长 ${d.modelStats.maxMs}ms`);
   }
   if (meta.length) lines.push('', ...meta);
 

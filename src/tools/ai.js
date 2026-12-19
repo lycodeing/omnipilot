@@ -21,7 +21,7 @@ export function repairJson(text) {
   }
 }
 
-export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs = 60_000, transcriptWriter = null } = {}) {
+export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs = 60_000, transcriptWriter = null, recorder = null } = {}) {
   if (!url || !model) throw new Error('createChatClient 需要 url 与 model');
   let baseUrl = String(url);
   while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
@@ -29,6 +29,7 @@ export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs
   // reasoning：思考控制参数对象（由 coord/reasoning.js 按 family+端点翻译好），直接展开进请求体；
   // maxTokens：可选 max_tokens 上限；system：非空时覆盖默认 JSON 提示词。三者均不影响既有调用方。
   // transcriptWriter：可选落盘钩子，每次 HTTP 尝试（含重试）记一条完整交互；写入失败不阻断请求。
+  // recorder：可选记账钩子，每次 HTTP 尝试记一轮模型往返耗时（报告「模型往返」的数据源）。
   return async function chat(prompt, { system = SYSTEM_HINT, temperature = 0, maxRetries = 1, images = [], reasoning = null, maxTokens } = {}) {
     // images: base64 字符串（默认 PNG，向后兼容）或 { data, mimeType } 对象（压缩后 JPEG 用）
     const toPart = (img) => {
@@ -80,6 +81,10 @@ export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs
         });
       } catch { /* transcript 写入失败不阻断请求 */ }
     };
+    // 模型往返耗时记账：每次 HTTP 尝试（含失败重试）都是一次模型往返
+    const recordModelTurn = (attemptStartMs) => {
+      try { recorder?.recordModelTurn?.({ durationMs: Date.now() - attemptStartMs, toolCalls: 0 }); } catch { /* 记账失败不阻断请求 */ }
+    };
     let lastErr;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const attemptStartMs = Date.now();
@@ -96,11 +101,13 @@ export function createChatClient({ url, key, model, fetchImpl = fetch, timeoutMs
         if (!text) throw new Error('模型返回空内容');
         // 成功：记完整响应文本与 token 用量（网关未回 usage 时为 null）
         writeTranscriptEntry({ attempt, response: text, usage: data?.usage || null, error: null }, attemptStartMs);
+        recordModelTurn(attemptStartMs);
         return text;
       } catch (e) {
         lastErr = e;
         // 失败：每次尝试都记一条，error 填错误信息；重试链在文件里可完整回放
         writeTranscriptEntry({ attempt, response: null, usage: null, error: e.message }, attemptStartMs);
+        recordModelTurn(attemptStartMs);
       }
     }
     throw lastErr;
