@@ -1,4 +1,4 @@
-// 平台选择缝：当前 android/web/miniprogram；后续 iOS/桌面在此注册。
+// 平台选择缝：当前 android/web/miniprogram/wmpf；后续 iOS/桌面在此注册。
 import { androidPlatform } from './android.js';
 import { webPlatform } from './web.js';
 import { miniprogramPlatform } from './miniprogram.js';
