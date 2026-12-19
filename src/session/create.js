@@ -22,6 +22,9 @@ function packagedSkillPaths() {
   } catch { return []; } // 目录缺失不阻断（技能是增强项，非必需）
 }
 
+// 包内技能名（skills/*.md 的文件名）：资源加载器只保留这些技能
+export const PACKAGED_SKILL_NAMES = new Set(packagedSkillPaths().map((p) => path.basename(p, '.md')));
+
 // 运行上下文（§1.2，逐字遵守的字段：device/recorder/store/vars/opts/secretCalls；
 // 其余为会话层内部扩展：mcp/confirm/chat/vlm/runStartMs/currentStepIndex/assertions）
 export function createRunContext({ device, recorder, store, opts = {} } = {}) {
@@ -53,12 +56,19 @@ export function createRunContext({ device, recorder, store, opts = {} } = {}) {
   };
 }
 
-// 装配 Pi 会话：自定义工具 + 关内置工具 + 系统提示词覆盖（照 examples/sdk/03-custom-prompt.ts）
-// tools：可选的工具数组覆盖（ask 只读问答用白名单过滤后的子集）；缺省 buildTools(ctx)
-export async function createAskSession(ctx, { systemPrompt, sessionManager, model, modelRuntime, thinkingLevel = 'off', tools } = {}) {
-  const loader = new DefaultResourceLoader({
-    cwd: process.cwd(),
-    agentDir: getAgentDir(), // win32 上缺省会崩（normalizeWindowsShellPath 对 undefined 调 startsWith）
+// 装配 Pi 的资源加载器（cwd / agentDir 可注入，测试用临时目录搭编码助手环境验证加载边界）
+export function createAgentResourceLoader({ systemPrompt, cwd = process.cwd(), agentDir = getAgentDir() } = {}) {
+  return new DefaultResourceLoader({
+    cwd,
+    agentDir, // win32 上缺省会崩（normalizeWindowsShellPath 对 undefined 调 startsWith）
+    // 测试 agent 的提示词与工具面只由本包决定，不能随运行机器的编码助手环境变化。
+    // DefaultResourceLoader 是给编码助手用的，默认还会加载：全局/项目的 AGENTS.md（进
+    // <project_context>）、~/.agents/skills 等处的全局技能目录、settings.json 登记的扩展包
+    //（扩展会注册工具，实测全局扩展把 subagent 注册进了测试 agent）。实测系统提示词
+    // 52.8KB 里 46.6KB 来自这些——既拖慢每次请求，也把个人规则与本机路径发给模型网关。
+    noContextFiles: true,
+    noExtensions: true,
+    skillsOverride: (base) => ({ ...base, skills: base.skills.filter((skill) => PACKAGED_SKILL_NAMES.has(skill.name)) }),
     additionalSkillPaths: packagedSkillPaths(), // 包内技能随安装分发，不依赖 cwd/.pi/skills
     ...(systemPrompt
       ? {
@@ -68,6 +78,12 @@ export async function createAskSession(ctx, { systemPrompt, sessionManager, mode
         }
       : {}),
   });
+}
+
+// 装配 Pi 会话：自定义工具 + 关内置工具 + 系统提示词覆盖（照 examples/sdk/03-custom-prompt.ts）
+// tools：可选的工具数组覆盖（ask 只读问答用白名单过滤后的子集）；缺省 buildTools(ctx)
+export async function createAskSession(ctx, { systemPrompt, sessionManager, model, modelRuntime, thinkingLevel = 'off', tools } = {}) {
+  const loader = createAgentResourceLoader({ systemPrompt });
   await loader.reload();
 
   const { session } = await createAgentSession({
