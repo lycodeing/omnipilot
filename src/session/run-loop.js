@@ -1138,7 +1138,7 @@ async function buildStepInputs({ step, stepText, device, ctx }) {
     return buildAssertInputs({ stepText, device, ctx });
   }
   const promptText = (step.type === 'aiQuery' && step.name)
-    ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」）`
+    ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」；落库调用带 final: true——成功即结束本步，不必再回复）`
     : stepText;
   let promptImages = [];
   // 复用最近一次观察（动作后附图，见 tools/index.js withObservation）：上一步最后一个工具刚附过

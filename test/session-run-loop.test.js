@@ -597,7 +597,8 @@ test('特征：aiQuery 带 name 时 prompt 追加落库提示；无工具无文�
   const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
   const session = recordingSession({ answers: [] });
   await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
-  assert.ok(session.calls[0].text.includes('（把结果用 data_extract 或 data_store 落到数据集「hotlist」）'), 'aiQuery 落库提示');
+  assert.ok(session.calls[0].text.includes('（把结果用 data_extract 或 data_store 落到数据集「hotlist」'), 'aiQuery 落库提示');
+  assert.ok(session.calls[0].text.includes('final: true'), '落库提示带 final 约定');
   assert.ok(session.calls[1].text.includes('（随附当前屏幕截图；直接调用工具执行，不要只描述意图）'), '无工具调用的空轮走重试话术');
 });
 
