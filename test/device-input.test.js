@@ -1,6 +1,8 @@
 // yadb 输入（§5.4.5）：命令拼装 / 单引号转义 / 首推+chmod / keyboardClear→keyboard 序列
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Adb } from '../src/device/android/adb.js';
 import {
   shellQuote,
@@ -89,4 +91,21 @@ test('readTextAt：password 节点返回等长掩码串，不泄明文', () => {
   assert.equal(readTextAt([field, plain], [360, 1180]), '••••••', 'password 节点回读为与 text 等长的掩码');
   assert.equal(readTextAt([field, plain], [50, 150]), '普通文本', '非 password 节点行为不变');
   assert.equal(readTextAt([{ bounds: [0, 0, 10, 10], text: 'abc', password: true }], [900, 900]), null, '点外无节点仍返回 null');
+});
+
+// 默认本地路径必须落在包内 vendor/yadb：相对路径多退一层会解析成 src/vendor/yadb（不存在），
+// 自动推送永远失败——设备上没有预置 yadb 时，Android 中文输入静默失败（inputText 返回
+// ok:false / readBack:null；实测：删掉设备上的 yadb 后用例必失败，且跑完设备上仍无 yadb）。
+test('Yadb：默认本地路径落在包内 vendor/yadb（自动推送才有源可推）', () => {
+  const yadb = new Yadb({ shell: async () => '', push: async () => true });
+  assert.equal(fs.existsSync(yadb.localPath), true, `默认 yadb 本地路径不存在：${yadb.localPath}`);
+  assert.equal(path.basename(yadb.localPath), 'yadb');
+  assert.equal(path.basename(path.dirname(yadb.localPath)), 'vendor', '必须是仓库/包根的 vendor/yadb');
+});
+
+// yadb 二进制必须随包分发：files 缺 vendor/ 时安装后的包没有可推送的源，
+// 与上面的默认路径缺陷是同一条故障链（推送无源 / 推错路径都不行）。
+test('打包清单包含 vendor/（yadb 缺包则安装后中文输入不可用）', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(pkg.files.includes('vendor/'), 'package.json files 必须列出 vendor/');
 });

@@ -30,6 +30,7 @@
     "prompts/",
     "skills/",
     "cases/",
+    "vendor/",
     "mcp.json",
     ".env.example",
     "README.md"
