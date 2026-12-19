@@ -197,7 +197,7 @@ test('governor S5：历史含折叠摘要时，pruneStepHistory 只删最旧段�
   // stepCounts 按真实步消息 delta 记账：步1=3，步2/3/4 各 2（摘要不计）
   const r = gov.pruneStepHistory([3, 2, 2, 2], { keepSteps: 3, digest: 'DIGEST-S5' });
   assert.equal(r.changed, true);
-  assert.equal(r.removed, 2, '只删步1 残留的 2 条原文（tr 已被折叠删除，摘要不算步消息）');
+  assert.equal(r.removed, 1, '只删步1 残留的 1 条原文（toolCall 消息与 tr 已被折叠删除，摘要不算步消息）');
   const texts = sm.buildSessionProjection().messages
     .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
   assert.ok(!texts.includes('s1'), '最旧段已删除');
@@ -224,7 +224,7 @@ test('governor S5：多条折叠摘要累积时同样不多删（马拉松长 ru
   sm.appendMessage(u('s4')); sm.appendMessage(a('r4'));
   sm.appendMessage(u('s5')); sm.appendMessage(a('r5'));
   const r = gov.pruneStepHistory([3, 3, 2, 2, 2], { keepSteps: 3, digest: 'D2' });
-  assert.equal(r.removed, 4, '只删步1/步2 残留原文（各 2 条），两条摘要不得计入 keepFrom');
+  assert.equal(r.removed, 2, '只删步1/步2 残留原文（各 1 条），两条摘要不得计入 keepFrom');
   const texts = sm.buildSessionProjection().messages
     .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
   for (const t of ['s3', 'r3', 's4', 'r4', 's5', 'r5']) {
@@ -318,7 +318,7 @@ test('governor.pruneStepHistory：给了 threshold 时攒到阈值才折叠，�
 // 旧摘要把历史工具轮写成「[调用工具 tap {…}]」：模型会把这个渲染格式当调用语法照抄进正文
 //（实测一次运行 3 次，全发生在折叠后的步骤开头），本步零工具执行，白付一轮纠偏往返。
 
-test('governor.foldToolHistory：折叠摘要不用会被当成调用语法的写法', () => {
+test('governor.foldToolHistory：折叠掉的工具轮不再留下可照抄的调用样式文本', () => {
   const sm = makeSession();
   sm.appendMessage(u('点重置'));
   sm.appendMessage({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'tap', arguments: { target: '重置' } }], timestamp: Date.now(), provider: 'p', model: 'm', api: 'openai-completions', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }, stopReason: 'toolUse' });
@@ -328,7 +328,7 @@ test('governor.foldToolHistory：折叠摘要不用会被当成调用语法的�
   const texts = sm.buildSessionProjection().messages
     .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
   assert.ok(!texts.some((t) => t.includes('[调用工具')), '不得出现方括号调用写法');
-  assert.ok(!texts.some((t) => t.includes('[工具结果]')), '工具结果摘要同样不用方括号写法');
-  assert.ok(texts.some((t) => /已执行/.test(t) && t.includes('tap') && t.includes('重置')), '动作摘要保留工具名与参数，供模型回溯做过什么');
+  assert.ok(!texts.some((t) => t.includes('此前已执行的工具调用')), '不再把 toolCall 转写成「此前已执行…」文本（模型会照抄）');
+  assert.ok(!texts.some((t) => /tap\s*[（({]/.test(t)), '投影里不得留下「工具名+参数括号/花括号」的可照抄样式');
   assert.ok(texts.some((t) => t.includes('{"ok":true')), '工具结果摘要保留原文开头');
 });
