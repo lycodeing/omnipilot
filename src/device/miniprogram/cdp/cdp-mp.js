@@ -487,7 +487,7 @@ async function connectCdpMp(options = {}) {
   }
 
   // 渲染层 Input 域命令（insertText / dispatchKeyEvent）：与 evalRender 同款重连重试。
-  // 实测（2026-12-17，i龙岗活动日历搜索框）：IDE 顶层窗口的 Input 域事件到不了渲染层原生
+  // 实测（2026-12-17，小程序搜索框）：IDE 顶层窗口的 Input 域事件到不了渲染层原生
   // input——insertText 写入不生效、回车不触发小程序 input 的 confirm；只有渲染层 target 生效。
   async function sendRenderInput(method, params) {
     await ensureRenderTarget();
@@ -652,7 +652,7 @@ async function connectCdpMp(options = {}) {
   }
 
   // 触摸点击：渲染层合成 touch 序列 + IDE 输入桥 click 同时派发，对齐真实用户手势语义。
-  // 实测（2026-12-17，i龙岗活动日历筛选入口）：IDE 输入桥的 press/release 只产生 click
+  // 实测（2026-12-17，小程序筛选入口）：IDE 输入桥的 press/release 只产生 click
   // 事件，uni-app 组件的 @tap（绑定 touchstart/touchend，如 advanced-filter 筛选入口）
   // 不触发；合成 TouchEvent 则能触发 @tap。合成事件不可信，不派发 mouse 合成 click，
   // 故两类监听需同时派发（真实用户手势下 touch 与 click 本来都会发生，不会重复触发）。
