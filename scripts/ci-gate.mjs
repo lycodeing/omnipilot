@@ -99,9 +99,15 @@ async function main() {
   const repo = process.env.GITHUB_REPOSITORY ?? '';
   const owner = process.env.GITHUB_REPOSITORY_OWNER ?? '';
   const number = process.env.PR_NUMBER ?? '';
-  if (event !== 'pull_request' || !number) {
-    console.log(`门禁校验跳过：事件 ${event || '(本地)'}（仅对 pull_request 生效）`);
+  // 保守判定：除非明确是 push 事件（main 上的直接提交 / 合并后），都要求有 PR 编号并执行门禁——
+  // 事件名未注入时不能静默跳过，否则门禁形同虚设。
+  if (event === 'push') {
+    console.log('门禁校验跳过：push 事件（main 上的提交与合并）');
     return 0;
+  }
+  if (!number) {
+    console.log(`::error::门禁无法判定：事件「${event || '未知'}」缺少 PR 编号`);
+    return 1;
   }
   const { author, protectedHits, approval } = evaluatePullRequest({ repo, owner, number });
   console.log(`PR #${number}（作者 ${author}）`);
