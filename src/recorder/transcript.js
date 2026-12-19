@@ -71,6 +71,7 @@ export function subscribeAgentTranscript(session, writer, ctx = {}) {
           durationMs: msg.durationMs ?? (turnStartTs ? Date.now() - turnStartTs : null),
           usage: msg.usage || null,
           stopReason: msg.stopReason || null,
+          errorMessage: msg.errorMessage ?? null, // 接口报错原因（stopReason 为 error/aborted 时）
           text: textParts || null,
           toolCalls: toolCalls.length ? toolCalls : null,
           thinkingLevel: msg.thinkingLevel || null,
