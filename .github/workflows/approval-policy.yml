@@ -1,0 +1,39 @@
+name: approval-policy
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  approval-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Evaluate approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          echo "PR #$PR_NUMBER — 审批门禁（事件：${{ github.event_name }}）"
+          PR_AUTHOR=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.user.login')
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR_NUMBER/reviews" > "$RUNNER_TEMP/reviews.json"
+          COLLABORATORS_OK=0
+          if gh api --paginate --slurp "repos/$REPO/collaborators?per_page=100&affiliation=all" > "$RUNNER_TEMP/collaborators.json" 2>/dev/null; then
+            COLLABORATORS_OK=1
+          fi
+          OWNER="$OWNER" PR_AUTHOR="$PR_AUTHOR" \
+          REVIEWS_FILE="$RUNNER_TEMP/reviews.json" \
+          COLLABORATORS_FILE="$RUNNER_TEMP/collaborators.json" \
+          COLLABORATORS_OK="$COLLABORATORS_OK" \
+            node .github/scripts/approval-policy.mjs
