@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runCaseLoop } from '../src/session/run-loop.js';
-import { makeAttachStepShot, lastAssistantFailure } from '../src/session/run-loop-helpers.js';
+import { makeAttachStepShot, lastAssistantFailure, assertModelOk, subscribeTurnToolCalls } from '../src/session/run-loop-helpers.js';
 import { encodePng, decodePng } from '../src/image/png.js';
 import { createRunContext } from '../src/session/create.js';
 import { RunRecorder } from '../src/recorder/index.js';
@@ -975,28 +975,17 @@ test('agent 步：模型决定工具调用的轮次挂到该工具步，步骤�
   assert.deepEqual(doc.modelStats, { turns: 2, totalMs: 350, maxMs: 250 });
 });
 
-// —— 折叠摘要新写法下的伪调用检测 ——
-// 治理折叠后的历史写成陈述句「此前已执行的工具调用：tap（…）」；模型若照抄这句进正文
-//（零工具执行）同样要纠偏，不能因为换了措辞就漏检。
-test('特征：正文照抄新摘要写法（此前已执行的工具调用：…）零工具 → 同样触发纠偏', async (t) => {
-  const caseObj = { name: 'fake-echo-new-digest', steps: [{ type: 'ai', text: '点击「重置」按钮' }] };
+// —— 评审 M4：BLOCKED 逃生口只认行首 ——
+// 正文里夹带「BLOCKED」字样（如解释页面没有该提示）不能豁免零工具判定，否则动作步零执行也能静默通过。
+test('只说不做：BLOCKED 只认行首——正文夹带「BLOCKED」的零工具动作步仍判失败', async (t) => {
+  const caseObj = { name: 'blocked-inline', steps: [{ type: 'ai', text: '点开热榜' }] };
   const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
-  const session = recordingSession({ answers: [] });
-  let round = 0;
-  session.prompt = async (text, opts) => {
-    session.calls.push({ text, images: opts?.images ?? [] });
-    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
-    if (++round === 1) {
-      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '此前已执行的工具调用：tap（{"target":"重置"}） 已点击「重置」。' }] });
-    } else {
-      await toolMap.get('tap').execute('c1', { target: '重置' });
-      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点击「重置」' }] });
-    }
-  };
-  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
-  assert.equal(status, 'pass');
-  assert.equal(session.calls.length, 2, '照抄新摘要写法同样触发一轮纠偏');
-  assert.ok(session.calls[1].text.includes('没有实际调用任何工具'), '纠偏话术');
+  const session = recordingSession({ answers: Array(4).fill('页面上没有 BLOCKED 提示，无需操作') });
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '非行首的 BLOCKED 不是逃生口');
+  assert.equal(engineFailed, true);
+  assert.equal(session.calls.length, 4, '1 次初始 + 3 次纠偏');
+  assert.ok(ctx.engineLog.some((entry) => entry.tool === 'zero-tool-action' && entry.ok === false));
 });
 
 // —— 上下文治理攒批：攒到两倍窗口才改写历史（减少提示词缓存未命中）——
@@ -1317,4 +1306,174 @@ test('final：纠偏轮的 prompt 里命中 final → 不再催报（v3 实测�
   assert.equal(status, 'pass');
   assert.equal(session.calls.length, 2, '纠偏轮命中 final 后不再多催一轮报告');
   assert.ok(String(ctx.lastThought ?? '').includes('data_store'));
+});
+
+// —— 评审回归：窗口折叠在真实工具步下仍准确（Critical）——
+// 每步 4 条消息（user + assistant(toolCall) + toolResult + assistant(text)），步尾折叠删掉
+// toolCall/toolResult 后投影每步只剩 2 条；旧算法按原始 delta（4×3=12）算 tail 会越界，
+// 整个窗口折叠边界算错（tail=12 → keepFrom=2，只删 2 条、保留 6 步原文）。按 stepIdSets 的
+// 幸存条数（tail=6）应恰在第 7、11 步各删掉最旧 8 条。
+test('窗口折叠（工具步）：折叠删掉 toolCall/toolResult 后仍按投影幸存条数正确折叠', async (t) => {
+  const steps = Array.from({ length: 11 }, (_, i) => ({ type: 'ai', text: `动作${i + 1}` }));
+  const caseObj = { name: 'gov-window-tool', steps };
+  const { ctx, recorder, session, toolMap } = setup(t, { caseObj });
+  session.calls = [];
+  const sm = SessionManager.inMemory(os.tmpdir());
+  const gov = createContextGovernor({ sessionManager: sm });
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    const idx = session.calls.length;
+    await toolMap.get('tap').execute(`c${idx}`, { target: '热榜' });
+    const ts = Date.now();
+    const msgs = [
+      { role: 'user', content: [{ type: 'text', text }], timestamp: ts },
+      { role: 'assistant', content: [{ type: 'toolCall', id: `c${idx}`, name: 'tap', arguments: { target: '热榜' } }], timestamp: ts, provider: 'p', model: 'm', api: 'openai-completions', usage, stopReason: 'toolUse' },
+      { role: 'toolResult', toolCallId: `c${idx}`, toolName: 'tap', content: [{ type: 'text', text: '{"ok":true}' }], isError: false, timestamp: ts },
+      { role: 'assistant', content: [{ type: 'text', text: '已处理' }], timestamp: ts, provider: 'p', model: 'm', api: 'openai-completions', usage, stopReason: 'stop' },
+    ];
+    for (const m of msgs) { session.agent.state.messages.push(m); sm.appendMessage(m); }
+  };
+  const windowCalls = [];
+  const origWindow = gov.pruneStepHistory.bind(gov);
+  gov.pruneStepHistory = (counts, opts) => {
+    const r = origWindow(counts, opts);
+    windowCalls.push({ k: counts.length, removed: r.removed, idSets: Array.isArray(opts.stepIdSets) ? opts.stepIdSets.length : 0 });
+    return r;
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.deepEqual(windowCalls.map((c) => c.k), [7, 11], '只在第 7、11 步各触发一次窗口折叠');
+  assert.deepEqual(windowCalls.map((c) => c.idSets), [7, 11], '每次折叠都带齐各步 id 集');
+  assert.deepEqual(windowCalls.map((c) => c.removed), [8, 8], '每次删掉最旧 4 步幸存的 8 条消息（旧算法按 delta 算 tail 越界，第 7 步只删 2 条）');
+});
+
+// —— 评审 I2：aiQuery(name) 落库目标必须与 name 一致 ——
+// 只按「本步调过 data_store/data_extract」判落库，会放过写错 name / 漏传 name 的情况（数据集仍缺失）。
+test('只说不做：aiQuery(name) 落库到错误数据集（data_store 写错名）→ 仍判 query-not-stored', async (t) => {
+  const caseObj = { name: 'query-wrong-name', steps: [{ type: 'aiQuery', text: '当前匹配结果多少场？', name: 'filtered' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  ctx.store = { clear: async () => {}, append: async () => ({ written: 1 }), upsert: async () => ({ written: 1 }), read: async () => [] };
+  for (const tool of buildTools(ctx)) toolMap.set(tool.name, tool); // 工具闭包捕获 build 时的 store，补设后重建
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    // 两轮都落到了另一个数据集（name 写错），目标数据集 filtered 始终为空
+    await toolMap.get('data_store').execute(`c${++round}`, { name: 'initial', action: 'upsert', key: 'v', rows: [{ v: '13' }] });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '当前显示 13 场。' }] });
+  };
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '落库目标写错 → 数据集仍缺失，不得静默通过');
+  assert.equal(engineFailed, true);
+  assert.equal(session.calls.length, 2, '初始 + 1 轮催报');
+  assert.ok(session.calls[1].text.includes('还没把结果落到数据集「filtered」'), '催报仍要求落到正确数据集');
+  assert.ok(ctx.engineLog.some((entry) => entry.tool === 'query-not-stored' && entry.ok === false));
+});
+
+// —— 评审 M5：final 不能绕过断言判定与落库校验 ——
+test('final：aiAssert 不走 final 提前结束（工具成功不代表断言已判）', async (t) => {
+  const caseObj = { name: 'assert-no-final', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (session.calls.length === 1) {
+      const r = await toolMap.get('wait_element').execute('c1', { selectors: ['text=热榜'], final: true });
+      assert.equal(r.terminate, true);
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'wait_element', arguments: {} }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', '没有判定文本 → 断言失败（不得被 synthetic 说明当成判定）');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.assertions.length, 1);
+  assert.equal(doc.assertions[0].passed, false);
+  assert.equal(doc.assertions[0].nudges, 3, '仍走完 3 轮断言催答');
+  assert.equal(session.calls.length, 4, '1 次初始 + 3 次催答');
+});
+
+test('final：aiQuery(name) 的 final 由只读 wait_element 命中 → 仍校验落库（query-not-stored）', async (t) => {
+  const caseObj = { name: 'query-final-readonly', steps: [{ type: 'aiQuery', text: '当前匹配结果多少场？', name: 'initial' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    const r = await toolMap.get('wait_element').execute('c1', { selectors: ['text=13'], final: true });
+    assert.equal(r.terminate, true);
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'wait_element', arguments: {} }] });
+  };
+  const { status, engineFailed } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail', 'wait_element 成功不等于已落库');
+  assert.equal(engineFailed, true);
+  assert.equal(session.calls.length, 1, 'final 命中后不再催报（但落库缺失仍判失败）');
+  assert.ok(ctx.engineLog.some((entry) => entry.tool === 'query-not-stored' && entry.ok === false));
+});
+
+// —— 评审 I5 / M10：模型报错检查与批次订阅 ——
+test('assertModelOk：本轮报错 → 打 error 日志并抛错；正常轮次不抛', (t) => {
+  const errors = [];
+  const orig = console.error;
+  console.error = (...a) => { errors.push(a.join(' ')); };
+  t.after(() => { console.error = orig; });
+  const withMsgs = (msgs) => ({ agent: { state: { messages: msgs } } });
+  const user = { role: 'user', content: [{ type: 'text', text: 'q' }] };
+  const errMsg = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'HTTP 403：Token 额度不足' };
+  const okMsg = { role: 'assistant', content: [{ type: 'text', text: 'ok' }], stopReason: 'stop' };
+  assert.throws(() => assertModelOk(withMsgs([user, errMsg])), /模型调用失败：HTTP 403：Token 额度不足/);
+  assert.ok(errors.some((e) => e.includes('模型调用失败') && e.includes('额度不足')), '日志含真实原因');
+  assert.doesNotThrow(() => assertModelOk(withMsgs([user, okMsg])));
+  assert.doesNotThrow(() => assertModelOk(null));
+});
+
+test('subscribeTurnToolCalls：记录本轮工具调用清单，新轮次清掉 final 命中；无 subscribe 时为空操作', () => {
+  const ctx = {};
+  let cb = null;
+  const u = subscribeTurnToolCalls({ subscribe: (fn) => { cb = fn; return () => {}; } }, ctx);
+  assert.equal(typeof u, 'function');
+  cb({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'tap' }, { type: 'text', text: 'x' }, { type: 'toolCall', id: 'c2', name: 'screen' }] } });
+  assert.deepEqual(ctx._turnToolCalls, [{ id: 'c1', name: 'tap' }, { id: 'c2', name: 'screen' }]);
+  ctx.stepFinalHit = { stepIndex: 0, tool: 'wait_element' };
+  cb({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } });
+  assert.deepEqual(ctx._turnToolCalls, [], '纯文本轮：本轮无工具调用');
+  assert.equal(ctx.stepFinalHit, null, '新批次开始清掉上一批 final 命中');
+  ctx.stepFinalHit = { stepIndex: 1, tool: 'data_store' };
+  cb({ type: 'message_end', message: { role: 'toolResult', content: [] } });
+  assert.deepEqual(ctx.stepFinalHit, { stepIndex: 1, tool: 'data_store' }, '非 assistant 事件不动状态');
+  assert.equal(typeof subscribeTurnToolCalls({}, {}), 'function');
+  assert.equal(subscribeTurnToolCalls({}, {})(), undefined);
+  assert.equal(subscribeTurnToolCalls(null, {})(), undefined);
+});
+
+// —— 评审 M10：控制台逐步标记按步骤最终结果（步内工具失败但已恢复 → ✓）——
+test('控制台逐步日志：标记按步骤最终结果——最后一个工具步失败但步骤 pass → 仍标 ✓', async (t) => {
+  const caseObj = { name: 'mark-recovered', steps: [{ type: 'ai', text: '等目标出现' }] };
+  const device = fakeDevice({ waitForElement: async () => ({ appeared: false, dumps: 1 }) });
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  const recording = recordingSession({ answers: [] });
+  session.calls = recording.calls;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    // 最后一个工具步是失败的等待（记 failed），随后模型直接用文本收尾；整步最终 pass
+    const miss = await toolMap.get('wait_element').execute('c1', { selectors: ['text=不存在'] });
+    assert.equal(miss.details.ok, false);
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '目标未出现，等待超时。' }] });
+  };
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => { logs.push(args.join(' ')); };
+  t.after(() => { console.log = origLog; });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  console.log = origLog;
+  assert.equal(status, 'pass');
+  const line = logs.find((l) => /^\[step 1\/1\] [✓✗]/.test(l));
+  assert.ok(line, `有逐步结果日志：\n${logs.join('\n')}`);
+  assert.ok(line.includes('✓ ai'), `步骤已恢复应标 ✓，实际：${line}`);
+  assert.ok(!line.includes('✗'), '旧实现取最后一个工具步（failed）会误标 ✗');
 });

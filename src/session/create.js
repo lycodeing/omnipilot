@@ -68,7 +68,10 @@ export function createAgentResourceLoader({ systemPrompt, cwd = process.cwd(), a
     // 52.8KB 里 46.6KB 来自这些——既拖慢每次请求，也把个人规则与本机路径发给模型网关。
     noContextFiles: true,
     noExtensions: true,
-    skillsOverride: (base) => ({ ...base, skills: base.skills.filter((skill) => PACKAGED_SKILL_NAMES.has(skill.name)) }),
+    // 技能也完全不扫全局目录（~/.agents/skills 等）：SDK 的 noSkills 只跳过全局与项目技能，
+    // 包内 additionalSkillPaths 仍加载（resource-loader：mergePaths(cliEnabledSkills, additionalSkillPaths)）。
+    // 之前按名称过滤的写法挡不住同名冲突——loadSkills 同名先加载者胜出，全局同名技能会顶掉包内技能。
+    noSkills: true,
     additionalSkillPaths: packagedSkillPaths(), // 包内技能随安装分发，不依赖 cwd/.pi/skills
     ...(systemPrompt
       ? {

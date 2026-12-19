@@ -295,22 +295,30 @@ test('governor.pruneImages：给了 threshold 时攒到阈值才一次性剪，�
   assert.equal(imageCount(), 3, '剪后只留最近 3 张');
 });
 
-test('governor.pruneStepHistory：给了 threshold 时攒到阈值才折叠，一次折到保留窗口', () => {
+test('governor.pruneStepHistory：stepIdSets 按投影幸存条数取边界——折叠删掉工具轮后仍准确折叠', () => {
   const sm = makeSession();
   const gov = createContextGovernor({ sessionManager: sm });
-  const appendStep = (i) => { sm.appendMessage(u(`s${i}`)); sm.appendMessage(a(`r${i}`)); };
-  for (let i = 1; i <= 6; i++) appendStep(i);
+  const stepIds = [];
+  for (let i = 1; i <= 7; i++) {
+    sm.appendMessage(u(`s${i}`));
+    sm.appendMessage(atcN(`c${i}`, 'tap'));
+    sm.appendMessage(trN(`c${i}`, 'tap', `{"ok":true,"i":${i}}`));
+    gov.foldToolHistory(); // 步尾折叠：删掉 toolCall 与 toolResult，投影里本步只剩 user
+    const seen = new Set(stepIds.flat());
+    stepIds.push(gov.stepMessageIds().filter((id) => id && !seen.has(id)));
+  }
+  const counts = Array(7).fill(3); // 原始 delta 每步 3 条
   const texts = () => sm.buildSessionProjection().messages
     .map((m) => Array.isArray(m.content) ? m.content.map((b) => b.text ?? '').join('') : String(m.content ?? ''));
-  const r1 = gov.pruneStepHistory([2, 2, 2, 2, 2, 2], { keepSteps: 3, threshold: 6, digest: 'DIGEST' });
-  assert.equal(r1.changed, false, '6 步未超阈值：不动');
-  assert.ok(texts().includes('s1'), '最旧一步原文仍在');
-  appendStep(7);
-  const r2 = gov.pruneStepHistory([2, 2, 2, 2, 2, 2, 2], { keepSteps: 3, threshold: 6, digest: 'DIGEST' });
-  assert.equal(r2.removed, 8, '第 7 步到来时一次删掉最旧 4 步的 8 条原文');
+  // 旧算法（无 stepIdSets）：tail = 3×3 = 9 > 投影幸存 7 条 → keepFrom 越界 → 不折（Critical 复现）
+  const withDelta = gov.pruneStepHistory(counts, { keepSteps: 3, digest: 'D' });
+  assert.equal(withDelta.removed, 0, '原始 delta 在工具步下会算崩：复现「不折叠」');
+  // 新算法：tail = 最后 3 步实际幸存的 3 条 → keepFrom = 7−3 = 4 → 删步 1–4 的 4 条
+  const r = gov.pruneStepHistory(counts, { keepSteps: 3, digest: 'DIGEST', stepIdSets: stepIds });
+  assert.equal(r.removed, 4, '按幸存条数删掉最旧 4 步的 4 条原文');
   const t = texts();
   for (const old of ['s1', 's2', 's3', 's4']) assert.ok(!t.includes(old), `${old} 已删除`);
-  for (const kept of ['s5', 'r5', 's6', 'r6', 's7', 'r7']) assert.ok(t.includes(kept), `保留段 ${kept} 不得被误删`);
+  for (const kept of ['s5', 's6', 's7']) assert.ok(t.includes(kept), `保留段 ${kept} 不得被误删`);
   assert.ok(t.some((x) => x.includes('DIGEST')), 'digest 已注入');
 });
 

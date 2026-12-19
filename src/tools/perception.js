@@ -110,8 +110,9 @@ export function buildPerceptionTools(ctx) {
           { type: 'image', data: data.toString('base64'), mimeType },
           { type: 'text', text: JSON.stringify(meta) },
         ],
-        // _rawShot：遮罩后的原始 PNG（供 withRecording 入档复用，免去二次截屏；withRecording 会摘掉它不进会话）
-        details: { ...meta, _rawShot: rawBuffer },
+        // _rawShot：遮罩后的原始 PNG（供 withRecording 入档复用，免去二次截屏；withRecording 会摘掉它不进会话）。
+        // 无 recorder（ask 只读路径）不挂：避免大 Buffer 留在内存会话里。
+        details: { ...meta, ...(ctx.recorder ? { _rawShot: rawBuffer } : {}) },
       };
     },
   });

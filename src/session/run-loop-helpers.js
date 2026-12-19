@@ -76,6 +76,16 @@ export function lastAssistantFailure(session) {
   return null;
 }
 
+// 模型接口报错 → 显式打日志并抛错（run 终态 error / ask 立即失败）。SDK 把接口错误编码成
+// stopReason:'error' 的 assistant 消息（errorMessage 带原因）；不读它，引擎会把报错当「模型空轮」
+// 重试 3 次后继续下一步，最终以断言失败收场，真实原因（如 403 Token 额度不足）全程看不到。
+export function assertModelOk(session) {
+  const failure = lastAssistantFailure(session);
+  if (!failure) return;
+  console.error(`[error] 模型调用失败（${failure.stopReason}）：${failure.error}`);
+  throw new Error(`模型调用失败：${failure.error}`);
+}
+
 // 订阅 session 事件，记下当前这轮 assistant 消息里的工具调用清单（id + name）到 ctx，
 // 供动作后观察包装判断「同批后面还有没有会附图的调用」（并行批量动作只给最后一张附图）。
 // message_end 在工具执行之前发出（SDK agent 循环时序）；同时清掉上一批的 final 命中标记

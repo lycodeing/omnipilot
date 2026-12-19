@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { RunRecorder } from '../src/recorder/index.js';
 import { createRunContext } from '../src/session/create.js';
-import { buildTools } from '../src/tools/index.js';
+import { buildTools, isFinalSuccess } from '../src/tools/index.js';
 import { cleanupDirAsync } from './helpers/cleanup.js';
 import { fakeDevice } from './helpers/fakes.js';
 
@@ -67,4 +67,35 @@ test('final：wait_idle / data_store 成功 → terminate；data_store 落库失
   assert.equal(failed.details.ok, false);
   assert.equal(failed.terminate ?? false, false);
   assert.equal(broken.ctx.stepFinalHit ?? null, null);
+});
+
+test('isFinalSuccess：done:false / data_extract 空提取不算成功（final 不得把未完成当达成）', () => {
+  assert.equal(isFinalSuccess('wait_element', { ok: true }), true);
+  assert.equal(isFinalSuccess('data_store', { ok: true, action: 'upsert', name: 'x' }), true);
+  assert.equal(isFinalSuccess('tap_each_row', { ok: true, done: true }), true);
+  assert.equal(isFinalSuccess('tap_each_row', { ok: true, done: false, exhausted: true }), false, '轮数耗尽未完成不算达成');
+  assert.equal(isFinalSuccess('auto_flow', { ok: true, done: false }), false);
+  assert.equal(isFinalSuccess('data_extract', { ok: true, count: 3 }), true);
+  assert.equal(isFinalSuccess('data_extract', { ok: true, count: 0 }), false, '提取 0 行不算达成');
+  assert.equal(isFinalSuccess('data_extract', { ok: true, count: 2, droppedNullRows: 1, warning: 'selector 未命中' }), false, '剔除了全空行不算达成');
+  assert.equal(isFinalSuccess('wait_element', { ok: false }), false);
+  assert.equal(isFinalSuccess('data_store', { ok: true, denied: true }), false);
+});
+
+test('buildTools：模型可见工具统一串行执行（同批按序，批次附图/final 判定不竞态）', (t) => {
+  const { tools } = setup(t);
+  for (const name of ['tap', 'wait_element', 'data_store', 'screen']) {
+    assert.equal(tools.get(name).executionMode, 'sequential', `${name} 应为 sequential`);
+  }
+});
+
+test('无 recorder（ask 只读路径）：动作不附观察图，screen 不挂 _rawShot buffer', async (t) => {
+  const device = fakeDevice();
+  const ctx = createRunContext({ device, recorder: null, store: null, opts: { yes: true, platform: 'wmpf' } });
+  const tools = new Map(buildTools(ctx).map((tool) => [tool.name, tool]));
+  const tap = await tools.get('tap').execute('c1', { target: '热榜' });
+  assert.equal((tap.content ?? []).some((c) => c.type === 'image'), false, 'ask 路径不做动作后观察');
+  const screen = await tools.get('screen').execute('c2', { label: 'x' });
+  assert.ok(screen.content.some((c) => c.type === 'image'), 'screen 本身仍返回截图');
+  assert.equal('_rawShot' in screen.details, false, '无 recorder 时不挂原始 buffer');
 });
