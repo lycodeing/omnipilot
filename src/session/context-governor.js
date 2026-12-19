@@ -14,6 +14,12 @@
 import { countImages, placeholderFor, TOOLRESULT_PLACEHOLDER } from './image-prune.js';
 import { STEP_DIGEST_PREFIX } from './context-window.js';
 
+// 折叠摘要的措辞前缀（run-loop 的伪调用检测共用同一常量）。用陈述句、不带方括号：
+// 旧写法「[调用工具 tap {…}]」会被小模型当成调用语法照抄进正文（本步零工具执行，
+// 白付一轮纠偏往返；实测一次运行 3 次，全发生在折叠后的步骤开头）。
+export const FOLDED_CALL_PREFIX = '此前已执行的工具调用：';
+export const FOLDED_RESULT_PREFIX = '工具结果摘要：';
+
 export function createContextGovernor({ sessionManager }) {
   function projection() { return sessionManager.buildSessionProjection(); }
 
@@ -65,12 +71,15 @@ export function createContextGovernor({ sessionManager }) {
     }
   }
 
-  function pruneImages({ keepRecent = 3 } = {}) {
+  // threshold：图片总数超过它才剪，一次剪到只剩最近 keepRecent 张。缺省等于 keepRecent（每多
+  // 一张就剪一张）。调用方可放宽（如 keepRecent 的 2 倍）攒批：每次剪枝改写的是历史深处的
+  // 消息，其后所有内容的提示词缓存都会失效——攒批把「每步一次缓存未命中」摊成「几步一次」。
+  function pruneImages({ keepRecent = 3, threshold = keepRecent } = {}) {
     const proj = projection();
     const msgs = proj.messages;
     const ids = resolveIds(proj);
     const total = countImages(msgs);
-    if (total <= keepRecent) return { total, kept: total, replaced: 0, changed: false };
+    if (total <= threshold) return { total, kept: total, replaced: 0, changed: false };
     const keep = new Set();
     let seen = 0;
     for (let mi = msgs.length - 1; mi >= 0 && seen < keepRecent; mi--) {
@@ -137,16 +146,17 @@ export function createContextGovernor({ sessionManager }) {
       const m = msgs[i];
       if (m?.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b?.type === 'toolCall')) {
         const calls = m.content.filter((b) => b?.type === 'toolCall')
-          .map((b) => `[调用工具 ${b.name ?? b.toolName ?? '?'} ${JSON.stringify(b.arguments ?? b.input ?? {}).slice(0, 120)}]`)
-          .join(' ');
+          .map((b) => `${b.name ?? b.toolName ?? '?'}（${JSON.stringify(b.arguments ?? b.input ?? {}).slice(0, 120)}）`)
+          .join('，');
         const texts = m.content.filter((b) => b?.type === 'text').map((b) => b.text ?? '');
-        if (editContentById(ids[i], [{ type: 'text', text: [...texts, calls].filter(Boolean).join(' ') || calls }])) folded++;
+        const callDigest = FOLDED_CALL_PREFIX + calls;
+        if (editContentById(ids[i], [{ type: 'text', text: [...texts, callDigest].filter(Boolean).join(' ') }])) folded++;
       } else if (m?.role === 'toolResult') {
         const c = m.content;
         const txt = Array.isArray(c) ? c.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join(' ') : String(c ?? '');
         // 摘要先收集、omit 成功才计入（失败不注入孤儿摘要）
         if (omitById(ids[i])) {
-          summaries.push(`[工具结果] ${txt.slice(0, 300)}${txt.length > 300 ? '…' : ''}`);
+          summaries.push(`${FOLDED_RESULT_PREFIX}${txt.slice(0, 300)}${txt.length > 300 ? '…' : ''}`);
           folded++;
         }
       }
@@ -177,7 +187,9 @@ export function createContextGovernor({ sessionManager }) {
 
   function foldToolHistory() { return pruneToolHistory({ keepRecent: 0 }); }
 
-  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '' } = {}) {
+  // threshold：步数超过它才折叠，一次折到只剩最近 keepSteps 步。缺省等于 keepSteps（每多一步
+  // 折一步）；放宽后攒批，减少对历史深处的改写次数（理由同 pruneImages）。
+  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '', threshold = keepSteps } = {}) {
     const proj = projection();
     // stepCounts 按步内真实消息 delta 记账（state.messages），不含治理注入的 custom
     // 消息（digest 占位、折叠摘要 ask-folded-tool-result）。分段计算前先把**全部
@@ -195,7 +207,7 @@ export function createContextGovernor({ sessionManager }) {
     }
     if (!Array.isArray(stepCounts)) return { removed: 0, changed: false };
     const k = stepCounts.length;
-    if (k <= keepSteps) return { removed: 0, changed: false };
+    if (k <= threshold) return { removed: 0, changed: false };
     let tail = 0;
     for (let i = k - keepSteps; i < k; i++) {
       const c = Number(stepCounts[i]);

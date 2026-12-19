@@ -33,6 +33,7 @@ import { LOCATE_DEGRADE_POLICY } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
 import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
+import { FOLDED_CALL_PREFIX } from './context-governor.js';
 // 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
 import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY, ASSERT_IMAGE_MAX_WIDTH } from './loop-primitives.js';
@@ -888,12 +889,15 @@ const RETRY_MESSAGES = [
 // 重试日志标签（与话术同口径：附屏 / 去图 / 换措辞去图）
 const RETRY_LABELS = ['附屏', '去图', '换措辞去图'];
 
-// 伪工具调用文本：上下文治理把历史工具轮折叠成「[调用工具 name {…}]」纯文本后，
-// 小模型会把这个**渲染格式**当成调用语法照抄进回复正文——本步实际零工具执行。
-// 实测（WMPF 重置步）：模型照抄出 tap/read 的伪调用并宣称已点击，重置从未发生。
-const FAKE_TOOL_ECHO_RE = /[[【]调用工具\s+\S/;
+// 伪工具调用文本：上下文治理把历史工具轮折叠成纯文本（旧写法「[调用工具 name {…}]」，
+// 现写法「此前已执行的工具调用：name（{…}）」），小模型会把这个**渲染格式**当成调用语法
+// 照抄进回复正文——本步实际零工具执行。实测（WMPF 重置步）：模型照抄出 tap/read 的伪调用
+// 并宣称已点击，重置从未发生。两种写法都要认，换了措辞不能漏检。
+const escapeForRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const FOLDED_CALL_PHRASE = escapeForRegExp(FOLDED_CALL_PREFIX.slice(0, -1));
+const FAKE_TOOL_ECHO_RE = new RegExp(`[[【]调用工具\\s+\\S|${FOLDED_CALL_PHRASE}[：:]?\\s*\\S`);
 // 伪调用首轮纠偏话术：点破"写文本 ≠ 调工具"，要求走工具接口真实执行。
-const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：回复里的「[调用工具 …]」只是文本，不构成执行。请现在通过工具接口直接调用工具完成上述任务，不要输出工具调用文本）';
+const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：回复里的「[调用工具 …]」或「此前已执行的工具调用：…」都只是文本，不构成执行。请现在通过工具接口直接调用工具完成上述任务，不要输出工具调用文本）';
 
 /**
  * 空轮检测重试（ai/aiQuery 步）：无文本且无工具调用 = 模型空转（网关/模型偶发空响应）
@@ -1032,7 +1036,12 @@ async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, d
 async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep }) {
   try {
     const keepImagesConfig = Number(flags['keep-images']);
-    const imagePrune = gov.pruneImages({ keepRecent: Number.isFinite(keepImagesConfig) && keepImagesConfig >= 1 ? keepImagesConfig : DEFAULT_KEEP_IMAGES });
+    const keepImages = Number.isFinite(keepImagesConfig) && keepImagesConfig >= 1 ? keepImagesConfig : DEFAULT_KEEP_IMAGES;
+    // 攒批改写（缓存友好）：四道治理改的都是历史深处的消息，提示词缓存按前缀命中——
+    // 历史里改一处，其后所有内容的缓存全失效（实测未命中轮平均 3.34s、命中轮 2.46s；
+    // 14 个未命中轮占全部非缓存输入 token 的 85%）。图片与步骤窗口都攒到两倍阈值再一次性处理，
+    // 把「每步一次未命中」摊成「两三步一次」；工具结果截断与折叠本就增量（已截断/已折叠不再动）。
+    const imagePrune = gov.pruneImages({ keepRecent: keepImages, threshold: keepImages * 2 });
     if (imagePrune.replaced > 0) ctx.imagesPruned = (ctx.imagesPruned || 0) + imagePrune.replaced;
     const toolResultPrune = gov.pruneToolResults({ keepRecent: TOOL_RESULT_KEEP_RECENT, keepChars: TOOL_RESULT_KEEP_CHARS });
     if (toolResultPrune.replaced > 0) ctx.toolResultsPruned = (ctx.toolResultsPruned || 0) + toolResultPrune.replaced;
@@ -1040,7 +1049,7 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
     if (toolHistoryPrune.folded > 0) ctx.toolHistoryFolded = (ctx.toolHistoryFolded || 0) + toolHistoryPrune.folded;
   } catch { /* 剪枝失败不阻断 */ }
   try {
-    if (Number.isFinite(contextKeep) && ctx.stepMsgCounts.length > contextKeep) {
+    if (Number.isFinite(contextKeep) && ctx.stepMsgCounts.length > contextKeep * 2) {
       const { buildStepDigest } = await import('./context-window.js');
       const digest = buildStepDigest({
         caseName: caseObj.name,
@@ -1050,7 +1059,7 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
         vars: ctx.vars,
         datasets: ctx.datasetWrites ?? null,
       });
-      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, digest });
+      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, threshold: contextKeep * 2, digest });
       if (windowPrune.changed && !flags.quiet) console.warn(`[context] 窗口折叠：移除最旧 ${windowPrune.removed} 条消息，保留最近 ${contextKeep} 步原文 + 整体描述`);
     }
   } catch { /* 窗口治理失败不阻断 */ }

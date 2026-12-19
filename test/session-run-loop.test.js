@@ -964,3 +964,47 @@ test('agent 步：模型决定工具调用的轮次挂到该工具步，步骤�
   assert.equal(doc.steps[0].modelOutsideMs, 100, '那一轮发生在 tap 步计时开始之前');
   assert.deepEqual(doc.modelStats, { turns: 2, totalMs: 350, maxMs: 250 });
 });
+
+// —— 折叠摘要新写法下的伪调用检测 ——
+// 治理折叠后的历史写成陈述句「此前已执行的工具调用：tap（…）」；模型若照抄这句进正文
+//（零工具执行）同样要纠偏，不能因为换了措辞就漏检。
+test('特征：正文照抄新摘要写法（此前已执行的工具调用：…）零工具 → 同样触发纠偏', async (t) => {
+  const caseObj = { name: 'fake-echo-new-digest', steps: [{ type: 'ai', text: '点击「重置」按钮' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { caseObj });
+  const session = recordingSession({ answers: [] });
+  let round = 0;
+  session.prompt = async (text, opts) => {
+    session.calls.push({ text, images: opts?.images ?? [] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (++round === 1) {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '此前已执行的工具调用：tap（{"target":"重置"}） 已点击「重置」。' }] });
+    } else {
+      await toolMap.get('tap').execute('c1', { target: '重置' });
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点击「重置」' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.equal(session.calls.length, 2, '照抄新摘要写法同样触发一轮纠偏');
+  assert.ok(session.calls[1].text.includes('没有实际调用任何工具'), '纠偏话术');
+});
+
+// —— 上下文治理攒批：攒到两倍窗口才改写历史（减少提示词缓存未命中）——
+test('上下文治理攒批：步数未超两倍窗口不折叠，超了才一次折到位；图片阈值同步放宽', async (t) => {
+  const steps = Array.from({ length: 7 }, (_, i) => ({ type: 'ai', text: `动作${i + 1}` }));
+  const caseObj = { name: 'gov-batch', steps };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['已处理'] });
+  const windowCalls = [];
+  const imageCalls = [];
+  const origWindow = gov.pruneStepHistory.bind(gov);
+  gov.pruneStepHistory = (counts, opts) => { windowCalls.push({ k: counts.length, opts }); return origWindow(counts, opts); };
+  const origImages = gov.pruneImages.bind(gov);
+  gov.pruneImages = (opts) => { imageCalls.push(opts); return origImages(opts); };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  assert.deepEqual(windowCalls.map((c) => c.k), [7], '计数 4/5/6 不折叠，第 7 步才触发一次窗口折叠');
+  assert.equal(windowCalls[0].opts.keepSteps, 3);
+  assert.equal(windowCalls[0].opts.threshold, 6, '阈值 = 两倍窗口');
+  assert.equal(imageCalls.length, 7, '每步仍执行图片治理（阈值内为空操作）');
+  assert.ok(imageCalls.every((o) => o.keepRecent === 3 && o.threshold === 6), '图片治理阈值同样放宽到两倍');
+});
