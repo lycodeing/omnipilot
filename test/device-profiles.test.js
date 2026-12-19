@@ -7,6 +7,7 @@ import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadProfile, PROFILE_NAMES } from '../src/device/profiles/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 test('内置 profile：questionnaire / form 可加载，只含时序参数与场景知识字段', async () => {
   assert.ok(PROFILE_NAMES.includes('questionnaire'));
@@ -31,8 +32,9 @@ test('未知 profile：明确报错（不静默忽略拼写错误）', async () 
   await assert.rejects(() => loadProfile(''), /profile 名为空/);
 });
 
-test('数值钳制：settleMs / maxRounds 越界被夹到安全区间', async () => {
+test('数值钳制：settleMs / maxRounds 越界被夹到安全区间', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof-'));
+  t.after(() => cleanupDirAsync(dir));
   writeFileSync(join(dir, 'wild.js'), 'export default { settleMs: 999999, maxRounds: 0, verifyColor: "#FF0000" };\n');
   const p = await loadProfile('wild', { dir });
   assert.equal(p.settleMs, 5000, 'settleMs 上限 5000');
@@ -40,21 +42,24 @@ test('数值钳制：settleMs / maxRounds 越界被夹到安全区间', async ()
   assert.equal(p.verifyColor, '#FF0000');
 });
 
-test('自定义目录：ASK_PROFILE_DIR 下同名模块可加载', async () => {
+test('自定义目录：ASK_PROFILE_DIR 下同名模块可加载', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof2-'));
+  t.after(() => cleanupDirAsync(dir));
   writeFileSync(join(dir, 'myform.js'), 'export default { settleMs: 300, maxRounds: 42 };\n');
   const p = await loadProfile('myform', { dir });
   assert.deepEqual(p, { settleMs: 300, maxRounds: 42 });
 });
 
-test('自定义目录缺失该模块：报错带文件路径（便于排查）', async () => {
+test('自定义目录缺失该模块：报错带文件路径（便于排查）', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof3-'));
+  t.after(() => cleanupDirAsync(dir));
   await assert.rejects(() => loadProfile('nope', { dir }), /profile 加载失败/);
 });
 
 // —— D15 回归：profile 名路径穿越（模型可控参数，禁止从 ASK_PROFILE_DIR 之外 import）——
-test('D15：profile 名含 ../ 时拒绝加载，目录外文件不得被执行', async () => {
+test('D15：profile 名含 ../ 时拒绝加载，目录外文件不得被执行', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-prof-d15-'));
+  t.after(() => cleanupDirAsync(root));
   const dir = join(root, 'profiles');
   mkdirSync(dir);
   const marker = join(root, 'pwned.txt');
@@ -64,16 +69,18 @@ test('D15：profile 名含 ../ 时拒绝加载，目录外文件不得被执行'
   assert.equal(existsSync(marker), false, '目录外 evil.js 不得被动态 import 执行');
 });
 
-test('D15：profile 名白名单——路径分隔符/绝对路径/特殊字符一律拒绝', async () => {
+test('D15：profile 名白名单——路径分隔符/绝对路径/特殊字符一律拒绝', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof-d15b-'));
+  t.after(() => cleanupDirAsync(dir));
   const bad = ['a/b', 'a\\b', '/etc/passwd', '..', '.', 'a..b', 'a b', 'a;rm', '问卷', 'a\u0000b'];
   for (const name of bad) {
     await assert.rejects(() => loadProfile(name, { dir }), /profile 名不合法/, `应拒绝: ${JSON.stringify(name)}`);
   }
 });
 
-test('D15：合法自定义名（字母数字下划线连字符）仍可加载', async () => {
+test('D15：合法自定义名（字母数字下划线连字符）仍可加载', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-prof-d15c-'));
+  t.after(() => cleanupDirAsync(dir));
   writeFileSync(join(dir, 'my-form_2.js'), 'export default { settleMs: 250 };\n');
   const p = await loadProfile('my-form_2', { dir });
   assert.deepEqual(p, { settleMs: 250 });

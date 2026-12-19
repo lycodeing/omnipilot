@@ -12,6 +12,7 @@ import { loadProbeFamily, saveProbeFamily, probeFamily } from '../src/device/coo
 import { buildVlmLocate } from '../src/vlm/locate-factory.js';
 import { createLocator } from '../src/device/locate.js';
 import { encodePng } from '../src/image/png.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const SIZE = { w: 1080, h: 2400 };
 
@@ -104,8 +105,9 @@ test('S4：buildVlmLocate 未配置 family 时返回推断 family（不再空串
   assert.equal(out.family, 'qwen-vl', 'family 须与 inferFamilyFromModelName/createModel 同款推断');
 });
 
-test('S4：family 未配置 + 无 probe 缓存 → locate VLM 兜底成功（不再恒 VLM_FAILED）', async () => {
+test('S4：family 未配置 + 无 probe 缓存 → locate VLM 兜底成功（不再恒 VLM_FAILED）', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-coord-fix-'));
+  t.after(() => cleanupDirAsync(dir));
   const png = encodePng(SIZE.w, SIZE.h, Buffer.alloc(SIZE.w * SIZE.h * 4, 255), 6);
   const chat = async () => '[250, 500, 500, 1000]';
   const vlm = await buildVlmLocate({ chat }, { family: '', name: 'qwen3-vl-plus', url: 'https://example.invalid/v1' });
@@ -203,8 +205,9 @@ test('D13：适配器路径 chat 收到 system 提示（JSON 协议），user �
 });
 
 // ─── D14：探测缓存带模型标识，换模型不复用旧 family ─────────────────────────
-test('D14：probeFamily 透传 modelIdentifier 落盘；换模型读取拒绝旧缓存', async () => {
+test('D14：probeFamily 透传 modelIdentifier 落盘；换模型读取拒绝旧缓存', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-coord-fix-'));
+  t.after(() => cleanupDirAsync(dir));
   const file = join(dir, 'family-probe.json');
   const vlm = async () => ({ raw: [67, 75] }); // glm 风格（720×1280 下命中左上角）
   const size = { w: 720, h: 1280 };
@@ -217,8 +220,9 @@ test('D14：probeFamily 透传 modelIdentifier 落盘；换模型读取拒绝旧
   assert.equal(loadProbeFamily(file, 'model-B::bbbb2222'), null, '换模型后不得复用旧 family');
 });
 
-test('D14：locate 读 probe 缓存按 vlm 回传的 modelIdentifier 校验', async () => {
+test('D14：locate 读 probe 缓存按 vlm 回传的 modelIdentifier 校验', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-coord-fix-'));
+  t.after(() => cleanupDirAsync(dir));
   const probeFile = join(dir, 'family-probe.json');
   // 缓存属于 model-A；当前 vlm 是 model-B → 不得沿用 glm
   writeFileSync(probeFile, JSON.stringify({ family: 'glm', probedAt: new Date().toISOString(), modelIdentifier: 'model-A::aaaa1111' }));

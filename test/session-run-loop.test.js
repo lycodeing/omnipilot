@@ -12,12 +12,13 @@ import { RunRecorder } from '../src/recorder/index.js';
 import { buildTools, buildEngineTools } from '../src/tools/index.js';
 import { createContextGovernor } from '../src/session/context-governor.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { cleanupDir } from './helpers/cleanup.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
+import { fakeDevice, fakeSession, makeTestPng } from './helpers/fakes.js';
 
 // timeout 终态逻辑由 runCaseLoop 承载；此处同时守护 recorder 支持 timeout 状态
 test('timeout 终态：超预算 break 后 status 必须是 timeout 而非 pass', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-timeout-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [rec]));
   const rec = new RunRecorder({ runsDir: dir, caseName: 'timeout.yaml' });
   rec.startStep('tap', 'x').end();
   const doc = await rec.finish('timeout', { exitCode: 2 });
@@ -28,7 +29,7 @@ test('timeout 终态：超预算 break 后 status 必须是 timeout 而非 pass'
 // 终态判定由 runCaseLoop 的 engineFailed 承载；此处守护 recorder 侧 engineLog 形状
 test('引擎步失败终态：engineFailed 标记使零断言 run 判 fail', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-engine-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [rec]));
   const rec = new RunRecorder({ runsDir: dir, caseName: 'engine.yaml' });
   rec.setEngineLog([{ step: 0, type: 'aiTap', tool: 'tap', ok: false, error: 'LOCATE_MISS' }]);
   const doc = await rec.finish('fail', { exitCode: 1 });
@@ -36,54 +37,9 @@ test('引擎步失败终态：engineFailed 标记使零断言 run 判 fail', asy
   assert.equal(doc.engineLog[0].ok, false);
 });
 
-function fakeSession({ answers = [] } = {}) {
-  let i = 0;
-  const messages = [];
-  const prompts = [];
-  return {
-    prompts,
-    agent: { state: { messages } },
-    async prompt(text, opts) {
-      prompts.push(text);
-      messages.push({ role: 'user', content: [{ type: 'text', text }] });
-      const ans = answers[Math.min(i++, answers.length - 1)] ?? '';
-      messages.push({ role: 'assistant', content: [{ type: 'text', text: ans }] });
-    },
-    dispose() {},
-  };
-}
-
-function fakeDevice(over = {}) {
-  return {
-    serial: 'fake-001',
-    // 真可解码 PNG：captureCompressedScreen 需要 decodePng 成功，4 字节假魔数会让
-    // 视觉确认走「截图失败→直接放行」分支，测不到模型判定路径
-    screencap: async () => ({ buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } }),
-    dumpTree: async () => ({ nodes: [], hash: 'h1', dumpMs: 1, fromCache: false }),
-    locate: async () => ({ ok: true, bounds: [0, 0, 100, 100], center: [50, 50], strategy: 'exact_text', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: null }),
-    tap: async () => ({ ok: true, latencyMs: 10, error: null }),
-    longPress: async () => ({ ok: true, latencyMs: 10, error: null }),
-    inputText: async (b, t) => ({ ok: true, readBack: t, error: null }),
-    scroll: async () => ({ scrolls: 1, changed: true }),
-    key: async () => ({ ok: true }),
-    launch: async () => ({ ok: true, error: null }),
-    terminate: async () => ({ ok: true }),
-    waitIdle: async () => ({ stable: true, dumps: 1 }),
-    waitForElement: async () => ({ appeared: true, dumps: 1 }),
-    screenSize: async () => ({ w: 720, h: 1280 }),
-    foreground: async () => ({ package: 'com.demo', activity: '.Main', resumedActivity: '.Main' }),
-    netStatus: async () => ({ profile: 'off' }),
-    netSetProfile: async (p) => ({ ok: true, profile: p, error: null }),
-    vlmCache: new Map(),
-    invalidateCache() {}, markDirty() {},
-    close: async () => {},
-    ...over,
-  };
-}
-
 function setup(t, { device, answers, caseObj, flags = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-loop-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [recorder]));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: caseObj?.name ?? 'test' });
   const ctx = createRunContext({ device: device ?? fakeDevice(), recorder, store: null, opts: { yes: true, ...flags } });
   ctx.stateDir = dir;
@@ -161,13 +117,6 @@ test('runCaseLoop：LOCATE_MISS 降级不再 waitIdle（直接 VLM）', async (t
 
 // 守护：VLM 降级点击后记录 verified（点击前后截屏差异），但不改终态判定——
 // 画面变化≠点对了，槽冲突时 fresh dump 也不可用，只能作为证据不能当硬门槛。
-// 构造最小合法 RGB PNG（screenSignature 需要真可解码的截图）
-function makeTestPng(w, h, rgb) {
-  const pixels = Buffer.alloc(w * h * 3);
-  for (let i = 0; i < w * h; i++) { pixels[i*3]=rgb[0]; pixels[i*3+1]=rgb[1]; pixels[i*3+2]=rgb[2]; }
-  return encodePng(w, h, pixels, 2);
-}
-
 test('runCaseLoop：VLM 降级记录 verified 且不因「无画面变化」改判 fail', async (t) => {
   const png = makeTestPng(100, 200, [128, 128, 128]);
   const device = fakeDevice({
@@ -181,7 +130,10 @@ test('runCaseLoop：VLM 降级记录 verified 且不因「无画面变化」改�
   assert.equal(status, 'pass', 'verified 不应改判终态');
   const log = (ctx.engineLog||[]).find(e=>String(e.type).includes('vlm-fallback'));
   assert.ok(log, 'engineLog 应有 VLM 降级记录');
-  assert.ok(typeof log.verified === 'boolean' || log.verified === null, 'verified 应为 boolean 或 null');
+  // 点击前后 screencap 返回同一张 PNG → screenSignature 相等 → verified 必须为 false。
+  // 原断言 `typeof === 'boolean' || === null` 恒真（字段本身就是 boolean|null），改为
+  // 断言具体值，真正锁住「画面无变化留证据」的语义。
+  assert.equal(log.verified, false, '点击前后画面相同 → verified=false（证据可判定，不得为 null）');
 });
 
 
@@ -205,7 +157,12 @@ test('runCaseLoop：locateCode=TREE_UNAVAILABLE 时跳过 batchGround（不多�
   ctx.vlm = async () => ({ raw: '150 150', family: 'deepseek' });
   ctx.chat = async () => '';
   await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: { family: 'deepseek' }, planCache: { get: () => null, put() {}, delete() {} } });
-  assert.equal(dumpCalls, 3, `应为弹窗检测固有的 3 次 dump，多出说明 batchGround 被触发（实际 ${dumpCalls}）`);
+  // 契约是「不过度 dump」：batchGround 被跳过时，dumpTree 次数只应来自弹窗检测固有序列。
+  // 精确等于 3 会把弹窗检测的内部实现次数钉死成契约（实现一变就假红），故取上界：
+  // >3 即说明 batchGround 被触发多付了一次 dump；下界 1 确保弹窗检测确实跑过
+  // （若检测整体失效、计数为 0，则本守护是假绿）。反向验证：还原修复后 batchGround
+  // 触发 → 计数 4 → 必红。
+  assert.ok(dumpCalls >= 1 && dumpCalls <= 3, `应为弹窗检测固有的 ≤3 次 dump，多出说明 batchGround 被触发（实际 ${dumpCalls}）`);
 });
 
 // —— S1 回归：引擎直记账步（aiWaitFor/net）失败必须反映到终态 ——
@@ -354,7 +311,7 @@ test('S7：回放中 tool.execute 抛错 → 删除缓存条目并回退模型�
 
 test('R3：makeAttachStepShot 按缓存树 password 节点遮罩后入档', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [recorder]));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact' });
   recorder.startStep('aiWaitFor', '等密码页').end({ result: 'ok' });
   // 10x10 全红 RGBA PNG，password 节点覆盖 [2,2,5,5]
@@ -375,7 +332,7 @@ test('R3：makeAttachStepShot 按缓存树 password 节点遮罩后入档', asyn
 
 test('R3：无缓存树时 makeAttachStepShot 原图入档（尽力而为不阻断）', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-redact-none-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [recorder]));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'redact-none' });
   recorder.startStep('sleep', '1s').end({ result: 'ok' });
   const png = encodePng(4, 4, Buffer.alloc(4 * 4 * 4, 200), 6);
@@ -909,13 +866,31 @@ test('aiWaitFor(web)：「搜索结果加载完成」循环剥词尾后能命中
   assert.equal(status, 'pass', '循环剥词尾后「搜索结果」应命中');
 });
 
-test('aiAssert 图：断言/催答/兜底统一 900 PNG，避免 2 的幂缩到 320 或 JPEG 丢字', () => {
-  const primitives = fs.readFileSync(new URL('../src/session/loop-primitives.js', import.meta.url), 'utf8');
-  const src = fs.readFileSync(new URL('../src/session/run-loop.js', import.meta.url), 'utf8');
-  assert.match(primitives, /ASSERT_IMAGE_MAX_WIDTH\s*=\s*900/);
-  const assertShots = src.split('\n').filter((line) => !line.includes('import') && line.includes('ASSERT_IMAGE_MAX_WIDTH') && line.includes('captureCompressedScreen'));
-  assert.ok(assertShots.length >= 3, '断言输入、催答图与 chat 兜底图都应使用断言专用宽度');
-  for (const line of assertShots) {
-    assert.match(line, /preferPng:\s*true/, `断言相关截图必须用 PNG，JPEG 会丢小字：${line.trim()}`);
+// 行为化替换原「读生产源码做正则断言」（重构即假红）：断言相关截图必须在真实链路里是
+// 900 宽 PNG——2 的幂缩放（320）丢小字、JPEG 有损也丢小字，模型会误判「未见」。
+// 覆盖三个落点：判定输入（首轮 prompt）、催答第 2 轮起的附屏、会话耗尽后的 chat 兜底图。
+test('aiAssert 图：判定输入/催答/chat 兜底统一 900 上限 PNG（行为断言）', async (t) => {
+  // 源图 1440 宽：900 上限按 2 的幂缩到 720；若回退到通用 540 上限会缩到 360——
+  // 720 vs 360 是这条契约的判别力所在（1080 源在两种上限下都落 540，测不出差异）。
+  const png = makeTestPng(1440, 2560, [90, 90, 90]);
+  const device = fakeDevice({ screencap: async () => ({ buffer: png, size: { w: 1440, h: 2560 } }) });
+  const caseObj = { name: 'assert-img', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { device, caseObj });
+  const session = recordingSession({ answers: [] }); // 全程空响应 → 3 轮会话催答 + chat 兜底
+  const chatCalls = [];
+  ctx.chat = async (text, opts) => { chatCalls.push({ text, images: opts?.images ?? [] }); return '{"passed": true, "reason": "热榜可见"}'; };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+
+  const widthOf = (data) => Buffer.from(data, 'base64').readUInt32BE(16); // PNG IHDR 宽（字节 16-19）
+  const assertInput = session.calls[0].images;
+  const nudgeShots = session.calls.slice(2).flatMap((call) => call.images);
+  const fallbackShots = chatCalls[0]?.images ?? [];
+  assert.equal(assertInput.length, 1, '判定输入随首轮 prompt 附屏');
+  assert.ok(nudgeShots.length >= 1, '会话催答第 2 轮起应附屏');
+  assert.equal(fallbackShots.length, 1, 'chat 兜底也应附屏');
+  for (const img of [...assertInput, ...nudgeShots, ...fallbackShots]) {
+    assert.equal(img.mimeType, 'image/png', '断言相关截图必须 PNG，JPEG 会丢小字');
+    assert.equal(widthOf(img.data), 720, '900 上限下 1440 源应缩到 720（540 上限会缩到 360）');
   }
 });

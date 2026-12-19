@@ -5,6 +5,7 @@ import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inferFamily, loadProbeFamily, saveProbeFamily, probeFamily, probeCachePath } from '../src/device/coord/probe.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const SIZE = { w: 720, h: 1280 };
 // 左上角返回箭头（中心 [48,96]）的紧致已知区域：只放行正确换算
@@ -23,8 +24,9 @@ test('探测式推断：多命中/全不命中 → 拒绝（null），不猜', (
   assert.equal(inferFamily(null, SIZE, KNOWN), null);
 });
 
-test('family-probe.json 读写（原子写）', () => {
+test('family-probe.json 读写（原子写）', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-probe-'));
+  t.after(() => cleanupDirAsync(dir));
   const file = join(dir, '.ask', 'family-probe.json');
   assert.equal(probeCachePath(dir), join(dir, '.ask', 'family-probe.json'));
   assert.equal(loadProbeFamily(file), null, '不存在 → null');
@@ -35,8 +37,9 @@ test('family-probe.json 读写（原子写）', () => {
   assert.equal(loadProbeFamily(join(dir, 'nope.json')), null);
 });
 
-test('probeFamily：一次 VLM 调用 + 命中落盘', async () => {
+test('probeFamily：一次 VLM 调用 + 命中落盘', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-probe-'));
+  t.after(() => cleanupDirAsync(dir));
   const file = join(dir, '.ask', 'family-probe.json');
   let calls = 0;
   const vlm = async ({ png, size, target, instruction }) => {

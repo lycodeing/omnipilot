@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planKey, createPlanCache } from '../src/session/plan-cache.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 test('planKey：同参数同键；文本/用例变化换键；stepIndex 不参与键（评审 #11：插删步骤不错位失效）', () => {
   const a = planKey({ caseId: 'c1', stepIndex: 3, stepText: '点击热榜' });
@@ -16,8 +17,9 @@ test('planKey：同参数同键；文本/用例变化换键；stepIndex 不参�
   assert.equal(a, planKey({ caseId: 'c1', stepIndex: 4, stepText: '点击热榜' }));
 });
 
-test('put/get 往返 + 跨实例持久化（同 stateDir 重建后仍可读）', () => {
+test('put/get 往返 + 跨实例持久化（同 stateDir 重建后仍可读）', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-pc-'));
+  t.after(() => cleanupDirAsync(dir));
   const c1 = createPlanCache(dir);
   c1.put(planKey({ caseId: 'c', stepIndex: 1, stepText: 'x' }), { tool: 'tap', params: { target: 'text=健康' } });
   const c2 = createPlanCache(dir); // 新实例 = 新 run（模拟二次执行）
@@ -29,8 +31,9 @@ test('put/get 往返 + 跨实例持久化（同 stateDir 重建后仍可读）',
   assert.equal(raw.version, 1);
 });
 
-test('LRU 截断：超出 maxEntries 淘汰最旧条目', () => {
+test('LRU 截断：超出 maxEntries 淘汰最旧条目', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-pc2-'));
+  t.after(() => cleanupDirAsync(dir));
   const c = createPlanCache(dir, { maxEntries: 3 });
   for (let i = 0; i < 5; i++) c.put(`k${i}`, { tool: 'tap', params: {} });
   const c2 = createPlanCache(dir, { maxEntries: 3 });
@@ -42,8 +45,9 @@ test('LRU 截断：超出 maxEntries 淘汰最旧条目', () => {
   assert.ok(c2.get('k4'), '最新的被保留');
 });
 
-test('缓存文件损坏 → 重建空表（不抛错）', () => {
+test('缓存文件损坏 → 重建空表（不抛错）', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-pc3-'));
+  t.after(() => cleanupDirAsync(dir));
   writeFileSync(join(dir, 'plan-cache.json'), '{broken json!!');
   const c = createPlanCache(dir);
   assert.equal(c.size(), 0);
@@ -58,8 +62,9 @@ test('planKey：serial/appVersion 变化换键（跨设备/跨版本失效）', 
   assert.equal(a, planKey({ caseId: 'c1', stepText: '点击热榜', serial: 'dev1', appVersion: '1.0' }));
 });
 
-test('delete 删除并落盘（回放失败后由调用方删除失效条目）', () => {
+test('delete 删除并落盘（回放失败后由调用方删除失效条目）', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ask-pc4-'));
+  t.after(() => cleanupDirAsync(dir));
   const c = createPlanCache(dir);
   c.put('k', { tool: 'tap', params: {} });
   c.delete('k');

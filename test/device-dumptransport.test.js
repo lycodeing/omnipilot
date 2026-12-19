@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDeviceWithExecutor } from '../src/device/android/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url)), 'utf8');
 const STATUS_LINE_ONLY = 'UI hierchary dumped to: /dev/tty\n';
@@ -81,10 +82,11 @@ test('screencap：走 exec-out 传输（裸 screencap 会报 unknown command）'
   await device.close();
 });
 
-test('dumpToFile：双通道都无 XML 时抛错且不落盘', async () => {
+test('dumpToFile：双通道都无 XML 时抛错且不落盘', async (t) => {
   const exec = makeExec({ execOutDump: STATUS_LINE_ONLY, shellDump: STATUS_LINE_ONLY });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
   const dir = mkdtempSync(join(tmpdir(), 'ask-dump-'));
+  t.after(() => cleanupDirAsync(dir));
   const target = join(dir, 'forensic.xml');
   await assert.rejects(() => device.dumpToFile(target));
   assert.ok(!existsSync(target), '失败 dump 不应写文件');

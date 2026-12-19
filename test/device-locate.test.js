@@ -8,13 +8,21 @@ import { mkdtempSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseXmlDump, truncateAtHierarchyEnd, treeHash } from '../src/device/uitree.js';
 import { createLocator, parseTarget, compileSafeRegex, findByRegex, matchSelector, matchNodeSelector, inScreen } from '../src/device/locate.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
+
+// 临时目录（探测文件/诊断落盘共用）：创建即注册 t.after 清理，避免测试收尾泄漏
+function tmpProbe(t, prefix = 'ask-locate-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => cleanupDirAsync(dir));
+  return dir;
+}
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url));
 const nodes = parseXmlDump(truncateAtHierarchyEnd(readFileSync(FIXTURE, 'utf8')));
 const hash = treeHash(nodes);
 
-function makeLocator({ fromCache = false } = {}) {
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'family-probe.json');
+function makeLocator(t, { fromCache = false } = {}) {
+  const probeFile = join(tmpProbe(t), 'family-probe.json');
   const vlmCache = new Map();
   const locate = createLocator({
     getTree: async () => ({ nodes, hash, dumpMs: 5, fromCache }),
@@ -35,8 +43,8 @@ test('parseTarget：各 selector 形式', () => {
   assert.deepEqual(parseTarget('电子相册'), { kind: 'auto', text: '电子相册' });
 });
 
-test('策略1 精确文本：命中并按 §5.4.2 解析到可点祖先', async () => {
-  const { locate } = makeLocator();
+test('策略1 精确文本：命中并按 §5.4.2 解析到可点祖先', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('电子相册');
   assert.equal(r.ok, true);
   assert.equal(r.strategy, 'exact_text');
@@ -46,8 +54,8 @@ test('策略1 精确文本：命中并按 §5.4.2 解析到可点祖先', async 
   assert.deepEqual(r.identity, { text: '', contentDesc: '', resourceId: 'com.example:id/album_item', cls: 'android.widget.LinearLayout', clickable: true });
 });
 
-test('策略1：本就可点的节点直接返回，无警告', async () => {
-  const { locate } = makeLocator();
+test('策略1：本就可点的节点直接返回，无警告', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('新建相册');
   assert.equal(r.ok, true);
   assert.equal(r.strategy, 'exact_text');
@@ -55,8 +63,8 @@ test('策略1：本就可点的节点直接返回，无警告', async () => {
   assert.equal(r.warning, undefined);
 });
 
-test('策略2 正则/包含：短文本命中长 text', async () => {
-  const { locate } = makeLocator();
+test('策略2 正则/包含：短文本命中长 text', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('电子');
   assert.equal(r.strategy, 'regex');
   assert.deepEqual(r.bounds, [16, 140, 704, 300]);
@@ -65,8 +73,8 @@ test('策略2 正则/包含：短文本命中长 text', async () => {
   assert.deepEqual(d.bounds, [16, 72, 80, 120], 'content-desc 命中 btn_back');
 });
 
-test('策略3 resource-id：id 全名或短名均命中', async () => {
-  const { locate } = makeLocator();
+test('策略3 resource-id：id 全名或短名均命中', async (t) => {
+  const { locate } = makeLocator(t);
   const r1 = await locate('album_name');
   assert.equal(r1.strategy, 'resource_id');
   assert.deepEqual(r1.bounds, [16, 140, 704, 300]);
@@ -75,8 +83,8 @@ test('策略3 resource-id：id 全名或短名均命中', async () => {
   assert.deepEqual(r2.bounds, [16, 140, 704, 300], '日期节点不可点 → 解析到 item0');
 });
 
-test('策略3 class+index：类名与 #index 选取', async () => {
-  const { locate } = makeLocator();
+test('策略3 class+index：类名与 #index 选取', async (t) => {
+  const { locate } = makeLocator(t);
   const r1 = await locate('class=android.widget.Button');
   assert.equal(r1.strategy, 'class_index');
   assert.deepEqual(r1.bounds, [200, 980, 520, 1060]);
@@ -87,8 +95,8 @@ test('策略3 class+index：类名与 #index 选取', async () => {
   assert.equal(r3.strategy, 'class_index', 'auto 目标形如类名也走 class_index');
 });
 
-test('策略5 失败：返回候选列表让模型改写描述', async () => {
-  const { locate } = makeLocator();
+test('策略5 失败：返回候选列表让模型改写描述', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('不存在的元素xyz');
   assert.equal(r.ok, false);
   assert.equal(r.bounds, null);
@@ -97,8 +105,8 @@ test('策略5 失败：返回候选列表让模型改写描述', async () => {
   assert.ok(r.candidates.every((c) => c.text || c.contentDesc));
 });
 
-test('策略1 多命中：按面积最小优先', async () => {
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+test('策略1 多命中：按面积最小优先', async (t) => {
+  const probeFile = join(tmpProbe(t), 'p.json');
   const small = { index: 0, text: '按钮', cls: 'B', resourceId: '', contentDesc: '', clickable: true, enabled: true, bounds: [100, 500, 200, 600], center: [150, 550], children: [] };
   const big = { index: 1, text: '按钮', cls: 'B', resourceId: '', contentDesc: '', clickable: true, enabled: true, bounds: [0, 0, 700, 100], center: [350, 50], children: [] };
   const locate = createLocator({
@@ -112,8 +120,8 @@ test('策略1 多命中：按面积最小优先', async () => {
   assert.deepEqual(r.bounds, [100, 500, 200, 600]);
 });
 
-test('同一文本同时命中 label 与关联 input 时优先可点控件', async () => {
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+test('同一文本同时命中 label 与关联 input 时优先可点控件', async (t) => {
+  const probeFile = join(tmpProbe(t), 'p.json');
   const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
   const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
   const locate = createLocator({
@@ -129,8 +137,8 @@ test('同一文本同时命中 label 与关联 input 时优先可点控件', asy
   assert.equal(r.identity.resourceId, 'account');
 });
 
-test('hint 缓存来自不可点 label 时回退策略链，选关联 input', async () => {
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+test('hint 缓存来自不可点 label 时回退策略链，选关联 input', async (t) => {
+  const probeFile = join(tmpProbe(t), 'p.json');
   const label = { index: 0, text: '用户名', cls: 'web.text', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [40, 100, 100, 120], center: [70, 110], children: [] };
   const input = { index: 1, text: '', cls: 'web.textbox', resourceId: 'account', contentDesc: '用户名', clickable: true, enabled: true, bounds: [120, 96, 300, 128], center: [210, 112], children: [] };
   const locate = createLocator({
@@ -148,8 +156,8 @@ test('hint 缓存来自不可点 label 时回退策略链，选关联 input', as
   assert.deepEqual(r.bounds, input.bounds);
 });
 
-test('hint 跨执行坐标缓存：bounds+identity 双重校验命中 → strategy=cache', async () => {
-  const { locate } = makeLocator();
+test('hint 跨执行坐标缓存：bounds+identity 双重校验命中 → strategy=cache', async (t) => {
+  const { locate } = makeLocator(t);
   const first = await locate('电子相册');
   const again = await locate('电子相册', { hintBounds: first.bounds, hintIdentity: first.identity });
   assert.equal(again.strategy, 'cache');
@@ -157,8 +165,8 @@ test('hint 跨执行坐标缓存：bounds+identity 双重校验命中 → strate
   assert.deepEqual(again.identity, first.identity);
 });
 
-test('hint 校验失败（identity 不符 / 缺 identity / bounds 无节点）→ 弃用走正常链', async () => {
-  const { locate } = makeLocator();
+test('hint 校验失败（identity 不符 / 缺 identity / bounds 无节点）→ 弃用走正常链', async (t) => {
+  const { locate } = makeLocator(t);
   const bad1 = await locate('电子相册', { hintBounds: [16, 140, 704, 300], hintIdentity: { text: '别的', cls: 'X' } });
   assert.equal(bad1.strategy, 'exact_text');
   const bad2 = await locate('电子相册', { hintBounds: [16, 140, 704, 300] });
@@ -167,8 +175,8 @@ test('hint 校验失败（identity 不符 / 缺 identity / bounds 无节点）�
   assert.equal(bad3.strategy, 'exact_text');
 });
 
-test('VLM 兜底（注入函数）：family 换算 + 结果缓存命中不再调模型', async () => {
-  const { locate } = makeLocator();
+test('VLM 兜底（注入函数）：family 换算 + 结果缓存命中不再调模型', async (t) => {
+  const { locate } = makeLocator(t);
   let calls = 0;
   const vlm = async ({ png, size, target }) => {
     calls++;
@@ -190,22 +198,22 @@ test('VLM 兜底（注入函数）：family 换算 + 结果缓存命中不再调
   assert.equal(calls, 1);
 });
 
-test('VLM：无 family 且无探测缓存 → 拒绝不猜（§5.5.3）', async () => {
-  const { locate } = makeLocator();
+test('VLM：无 family 且无探测缓存 → 拒绝不猜（§5.5.3）', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('蓝色圆形按钮', { vlm: async () => ({ raw: [250, 300, 500, 600] }) });
   assert.equal(r.ok, false);
   assert.match(r.error, /坐标策略/);
 });
 
-test('VLM：换算越界 → 告警失败（family 约定用错的典型表现）', async () => {
-  const { locate } = makeLocator();
+test('VLM：换算越界 → 告警失败（family 约定用错的典型表现）', async (t) => {
+  const { locate } = makeLocator(t);
   const r = await locate('蓝色圆形按钮', { vlm: async () => ({ raw: [500, 500, 1500, 1500], family: 'glm' }) });
   assert.equal(r.ok, false);
   assert.match(r.error, /越界/);
 });
 
-test('treeCacheHit / dumpMs 透传；空 target 报错', async () => {
-  const { locate } = makeLocator({ fromCache: true });
+test('treeCacheHit / dumpMs 透传；空 target 报错', async (t) => {
+  const { locate } = makeLocator(t, { fromCache: true });
   const r = await locate('新建相册');
   assert.equal(r.treeCacheHit, true);
   assert.equal(r.dumpMs, 5);
@@ -214,8 +222,8 @@ test('treeCacheHit / dumpMs 透传；空 target 报错', async () => {
   assert.match(empty.error, /target 为空/);
 });
 
-test('clickable=false 且无祖先可点 → 向下找可点子孙（§5.4.2 顺序 3）', async () => {
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-')), 'p.json');
+test('clickable=false 且无祖先可点 → 向下找可点子孙（§5.4.2 顺序 3）', async (t) => {
+  const probeFile = join(tmpProbe(t), 'p.json');
   const child = { index: 0, text: '', cls: 'C', resourceId: 'x:id/ok', contentDesc: '', clickable: true, enabled: true, bounds: [10, 10, 90, 90], center: [50, 50], children: [], parent: null };
   const parent = { index: 0, text: '确定', cls: 'P', resourceId: '', contentDesc: '', clickable: false, enabled: true, bounds: [0, 0, 100, 100], center: [50, 50], children: [child], parent: null };
   Object.defineProperty(child, 'parent', { value: parent, enumerable: false });
@@ -230,7 +238,7 @@ test('clickable=false 且无祖先可点 → 向下找可点子孙（§5.4.2 顺
   assert.deepEqual(r.bounds, [10, 10, 90, 90], '解析到可点子节点');
 });
 
-test('within 行内作用域定位：scope 行内的目标按钮', async () => {
+test('within 行内作用域定位：scope 行内的目标按钮', async (t) => {
   // 两行列表：行1=年度体检套餐+测评按钮A，行2=专项筛查套餐+测评按钮B
   const flat = [
     { index:0, text:'年度体检套餐', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,300,700,400], center:[370,350], children:[] },
@@ -238,7 +246,7 @@ test('within 行内作用域定位：scope 行内的目标按钮', async () => {
     { index:2, text:'专项筛查套餐', cls:'TextView', resourceId:'', contentDesc:'', clickable:false, bounds:[40,450,700,550], center:[370,500], children:[] },
     { index:3, text:'测评', cls:'TextView', resourceId:'', contentDesc:'', clickable:true, bounds:[800,470,1000,530], center:[900,500], children:[] },
   ];
-  const probeFile = join(mkdtempSync(join(tmpdir(), 'ask-locate-w-')), 'family-probe.json');
+  const probeFile = join(tmpProbe(t, 'ask-locate-w-'), 'family-probe.json');
   const locate = createLocator({
     getTree: async () => ({ nodes: flat, hash: treeHash(flat), dumpMs: 1, fromCache: false }),
     getSize: async () => ({ w: 1080, h: 2340 }),
@@ -320,9 +328,9 @@ test('两套 selector 语法对 text*= 判定一致', () => {
   assert.ok(matchSelector(flat, 'text=热度榜'), 'text= 精确匹配仍工作');
 });
 
-test('LOCATE_MISS 落盘树快照：flat 写入 missDumpDir 供排查', async () => {
+test('LOCATE_MISS 落盘树快照：flat 写入 missDumpDir 供排查', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   const flat = [
     { index: 0, text: '', contentDesc: '确认', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 0, 0, 0], children: [] },
     { index: 1, text: '立即提交', contentDesc: '', resourceId: '', cls: 'Button', clickable: true, bounds: [23, 2160, 1057, 2278], children: [] },
@@ -345,7 +353,7 @@ test('LOCATE_MISS 落盘树快照：flat 写入 missDumpDir 供排查', async ()
   assert.equal(snap.nodes[0].contentDesc, '确认', '快照应保留零面积节点的 contentDesc');
 });
 
-test('诊断 reason 与定位链同源：各 selector 形态都能识别「零面积被过滤」', async () => {
+test('诊断 reason 与定位链同源：各 selector 形态都能识别「零面积被过滤」', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
   // 目标节点统一为 contentDesc='确认'、零面积 bounds；各形态 selector 都应命中它
   const flat = [
@@ -354,7 +362,7 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
   ];
   const targets = ['text=确认', 'text*=确', 'desc=确认', 're:确认'];
   for (const target of targets) {
-    const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+    const dir = tmpProbe(t, 'ask-locate-miss-');
     const locate = createLocator({
       getTree: async () => ({ nodes: flat, hash: 'h', dumpMs: 1, fromCache: false }),
       getSize: async () => ({ w: 1080, h: 2400 }),
@@ -374,7 +382,7 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
     { index: 0, text: '年度体检套餐', contentDesc: '', resourceId: '', cls: 'TextView', clickable: false, bounds: [0, 100, 200, 150], children: [] },
     { index: 1, text: '别的按钮', contentDesc: '', resourceId: '', cls: 'Button', clickable: false, bounds: [420, 110, 660, 145], children: [] },
   ];
-  const wDir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const wDir = tmpProbe(t, 'ask-locate-miss-');
   const wLocate = createLocator({
     getTree: async () => ({ nodes: wFlat, hash: 'h', dumpMs: 1, fromCache: false }),
     getSize: async () => ({ w: 1080, h: 2400 }),
@@ -389,9 +397,9 @@ test('诊断 reason 与定位链同源：各 selector 形态都能识别「零�
   assert.equal(wsnap.reason, 'within 作用域未命中', 'within 应给出专属文案');
 });
 
-test('诊断快照：6 个树上下文字段齐全 + 密码节点脱敏 + 未注入不落盘', async () => {
+test('诊断快照：6 个树上下文字段齐全 + 密码节点脱敏 + 未注入不落盘', async (t) => {
   const { mkdtempSync, readdirSync, writeFileSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   const flat = [
     { index: 0, text: 'pa55w0rd', contentDesc: '密码内容', password: true, resourceId: '', cls: 'EditText', clickable: false, bounds: [0, 100, 200, 150], children: [] },
   ];
@@ -418,7 +426,7 @@ test('诊断快照：6 个树上下文字段齐全 + 密码节点脱敏 + 未注
   assert.equal(snap.nodes[0].password, true);
 
   // 未注入 missDumpDir：不落盘、不影响返回
-  const dir2 = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir2 = tmpProbe(t, 'ask-locate-miss-');
   const locate2 = createLocator({
     getTree: async () => tree,
     getSize: async () => ({ w: 1080, h: 2400 }),
@@ -431,9 +439,9 @@ test('诊断快照：6 个树上下文字段齐全 + 密码节点脱敏 + 未注
   assert.equal(readdirSync(dir2).length, 0);
 });
 
-test('诊断落盘失败不污染定位结果（目录路径被文件占用）', async () => {
+test('诊断落盘失败不污染定位结果（目录路径被文件占用）', async (t) => {
   const { mkdtempSync } = await import('node:fs');
-  const blocker = join(mkdtempSync(join(tmpdir(), 'ask-locate-miss-')), 'blocker');
+  const blocker = join(tmpProbe(t, 'ask-locate-miss-'), 'blocker');
   const { writeFileSync: wf } = await import('node:fs');
   wf(blocker, 'not a dir'); // mkdir 会抛 EEXIST/ENOTDIR
   const locate = createLocator({
@@ -448,9 +456,9 @@ test('诊断落盘失败不污染定位结果（目录路径被文件占用）',
   assert.match(r.error, /未找到目标/, '错误信息仍是正常的定位失败');
 });
 
-test('TREE_UNAVAILABLE + 有 vlm：树不可用仍走到 VLM 分支返回坐标', async () => {
+test('TREE_UNAVAILABLE + 有 vlm：树不可用仍走到 VLM 分支返回坐标', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   // family=deepseek 的 toPixels 需要探测缓存；直接给 probeFile 写一个 deepseek 族
   const probe = join(dir, 'family-probe.json');
   const { writeFileSync: wf } = await import('node:fs');
@@ -472,9 +480,9 @@ test('TREE_UNAVAILABLE + 有 vlm：树不可用仍走到 VLM 分支返回坐标'
   assert.ok(Array.isArray(r.bounds) || Array.isArray(r.center), '应有可用坐标');
 });
 
-test('TREE_UNAVAILABLE + 无 vlm：返回结构化 code 且落盘诊断（不伪装普通 MISS）', async () => {
+test('TREE_UNAVAILABLE + 无 vlm：返回结构化 code 且落盘诊断（不伪装普通 MISS）', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   const locate = createLocator({
     getTree: async () => { throw new Error('uia2 busy；UiAutomation 槽被占用'); },
     getSize: async () => ({ w: 1080, h: 2400 }),
@@ -494,9 +502,9 @@ test('TREE_UNAVAILABLE + 无 vlm：返回结构化 code 且落盘诊断（不伪
   assert.equal(Array.isArray(snap.nodes) && snap.nodes.length, 0, '树不可用时快照 nodes 为空数组');
 });
 
-test('TREE_UNAVAILABLE + VLM 也失败：早退仍带 TREE_UNAVAILABLE（不让上层空等 waitIdle）', async () => {
+test('TREE_UNAVAILABLE + VLM 也失败：早退仍带 TREE_UNAVAILABLE（不让上层空等 waitIdle）', async (t) => {
   const { mkdtempSync, writeFileSync: wf } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   const probe = join(dir, 'family-probe.json');
   wf(probe, JSON.stringify({ family: 'deepseek' }));
   const locate = createLocator({
@@ -514,9 +522,9 @@ test('TREE_UNAVAILABLE + VLM 也失败：早退仍带 TREE_UNAVAILABLE（不让�
 
 // 守护：树不可用时没有可信的 tree.hash 做缓存失效，vlmCache 键「tree-unavailable:<错误文本>」
 // 不随画面变化——同 target 会跨画面命中陈旧 VLM 坐标点错位置。树不可用路径必须跳过 vlmCache。
-test('TREE_UNAVAILABLE：vlmCache 不得跨画面复用（每次都重新看图）', async () => {
+test('TREE_UNAVAILABLE：vlmCache 不得跨画面复用（每次都重新看图）', async (t) => {
   const { mkdtempSync, writeFileSync: wf } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-vlm-'));
+  const dir = tmpProbe(t, 'ask-locate-vlm-');
   const probe = join(dir, 'family-probe.json');
   wf(probe, JSON.stringify({ family: 'deepseek' }));
   const vlmCache = new Map();
@@ -536,9 +544,9 @@ test('TREE_UNAVAILABLE：vlmCache 不得跨画面复用（每次都重新看图�
   assert.notDeepEqual(r2.center, r1.center, '画面已变，坐标应不同');
 });
 
-test('SIZE_UNAVAILABLE + treeError：双重故障拼接错误 + 落盘诊断', async () => {
+test('SIZE_UNAVAILABLE + treeError：双重故障拼接错误 + 落盘诊断', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   const locate = createLocator({
     getTree: async () => { throw new Error('uia2 busy'); },
     getSize: async () => { throw new Error('wm size 不可用'); },
@@ -559,9 +567,9 @@ test('SIZE_UNAVAILABLE + treeError：双重故障拼接错误 + 落盘诊断', a
   assert.match(snap.treeError, /uia2 busy/);
 });
 
-test('MISS_DUMP_MAX_FILES：写满 20 后第 21 次不落盘', async () => {
+test('MISS_DUMP_MAX_FILES：写满 20 后第 21 次不落盘', async (t) => {
   const { mkdtempSync, readdirSync, writeFileSync: wf } = await import('node:fs');
-  const dir = mkdtempSync(join(tmpdir(), 'ask-locate-miss-'));
+  const dir = tmpProbe(t, 'ask-locate-miss-');
   // 预填 20 个占位文件
   for (let i = 0; i < 20; i++) wf(join(dir, `locate-miss-${i}.json`), '{}');
   const locate = createLocator({
