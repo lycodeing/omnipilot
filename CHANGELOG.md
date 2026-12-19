@@ -4,6 +4,46 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## 未发布（Unreleased）
+
+Agent 调用过程的效率优化：系统提示词净化、动作后附图、final 提前结束、上下文治理攒批改写，
+以及两处显示/诊断修复。
+
+### 性能
+
+- **资源加载边界**：测试 agent 不再加载运行机器的编码助手环境——全局与项目的 AGENTS.md、
+  ~/.agents/skills 等处的全局技能、settings.json 登记的扩展包（实测系统提示词 52.9KB 里
+  46.6KB 来自这些，全局扩展还把 subagent 工具注册进了测试 agent）。系统提示词 52.9KB → 7.7KB，
+  技能 30 → 2（只留包内），工具 29 → 28。
+- **动作后附图**：动作/等待类工具（tap/key/input/swipe/scroll/long_press/wait_element/
+  wait_idle/launch/terminate）的结果附动作后的截图，与取证共用同一次截屏；模型不必再调
+  screen（实测一次运行 10 次 screen 占总耗时 15%）。web/wmpf/miniprogram 默认开（平台包
+  fastUi），android 默认关（adb 截屏慢，ASK_ACTION_SHOT=1/0 可覆盖）；同轮并行多个调用只给
+  最后一个会附图的调用附；screen 工具入档复用自己截的图。
+- **final 提前结束**：可确认目标达成的工具（wait_element/wait_idle/data_store/data_extract/
+  data_query/auto_flow/tap_each_row/web_form_flow）加可选 final；成功且带 final 时结果带
+  terminate:true，SDK 循环直接结束，不再发收尾轮（实测 11 轮 25.7 秒、占 13%）；失败照常继续。
+- **上下文治理攒批改写**：图片剪枝与步骤窗口折叠攒到两倍阈值再一次性处理（提示词缓存按前缀
+  命中，历史深处每改一次、其后缓存全失效）；折叠摘要改用陈述句（旧方括号写法会被模型当调用
+  语法照抄，实测 3 次 12 秒）。
+- **平台工具面裁剪**：web/wmpf/miniprogram 不给在该平台必然失败的工具（net_profile、sms_read、
+  wmpf 的 launch/terminate、小程序的 terminate、非 web 的 web_form_flow）；wait_element 默认
+  超时轻量平台 6 秒、android 10 秒。
+- **步首附图复用 / 断言附图 JPEG 化**：上一步刚附过画面且 ≤1.5s 时步骤开始直接复用；断言输入图
+  给模型的那份改用压缩器按体积选格式（PNG 单张 ~240KB → JPEG ~56KB），入档仍是 PNG。
+
+### 修复
+
+- **控制台逐步耗时**：打印本步墙钟时长，不再是最后一个工具步的耗时（24 秒的 ai 步曾显示 337ms）。
+- **模型接口报错显式化**：接口报错（stopReason=error）打日志并判 run 终态 error，不再被当成
+  「模型空轮」重试 3 次后继续；transcript 的 agent_turn 补 errorMessage。
+
+### 测试
+
+- 新增 session-resource-loader、tools-observation、tools-completion 测试；run-loop 补
+  final、步首附图复用、断言附图 JPEG、墙钟日志、接口报错失败等用例。
+- 全量 `npm test`：1553 项 / 1524 通过 / 29 跳过 / 0 失败（跳过项均需真机或真浏览器）。
+
 ## v0.4.0 — 2026-12-19
 
 WMPF（PC 微信小程序）平台接入、小程序横向手势，Web/Android 评审修复与插件集成面，
