@@ -268,8 +268,11 @@ export async function createDevice({ mode = 'launch', cdpUrl = null, headless = 
     async readText(selector) {
       return readTextFromTree(dumpTree, selector);
     },
+    // screen_diff 语义是「现在和上一次画面比」：必须 fresh 取树。TreeCache 的 4s TTL
+    // 会把刚发生的勾选/弹窗变化吞掉，返回陈旧 hash 让 changed 误判为 false
+    // （与 android dumpTree({fresh:true}) / miniprogram screenDiffHash 同口径）。
     async screenDiffHash() {
-      return (await dumpTree()).hash;
+      return (await dumpTree({ fresh: true })).hash;
     },
 
     // —— 操作 ——（动作成功后一律 markDirty；tap 响应判定走 §5.4.3 延迟确认，不即时 dump）

@@ -27,6 +27,9 @@ function inferOrientation(w, h) {
 
 // ---- 策略注册表 ----
 
+// 小程序舞台档的 deviceType 词汇：设备层自报 miniprogram / wmpf；miniapp 为旧 run.json 兼容。
+const MINIAPP_DEVICE_TYPES = new Set(['miniprogram', 'wmpf', 'miniapp'])
+
 const STRATEGIES = {
   /** 手机竖屏（默认）：窄柱回放，详情区占主导 */
   mobile: {
@@ -52,7 +55,9 @@ const STRATEGIES = {
   },
   /** 小程序（尺寸与手机相同，但未来可能有独立布局需求） */
   miniapp: {
-    match: () => false, // 当前由 meta.deviceType === 'miniapp' 显式触发
+    // 尺寸与手机相同，无法靠尺寸区分；由 meta.deviceType 显式触发
+    // （miniprogram / wmpf，兼容旧 run.json 的 miniapp）。
+    match: () => false,
     profile: (size) => ({
       aspect: size ? size.w / size.h : 9 / 19.5,
       orientation: 'portrait',
@@ -75,12 +80,13 @@ const FALLBACK_PROFILE = {
 /**
  * 工厂方法：根据设备元信息选择舞台策略，返回 StageProfile。
  * @param {Object} deviceMeta - meta.device 对象 { serial, size, model }
- * @param {string} [deviceType] - meta.deviceType（'android'|'ios'|'desktop'|'miniapp'）
+ * @param {string} [deviceType] - meta.deviceType（'android'|'ios'|'desktop'|'miniprogram'|'wmpf'，
+ *   兼容旧 run.json 的 'miniapp'）
  * @returns {StageProfile}
  */
 export function resolveStageProfile(deviceMeta, deviceType) {
   // 显式设备类型优先
-  if (deviceType === 'miniapp') {
+  if (MINIAPP_DEVICE_TYPES.has(deviceType)) {
     const size = parseDeviceSize(deviceMeta && deviceMeta.size)
     return STRATEGIES.miniapp.profile(size)
   }

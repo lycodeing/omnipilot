@@ -2,8 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseWmpfSerial, WmpfCdpError } from '../src/device/wmpf/cdp/session.js';
+import { parseWmpfSerial, WmpfCdpError, connectWmpfCdp } from '../src/device/wmpf/cdp/session.js';
 import { appIdOf, createDevice, pickTarget } from '../src/device/wmpf/index.js';
+import { createWmpfSession } from '../src/device/wmpf/session.js';
 import { createGestures } from '../src/device/wmpf/gestures.js';
 import { createInput } from '../src/device/wmpf/input.js';
 import {
@@ -85,6 +86,17 @@ test('createDevice：树/定位/点击/截图走门面契约', async () => {
   await device.close();
 });
 
+test('screenDiffHash：必须 fresh 取树，缓存命中不得吞掉刚发生的画面变化', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  const snapshotReads = () => cdp.evaluations.filter((expr) => expr.includes('active.frame.contentWindow')).length;
+  await device.dumpTree(); // 先建立缓存：默认 dumpTree 在 TTL 内会直接命中
+  const before = snapshotReads();
+  await device.screenDiffHash();
+  assert.equal(snapshotReads(), before + 1, 'screenDiffHash 必须重新遍历 DOM，不得复用 TreeCache');
+  await device.close();
+});
+
 // —— 断线重连（实测回归）——
 // 小程序重载 / 调试器随 WMPF 主进程重启会关闭根连接（miniapp 重连替换旧连接，
 // 代理连带关闭客户端 ws，实测 2026-12-18 点开活动详情页期间发生）。
@@ -148,6 +160,221 @@ test('createDevice：显式 close 后不再重连（响亮报错）', async () =
   await device.close();
   await assert.rejects(async () => device.screencap(), /已关闭|关闭/);
   assert.equal(created.length, 1, 'close 后不得再建连接');
+});
+
+// —— 写命令重试守卫（fake WebSocket 直连真实传输层）——
+// WMPF_CDP_TIMEOUT / 断连未确认：命令可能已执行、只是响应丢了，写命令不得自动重发；
+// 只有 ws.send 抛异常（确认未发出）才允许重连重试（对齐 miniprogram cdp-client 的 delivery 三态）。
+
+function createFakeWebSocket({ onSend = null } = {}) {
+  const sockets = [];
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0; // CONNECTING
+      this.sent = [];
+      this.listeners = new Map();
+      sockets.push(this);
+      queueMicrotask(() => {
+        if (this.readyState !== 0) return; // 先关闭的连接不再补发 open
+        this.readyState = 1; // OPEN
+        this.emit('open');
+      });
+    }
+
+    addEventListener(type, handler) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(handler);
+    }
+
+    removeEventListener(type, handler) {
+      this.listeners.get(type)?.delete(handler);
+    }
+
+    emit(type, event = {}) {
+      for (const handler of [...(this.listeners.get(type) ?? [])]) handler(event);
+    }
+
+    respond(id, payload) {
+      queueMicrotask(() => this.emit('message', { data: JSON.stringify({ id, ...payload }) }));
+    }
+
+    send(raw) {
+      const message = JSON.parse(raw);
+      this.sent.push(message);
+      // onSend 返回 true 表示测试已接管（回应/静默/抛异常）；抛异常模拟 ws.send 失败（未发出）。
+      const handled = onSend ? onSend({
+        socket: this,
+        message,
+        respond: (payload) => this.respond(message.id, payload),
+      }) : false;
+      if (!handled) this.autoRespond(message);
+    }
+
+    autoRespond(message) {
+      if (message.method === 'Target.getTargets') {
+        this.respond(message.id, { result: { targetInfos: [{ type: 'page', url: PAGE_URL, targetId: 'A' }] } });
+        return;
+      }
+      if (message.method === 'Target.attachToTarget') {
+        this.respond(message.id, { result: { sessionId: 'SESSION' } });
+        return;
+      }
+      this.respond(message.id, { result: {} });
+    }
+
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3; // CLOSED
+      this.emit('close');
+    }
+  }
+  return { FakeWebSocket, sockets };
+}
+
+async function makeSocketSession(FakeWebSocket, { connectionOptions = {}, log = { warn() {} } } = {}) {
+  return createWmpfSession({
+    endpoint: { host: '127.0.0.1', port: 62000 },
+    appId: 'wx201f04ef8f8d6b7c',
+    connect: (options) => connectWmpfCdp({ ...options, webSocketFactory: FakeWebSocket }),
+    connectionOptions,
+    log,
+  });
+}
+
+test('写命令超时（投递未知）：不重发，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message }) => message.method === 'Input.dispatchTouchEvent', // 接管但不回应 → 超时
+  });
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  const inputSends = () => sockets
+    .flatMap((socket) => socket.sent)
+    .filter((message) => message.method === 'Input.dispatchTouchEvent').length;
+  await assert.rejects(
+    session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [] }),
+    (error) => {
+      assert.equal(error.code, 'ACTION_COMMIT_UNCERTAIN');
+      assert.equal(error.delivery, 'unknown');
+      assert.match(error.message, /不自动重发/);
+      return true;
+    },
+  );
+  assert.equal(inputSends(), 1, '写命令投递状态未知时只允许发出一次');
+  assert.equal(sockets.length, 1, '写命令超时不得重连重发');
+  session.close();
+});
+
+test('写命令断连未确认（WMPF_CDP_CLOSED）：不重发，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ socket, message }) => {
+      if (message.method !== 'Input.dispatchKeyEvent') return false;
+      setTimeout(() => socket.close(), 5); // 命令已发出后连接断开、响应丢失
+      return true;
+    },
+  });
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 500 } });
+  await assert.rejects(
+    session.send('Input.dispatchKeyEvent', { type: 'keyUp' }),
+    (error) => {
+      assert.equal(error.code, 'ACTION_COMMIT_UNCERTAIN');
+      assert.equal(error.delivery, 'unknown');
+      return true;
+    },
+  );
+  assert.equal(sockets.length, 1, '断连未确认时不得重连重发写命令');
+  session.close();
+});
+
+test('写命令 send 抛异常（确认未发出）：允许重试一次', async () => {
+  let attempts = 0;
+  const { FakeWebSocket } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Input.insertText') return false;
+      attempts++;
+      if (attempts === 1) throw new Error('socket write failed'); // 模拟 ws.send 抛异常（未发出）
+      respond({ result: {} });
+      return true;
+    },
+  });
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 200 } });
+  assert.deepEqual(await session.send('Input.insertText', { text: '你好' }), {});
+  assert.equal(attempts, 2, '确认未发出的写命令应重试一次');
+  session.close();
+});
+
+test('只读命令超时：重连后重试一次，不抛提交不确定', async () => {
+  let evaluateAttempts = 0;
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Runtime.evaluate') return false;
+      evaluateAttempts++;
+      // CDP 响应形态：{ result: { result: { value } } }，传输层解开外层后 evaluate 取 .result.value
+      if (evaluateAttempts > 1) respond({ result: { result: { value: '42' } } });
+      return true; // 首次不回应 → 超时
+    },
+  });
+  const log = {
+    warn(message) {
+      // 超时即视为连接已死：在重试前断开首条连接，验证真的走了「重连 → 重试」路径。
+      if (message.includes('重连后重试一次')) sockets[0]?.close();
+    },
+  };
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 }, log });
+  assert.equal(await session.evaluate('1 + 41', { timeoutMs: 25 }), '42');
+  assert.equal(sockets.length, 2, '只读命令超时应重连');
+  assert.equal(evaluateAttempts, 2, '重连后重试一次');
+  session.close();
+});
+
+// —— 按下态收尾（press 的 unknown 补 release；release 的 unknown 不补）——
+// cdpTouchTap 是「touchStart → touchEnd」两条独立 CDP 命令：press 投递未知时目标可能停在
+// 按下态，必须尽力补一条 release；release 投递未知时补第二条会在同一坐标二次触发业务点击
+// （与 miniprogram cdp-mp.dispatchPointerGesture 的 press/release 分支同口径）。
+
+async function makeSocketGestures(FakeWebSocket, { connectionOptions = {} } = {}) {
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions });
+  const gestures = createGestures({ session, markDirty: () => {}, screenSize: async () => ({ w: 408, h: 774 }) });
+  return { session, gestures };
+}
+
+function dispatchedTouchTypes(sockets) {
+  return sockets
+    .flatMap((socket) => socket.sent)
+    .filter((message) => message.method === 'Input.dispatchTouchEvent')
+    .map((message) => message.params.type);
+}
+
+test('cdpTouchTap：touchStart 投递未知 → 补发一次 touchEnd 释放按下态，原错误仍上报', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Input.dispatchTouchEvent') return false;
+      if (message.params.type === 'touchStart') return true; // 接管但不回应 → 超时（可能已送达）
+      respond({ result: {} });
+      return true;
+    },
+  });
+  const { session, gestures } = await makeSocketGestures(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  const result = await gestures.cdpTouchTap(100, 200);
+  assert.deepEqual(dispatchedTouchTypes(sockets), ['touchStart', 'touchEnd'], 'press 不重发，且恰好补发一条 release');
+  assert.equal(result.ok, false, '补发 release 不改变失败结论');
+  assert.match(result.error, /touchStart 可能已送达，已尝试补发 touchEnd/);
+  session.close();
+});
+
+test('cdpTouchTap：touchEnd 投递未知 → 不补发第二条 touchEnd', async () => {
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Input.dispatchTouchEvent') return false;
+      if (message.params.type === 'touchEnd') return true; // 接管但不回应 → 超时
+      respond({ result: {} });
+      return true;
+    },
+  });
+  const { session, gestures } = await makeSocketGestures(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  const result = await gestures.cdpTouchTap(100, 200);
+  assert.deepEqual(dispatchedTouchTypes(sockets), ['touchStart', 'touchEnd'], 'release 的 unknown 不得再补一条（重复 release = 二次点击）');
+  assert.equal(result.ok, false);
+  session.close();
 });
 
 // —— 一键回首页（key: home）——
