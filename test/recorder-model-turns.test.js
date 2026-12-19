@@ -108,7 +108,7 @@ describe('createChatClient 模型往返记账', () => {
     assert.equal(await chat('判定'), '{"ok":1}');
     const doc = await rec.finish('pass');
     assert.equal(doc.modelStats.turns, 2, '首次 500 + 重试成功 = 2 次模型往返');
-    assert.ok(doc.modelStats.totalMs >= 30, `两轮合计应不少于 30ms，实际 ${doc.modelStats.totalMs}ms`);
+    assert.ok(doc.modelStats.totalMs >= 20, `两轮合计应不少于 20ms（每轮 sleep 15ms，定时器粒度允许 ±5ms 抖动），实际 ${doc.modelStats.totalMs}ms`);
   });
 
   test('小模型调用发生在工具步执行期间：耗时记到该工具步', async (t) => {
