@@ -992,9 +992,19 @@ test('特征：正文照抄新摘要写法（此前已执行的工具调用：�
 
 // —— 上下文治理攒批：攒到两倍窗口才改写历史（减少提示词缓存未命中）——
 test('上下文治理攒批：步数未超两倍窗口不折叠，超了才一次折到位；图片阈值同步放宽', async (t) => {
-  const steps = Array.from({ length: 7 }, (_, i) => ({ type: 'ai', text: `动作${i + 1}` }));
+  const steps = Array.from({ length: 11 }, (_, i) => ({ type: 'ai', text: `动作${i + 1}` }));
   const caseObj = { name: 'gov-batch', steps };
-  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj, answers: ['已处理'] });
+  const { ctx, recorder, session, toolMap } = setup(t, { caseObj, answers: ['已处理'] });
+  // 治理看到的是 sessionManager 的投影（真实运行里 SDK 写同一份）；假会话的 prompt 同步回放消息进去
+  const sm = SessionManager.inMemory(os.tmpdir());
+  const gov = createContextGovernor({ sessionManager: sm });
+  const basePrompt = session.prompt.bind(session);
+  session.prompt = async (text, opts) => {
+    await basePrompt(text, opts);
+    const msgs = session.agent.state.messages;
+    sm.appendMessage(msgs[msgs.length - 2]);
+    sm.appendMessage(msgs[msgs.length - 1]);
+  };
   const windowCalls = [];
   const imageCalls = [];
   const origWindow = gov.pruneStepHistory.bind(gov);
@@ -1003,10 +1013,11 @@ test('上下文治理攒批：步数未超两倍窗口不折叠，超了才一�
   gov.pruneImages = (opts) => { imageCalls.push(opts); return origImages(opts); };
   const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
   assert.equal(status, 'pass');
-  assert.deepEqual(windowCalls.map((c) => c.k), [7], '计数 4/5/6 不折叠，第 7 步才触发一次窗口折叠');
+  // 保留步数计数：第 7 步（7 > 6）折一次后已保留 3 步；到第 11 步（3+4=7 > 6）再折一次。
+  // 不能按 stepMsgCounts.length 判断——它只增不减（第 7 步折完长度仍是 7，下一步又会超阈值）。
+  assert.deepEqual(windowCalls.map((c) => c.k), [7, 11], '只在第 7、11 步各触发一次窗口折叠');
   assert.equal(windowCalls[0].opts.keepSteps, 3);
-  assert.equal(windowCalls[0].opts.threshold, 6, '阈值 = 两倍窗口');
-  assert.equal(imageCalls.length, 7, '每步仍执行图片治理（阈值内为空操作）');
+  assert.equal(imageCalls.length, 11, '每步仍执行图片治理（阈值内为空操作）');
   assert.ok(imageCalls.every((o) => o.keepRecent === 3 && o.threshold === 6), '图片治理阈值同样放宽到两倍');
 });
 
