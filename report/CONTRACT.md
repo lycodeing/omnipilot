@@ -80,6 +80,8 @@ report/
   "device": { "serial": "...", "model": "redroid", "size": "720x1280" },   // 原样透传，可缺省
   "modelBriefs": [ { "intent": "planning", "name": "glm-4.6v" } ],
   "durationMs": 48213,                       // 整个 run 总耗时（顶部摘要条用）
+  "modelStats": { "turns": 26, "totalMs": 68170, "maxMs": 4903 },
+                                             // 可选：模型往返总账（轮数 / 合计 ms / 单轮最长 ms）；引擎从未记账则不落键
   "status": "pass",                          // pass|fail|error|timeout|cancelled
   "executions": [{
     "id": "run-xxx",
@@ -93,7 +95,9 @@ report/
       "thought": "模型思考原文，可为空串",
       "param": { "target": "电子相册" },      // 动作参数；assert 步为 { "text": "..." }
       "errorMessage": null,                  // failed 时非空
-      "timing": { "start": 4210, "end": 4522, "durationMs": 312 },
+      "timing": { "start": 4210, "end": 4522, "durationMs": 312,
+                  "modelMs": 2223, "modelOutsideMs": 2223 },
+                                             // 后两项可选：归属到本步的模型往返耗时合计 / 其中发生在本步计时窗口之外的部分
       "locate": {                            // 可整体缺省（无定位的步骤）
         "strategy": "exact_text",
         "bounds": [512, 760, 704, 880],      // [l,t,r,b] 像素，截图坐标系
@@ -113,10 +117,23 @@ report/
 ```
 
 缺省规则（B 渲染端对一切可选字段做兜底，不得因缺失而抛错）：
-`screenshots/networkTimeline/assertions/rollbacks/device/durationMs/status/groupDescription` 均可缺省；
-task 的 `locate/thought/param/timing` 可缺省。
+`screenshots/networkTimeline/assertions/rollbacks/device/durationMs/status/groupDescription/modelStats` 均可缺省；
+task 的 `locate/thought/param/timing` 可缺省，`timing` 内的 `modelMs/modelOutsideMs` 为可选键。
 assertions 项的 `screenshotId/evidenceSource/nudges` 为**可选扩展字段**（`src/recorder/index.js`
 的 `addAssertion` 仅在有值时落键），缺省即旧形状，消费方不得因缺失抛错。
+
+`modelStats` 与 task `timing.modelMs` / `timing.modelOutsideMs` 为**可选扩展字段**（引擎
+`src/recorder/index.js` 的 `recordModelTurn` 记账后才存在，`buildDump` 仅在值 > 0 时落键），
+缺省即旧形状，消费方不得因缺失抛错。口径：
+
+- `timing.modelMs`：引擎归属到本步的模型往返耗时合计（agent 每轮响应、小模型 HTTP 调用各记一次）。
+- `timing.modelOutsideMs`：其中发生在本步计时窗口**之外**的部分。工具步从工具开始执行才计时，
+  而「模型决定调用本工具」发生在计时开始之前，**不计入 `durationMs`**；窗口内发生的模型耗时
+  已含在 `durationMs` 里，不落此键。
+- `modelStats`：run 级总账。`totalMs` ≥ 各步 `modelMs` 之和，差值是没落在任何步骤上的轮次
+  （如 agent 步的收尾文本轮）。
+- 对平关系：run `durationMs` = Σ `timing.durationMs` + Σ `timing.modelOutsideMs`
+  +（`modelStats.totalMs` − Σ `timing.modelMs`）+ 未记账开销（截图、上下文治理等）。
 
 ### 2.1 `caseSnapshot`（可选，run.json 与 dump 同名透传）
 
@@ -302,8 +319,9 @@ Screenshots 取图：`screenshots[screenshotId]` 缺失 → 深色占位块 + ta
 
 ```js
 export function parseReportDocument(doc = document);
-// → { meta: {sdkVersion,groupName,groupDescription,deviceType,device,modelBriefs,durationMs,status},
+// → { meta: {sdkVersion,groupName,groupDescription,deviceType,device,modelBriefs,durationMs,status,modelStats},
 //     executions: [...], screenshots: {id: src} }
+// modelStats：dump 同名透传（可选），缺省为 null。
 // 同 group 去重保最新；ask-image 标签的 textContent 直接入 screenshots 映射（assets 模式则为相对路径，
 // 配合 C 写入的 <base> 由 <img src> 相对解析）；executions 按 dump 顺序拼接。
 ```
@@ -326,6 +344,7 @@ export function buildDump(runJson, opts = {});
 //   另有 `[REDACTED:...]`（recorder 为防密钥落盘覆写的脱敏标记）→finished ——
 //   否则一次**成功**的 secret_get 会被显示为 failed，状态信号被脱敏机制毁掉；
 // model→modelBriefs=[{intent:'planning',name}]；
+// steps[].modelMs / steps[].modelOutsideMs → timing 同名键（值 > 0 才落键）；modelStats 同名透传；
 // device/status/durationMs/assertions/networkTimeline/rollbacks 透传；screenshots 键 = 各 step 的
 // screenshotId（uuid 由 buildDump 生成并回填 locate.screenshotId），single-html 值 ""。
 // opts: { groupName?, runId?, screenshotIds? }。steps 为空 → executions[0].tasks=[]。
@@ -361,8 +380,8 @@ export async function writeReport(runJson, { outPath, mode, shell, groupName, ru
 ```js
 export function extractDumps(html);            // → [{ groupId, dump }]（按 group 去重保最新，JSON.parse）
 export function splitReport(html, outDir);     // 每 execution 一个 <executionId>.execution.json，返回写入路径数组
-export function reportToMarkdown(dump);        // 标题=groupName；每 task 一节：状态/类型/耗时/thought/param/
-                                               // locate 策略与缓存命中；断言、回滚、网络事件各一节
+export function reportToMarkdown(dump);        // 标题=groupName；每 task 一节：状态/类型/耗时/模型往返/thought/
+                                               // param/locate 策略与缓存命中；模型调用总账入 meta；断言、回滚、网络事件各一节
 export function reportHtmlToMarkdown(html);    // extractDumps → 每 execution 一段 reportToMarkdown 拼接
 ```
 
@@ -429,6 +448,7 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 
 | 2026-12-16 插件集成面 | §2 新增可选 `caseSnapshot`（用例身份快照，run.json 与 dump 同名透传）；新增 §8 进度事件流协议 | 平台侧需自证「报告对应哪版用例」并实时跟踪执行进度。两者均为**向后兼容的加法**：`caseSnapshot` 缺省不落键（viewer 零改动）；事件流仅在 `--events` 显式开启时存在，不影响 run.json/dump 形状与既有 stdout 契约。回归：test/session-case-snapshot.test.js、test/recorder-run.test.js、report/test/recorder.test.js、test/recorder-events.test.js |
 | 2026-12-18 证据接线修复 | run.json 删除 `extracts` 键（`RunRecorder.setExtracts` 方法一并删除；本仓 `report/test/fixtures/run.sample.json` 同步移除） | 该键自诞生起无生产调用方（全仓唯一调用点在测试自身）也无消费方（`buildDump`/viewer 均不读取），恒为 `null`，属死字段清理。dump 形状不受影响——`buildDump` 从未透传该键，§2 缺省规则原本也未收录它。回归：test/recorder-run.test.js、report/test/recorder.test.js |
+| 2026-12-19 模型耗时修复 | §2 新增可选 `timing.modelMs`、`timing.modelOutsideMs` 与顶层 `modelStats`；§4.1 `meta.modelStats`；§5.1 `buildDump` 透传；§8.4 补步骤嵌套说明；`aiAssert` 记账步改为从步骤开头开记（`durationMs` 覆盖判定输入截图、模型判定与催答兜底） | 报告「模型往返」几乎恒为 0 的两层原因：(1) `aiAssert` 在模型判定完成后才 `startStep`，耗时恒 0～1ms；(2) agent 每轮调工具前的模型耗时不落在任何步骤上（实测一次 117 秒的运行模型调用合计 68.2 秒，报告显示 2ms）。均为**向后兼容的加法**：新键缺省不落，旧 run.json/dump 形状不变，viewer 对旧报告沿用按步骤类型归类的口径；事件流 v1 载荷不变。回归：test/recorder-model-turns.test.js、test/session-run-loop.test.js、report/viewer/test/donut-data.test.js |
 
 ---
 
@@ -480,3 +500,9 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
   `buildRedactor`/`redactDeep` 兜底——`error`/`target` 同样不得出现明文凭据。
 - **旁路**：事件写入失败（EPIPE、盘满、平台提前关管道）静默降级，**绝不阻断 run**。
   run.json 才是权威结果。
+- **步骤可嵌套，start/end 不保证成对相邻**：`aiAssert` / `aiWaitFor` 这类记账步从步骤开头开记，
+  判定或等待期间模型调用的工具步作为嵌套步骤记录——事件流里表现为该步的 `step_start` 与
+  `step_end` 之间夹着其它 `index` 的 start/end。平台按 `index` 跟踪各步状态，不要把
+  「上一步 `step_end` 之后才有下一步 `step_start`」当作不变量。
+- **模型往返耗时不进事件流**：`modelMs` / `modelOutsideMs` / `modelStats` 只落 run.json
+  （§2），事件 v1 载荷不变；需要时在 `run_end` 之后读 run.json。

@@ -87,6 +87,22 @@ test('reportToMarkdown：标题/meta/task 小节（状态/类型/耗时/thought/
   assert.ok(md.includes('- 4210ms → 3g'));
 });
 
+test('reportToMarkdown：有模型耗时时输出模型往返与模型调用统计，缺省不输出', () => {
+  assert.equal(reportToMarkdown(buildDump(FIXTURE, { groupName: 'g' })).includes('模型往返'), false);
+  const dump = buildDump({
+    steps: [
+      { index: 0, type: 'tap', target: '热榜', startedAt: 10, durationMs: 400, result: 'ok', modelMs: 2200, modelOutsideMs: 2200 },
+      { index: 1, type: 'aiAssert', target: '已加载', startedAt: 3000, durationMs: 3800, result: 'ok', modelMs: 3100 },
+    ],
+    modelStats: { turns: 4, totalMs: 9000, maxMs: 3000 },
+  }, { groupName: 'g' });
+  const md = reportToMarkdown(dump);
+  assert.ok(md.includes('- 耗时：400ms'));
+  assert.ok(md.includes('- 模型往返：2200ms（步骤计时外 2200ms）'));
+  assert.ok(md.includes('- 模型往返：3100ms\n'), '窗口内的模型往返不标注计时外');
+  assert.ok(md.includes('- 模型调用：4 次，合计 9000ms，最长 3000ms'));
+});
+
 test('reportToMarkdown 对缺省字段兜底不抛错', () => {
   const md = reportToMarkdown({});
   assert.ok(md.startsWith('# 未命名报告'));
