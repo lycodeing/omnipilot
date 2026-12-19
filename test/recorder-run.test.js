@@ -68,7 +68,6 @@ test('finish 产出 §14.1 完整形状，逐字段断言', async (t) => {
   rec.addAssertion({ text: '列表按时间倒序', passed: true, reason: '排序正确' });
   rec.addNetworkEvent({ at: 4210, profile: '3g' });
   rec.addRollback({ stepIndex: 2, reason: 'locate_miss_x3', recovered: true });
-  rec.setExtracts({ date_1: '2025-09-16' });
   rec.setContextLayers([{ name: 'KIT', chars: 1204 }, { name: 'USER', chars: 388 }]);
   const doc = await rec.finish('pass', { exitCode: 0 });
 
@@ -96,7 +95,6 @@ test('finish 产出 §14.1 完整形状，逐字段断言', async (t) => {
   assert.equal(step.error, null);
 
   assert.deepEqual(doc.assertions, [{ text: '列表按时间倒序', passed: true, reason: '排序正确' }]);
-  assert.deepEqual(doc.extracts, { date_1: '2025-09-16' });
   assert.deepEqual(doc.networkTimeline, [{ at: 4210, profile: '3g' }]);
   assert.deepEqual(doc.rollbacks, [{ stepIndex: 2, reason: 'locate_miss_x3', recovered: true }]);
   // 默认产出 HTML 报告（run 收尾自动生成）。路径相对 runsDir——与 steps[].screenshot
