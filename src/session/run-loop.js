@@ -32,7 +32,8 @@ import { interpolate } from './case.js';
 import { LOCATE_DEGRADE_POLICY } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
-import { lastAssistantText, makeAttachStepShot, makeFoldForGateway } from './run-loop-helpers.js';
+import { lastAssistantText, makeAttachStepShot, makeFoldForGateway, assertModelOk } from './run-loop-helpers.js';
+import { EXPECTED_TOOLS } from '../tools/index.js';
 // 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
 import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY, ASSERT_IMAGE_MAX_WIDTH } from './loop-primitives.js';
@@ -50,6 +51,8 @@ const NON_IDEMPOTENT = new Set(['data_store', 'net_profile', 'terminate', 'secre
 const DEFAULT_CONTEXT_KEEP_STEPS = 3;
 // 历史截图默认保留张数（--keep-images 未声明或非法时）
 const DEFAULT_KEEP_IMAGES = 3;
+// 步骤开始的附图可复用最近一次观察（动作后附图）的新鲜窗口：超过这个年龄可能页面已变，重新截
+const OBSERVATION_REUSE_MS = 1500;
 // 旧工具结果截断：只保留最近 1 条完整（当前步所需），更早截断为摘要
 const TOOL_RESULT_KEEP_RECENT = 1;
 // 旧工具结果摘要保留字符数
@@ -389,6 +392,7 @@ async function runAgentVisualFallback({ ctx, device, session, recorder, step, ca
     `引擎定位失败，改用视觉接地：请在随附截屏对应的当前屏幕上找到并${verb}以下目标。**必须调用 ${call.tool} 工具完成${verb}**——只调 locate/uitree 查看不算完成本步。只这一次操作，做完即止，不要滚动/返回/做其它事：${step.text}\n若确实找不到，回复"未找到"并说明原因。`,
     { images: fallbackImages },
   );
+  assertModelOk(session);
   const acted = recorder.stepsSince(engineStepsBefore)
     .some((recordedStep) => REPLAY_ACTION_TYPES.includes(recordedStep.type) && recordedStep.result === 'ok');
   ctx.engineLog.push({ step: stepIndex, type: `${step.type}+visual-fallback`, tool: 'agent', ok: acted, error: acted ? null : '降级轮未产生成功的动作步' });
@@ -527,10 +531,12 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
       `视觉确认（不要调用任何工具）：随附截屏中，目标元素「${selector}」当前是否真实可见？若可见回复 VISIBLE；若不可见（隐藏层/未打开的页面/不在屏上）回复 NOT_VISIBLE。只回复这一个词。`,
       { images: confirmImages },
     );
+    assertModelOk(session);
     let answerText = lastAssistantText(session);
     if (!answerText) {
       foldForGateway();
       await session.prompt('只回复一个词：VISIBLE 或 NOT_VISIBLE。', { images: confirmImages });
+      assertModelOk(session);
       answerText = lastAssistantText(session);
     }
     // 空响应/只调工具（无文本）不是「可见」的证据——不得判 confirmed，
@@ -557,137 +563,143 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
  */
 async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform = null }) {
   const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
-  const timeoutMs = Number(step.timeout) || DEFAULT_WAIT_TIMEOUT_MS;
-  const quietLevel = step.quiet != null ? Number(step.quiet) : DEFAULT_WAIT_QUIET;
-  const explicitSelector = (step.selector && String(step.selector).trim())
-    ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
-    : null;
-  // 从散文抽出的 selector 只是启发式猜测（「等待登录完成」会抽出「登录」，
-  // 它其实是状态描述而非元素），等不到时要回落**语义判定**，不能直接判失败。
-  const heuristicSelector = explicitSelector ? null : waitSelectorFromText(stepText);
-  let failed;
-  const startedAt = Date.now();
-  const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
-  // Web 条件确认（确定性树证据，不烧 token）：
-  // 「页面稳定」不等于「条件成立」——登录失败页、错误弹窗页同样稳定。因此不再用
-  // 稳定冒充成立，而是把条件里的**可见证据**拿到树里核对：
-  //   - 引号短语（「登录成功」）或 ≤8 字中文关键词命中 text/contentDesc/placeholder
-  //   - 否定/消失类条件（消失/关闭/不可见/移除）要求关键词在树里**不存在**
-  // 关键词抽不出（纯状态描述、无字面证据）时，返回 inconclusive（null），
-  // 交给上层判「未能确认」，而不是误判通过。
-  const webEvidenceCheck = async () => {
-    let tree;
-    try { tree = await device.dumpTree({ fresh: true }); } catch { return null; }
-    const flat = flattenNodes(tree?.nodes);
-    const hay = (n) => `${n.text ?? ''} ${n.contentDesc ?? ''} ${n.placeholder ?? ''}`;
-    const text = String(stepText ?? '');
-    const quoted = [...text.matchAll(/[「」""'''"']([^「」""'''"']{2,10})[「」""'''"']/g)].map((m) => m[1].trim()).filter(Boolean);
-    // 状态/动词词尾：循环剥到不再匹配（「搜索结果加载完成」→「搜索结果」）。
-    // 只剥尾部一个词会留下「页面加载」这种树里永远不存在的描述性短语 → 假失败。
-    // 剥空说明整词都是状态描述（「页面加载完成」），无字面证据 → filter 掉，
-    // 最终 keywords 为空即判「未确认」，比拿原词硬匹配更诚实。
-    const STATE_TAIL_RE = /(出现|加载|显示|可见|完成|就绪|成功|失败|如下|页面|界面)$/;
-    const stripTail = (w) => {
-      let s = w;
-      for (let i = 0; i < 4 && STATE_TAIL_RE.test(s); i++) s = s.replace(STATE_TAIL_RE, '');
-      return s;
-    };
-    // 否定类动词：「弹窗关闭」整串去树里找永远找不到 → misses===keywords → 误判条件成立。
-    // 必须剥掉动词只留主语（弹窗），判「主语是否还在」。
-    const NEGATIVE_VERB_RE = /消失|不见|隐藏|关闭|移除|不可见|不存在/;
-    const negative = NEGATIVE_VERB_RE.test(text);
-    const unquoted = text.replace(/[「」""'''"'，。？！、：；\s]/g, ' ').split(/\s+/)
-      .map((w) => w.replace(/^(等待|等)/, ''))
-      .map((w) => (negative ? w.replace(new RegExp(`${NEGATIVE_VERB_RE.source}$`), '') : stripTail(w)))
-      .filter((w) => w.length >= 2 && w.length <= 8);
-    const keywords = quoted.length ? quoted : unquoted;
-    const present = (kw) => flat.some((n) => hay(n).includes(kw));
-    const hits = keywords.filter(present);
-    const misses = keywords.filter((kw) => !present(kw));
-    if (!keywords.length) return null; // 无字面证据：无法确定性确认
-    if (negative) {
-      // 主语仍在树里 → 条件确定未成立。
-      if (hits.length) return { ok: false, evidence: { keywords, hits, misses } };
-      // 主语不在树里：引号短语是高置信字面证据（消失了即成立）；启发式关键词则无法区分
-      // 「真消失了」与「主语压根不是字面文本」（如「弹窗」不在树里，弹窗文本是「确认删除」）
-      // → 判未确认，绝不假通过。
-      if (!quoted.length) return null;
-      return { ok: true, evidence: { keywords, hits, misses } };
-    }
-    // 正向类：命中且树里无失败标志才算成立。
-    // 「等待登录完成」在登录失败页同样命中「登录」→ 假通过；失败页必有错误类文案，
-    // 用它一票否决。步骤本身就在等失败提示时（expectsFailure）不启用否决。
-    const expectsFailure = /失败|错误|异常|无效/.test(text);
-    const failureMarked = !expectsFailure && flat.some((n) => /错误|失败|异常|不正确|无效/.test(hay(n)));
-    if (hits.length > 0 && failureMarked) return { ok: false, evidence: { keywords, hits, misses, failureMarked: true } };
-    // 正向类：至少一个关键词出现 → 成立（保留既有「命中即可信」口径，避免整句匹配过严）
-    return { ok: hits.length > 0, evidence: { keywords, hits, misses } };
-  };
-  if (explicitSelector) {
-    const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector: explicitSelector, timeoutMs, foldForGateway });
-    failed = !confirmed;
-    handle.end({ result: confirmed ? 'ok' : 'failed' });
-    attachStepShot(handle.index);
-    if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${explicitSelector}，视觉确认 ${confirmRounds} 轮）`);
-  } else if (heuristicSelector) {
-    // 猜测 selector 只分 40% 预算：猜错（「等登录完成」抽成「登录」）后走语义判定。
-    const guessBudget = Math.min(timeoutMs, Math.round(timeoutMs * 0.4));
-    const { confirmed } = await waitForElementWithVisualConfirm({ device, session, selector: heuristicSelector, timeoutMs: guessBudget, foldForGateway });
-    let ok = confirmed;
-    if (!ok) {
-      if (platform?.name === 'web') {
-        // Web：用树证据核对条件，绝不以「页面稳定」冒充成立。轮询到预算耗尽或证据成立。
-        const deadline = Date.now() + remainingMs();
-        let verdict = null;
-        do {
-          verdict = await webEvidenceCheck();
-          if (verdict?.ok) { ok = true; break; }
-          await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
-          try { device.invalidateCache?.(); } catch { /* 忽略 */ }
-        } while (Date.now() < deadline);
-        // 树里既无关键词证据、又非确定的「不成立」（inconclusive）→ 单独标未确认，不冒充通过。
-        if (!ok && verdict === null) {
-          if (!flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认`);
-        } else if (!ok && !flags.quiet) {
-          console.warn(`[warn] aiWaitFor「${stepText}」条件证据未出现（web 树判定，关键词 ${JSON.stringify(verdict?.evidence?.misses ?? [])} 未命中）`);
-        }
-      } else {
-        const restBudget = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - guessBudget);
-        ok = await waitForWithVlmFallback({ stepText, device, session, timeoutMs: restBudget, foldForGateway, flags });
-        if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」元素「${heuristicSelector}」与 VLM 判定均未满足`);
+  try {
+    const timeoutMs = Number(step.timeout) || DEFAULT_WAIT_TIMEOUT_MS;
+    const quietLevel = step.quiet != null ? Number(step.quiet) : DEFAULT_WAIT_QUIET;
+    const explicitSelector = (step.selector && String(step.selector).trim())
+      ? (waitSelectorFromText(String(step.selector)) || String(step.selector).trim())
+      : null;
+    // 从散文抽出的 selector 只是启发式猜测（「等待登录完成」会抽出「登录」，
+    // 它其实是状态描述而非元素），等不到时要回落**语义判定**，不能直接判失败。
+    const heuristicSelector = explicitSelector ? null : waitSelectorFromText(stepText);
+    let failed;
+    const startedAt = Date.now();
+    const remainingMs = () => Math.max(0, timeoutMs - (Date.now() - startedAt));
+    // Web 条件确认（确定性树证据，不烧 token）：
+    // 「页面稳定」不等于「条件成立」——登录失败页、错误弹窗页同样稳定。因此不再用
+    // 稳定冒充成立，而是把条件里的**可见证据**拿到树里核对：
+    //   - 引号短语（「登录成功」）或 ≤8 字中文关键词命中 text/contentDesc/placeholder
+    //   - 否定/消失类条件（消失/关闭/不可见/移除）要求关键词在树里**不存在**
+    // 关键词抽不出（纯状态描述、无字面证据）时，返回 inconclusive（null），
+    // 交给上层判「未能确认」，而不是误判通过。
+    const webEvidenceCheck = async () => {
+      let tree;
+      try { tree = await device.dumpTree({ fresh: true }); } catch { return null; }
+      const flat = flattenNodes(tree?.nodes);
+      const hay = (n) => `${n.text ?? ''} ${n.contentDesc ?? ''} ${n.placeholder ?? ''}`;
+      const text = String(stepText ?? '');
+      const quoted = [...text.matchAll(/[「」""'''"']([^「」""'''"']{2,10})[「」""'''"']/g)].map((m) => m[1].trim()).filter(Boolean);
+      // 状态/动词词尾：循环剥到不再匹配（「搜索结果加载完成」→「搜索结果」）。
+      // 只剥尾部一个词会留下「页面加载」这种树里永远不存在的描述性短语 → 假失败。
+      // 剥空说明整词都是状态描述（「页面加载完成」），无字面证据 → filter 掉，
+      // 最终 keywords 为空即判「未确认」，比拿原词硬匹配更诚实。
+      const STATE_TAIL_RE = /(出现|加载|显示|可见|完成|就绪|成功|失败|如下|页面|界面)$/;
+      const stripTail = (w) => {
+        let s = w;
+        for (let i = 0; i < 4 && STATE_TAIL_RE.test(s); i++) s = s.replace(STATE_TAIL_RE, '');
+        return s;
+      };
+      // 否定类动词：「弹窗关闭」整串去树里找永远找不到 → misses===keywords → 误判条件成立。
+      // 必须剥掉动词只留主语（弹窗），判「主语是否还在」。
+      const NEGATIVE_VERB_RE = /消失|不见|隐藏|关闭|移除|不可见|不存在/;
+      const negative = NEGATIVE_VERB_RE.test(text);
+      const unquoted = text.replace(/[「」""'''"'，。？！、：；\s]/g, ' ').split(/\s+/)
+        .map((w) => w.replace(/^(等待|等)/, ''))
+        .map((w) => (negative ? w.replace(new RegExp(`${NEGATIVE_VERB_RE.source}$`), '') : stripTail(w)))
+        .filter((w) => w.length >= 2 && w.length <= 8);
+      const keywords = quoted.length ? quoted : unquoted;
+      const present = (kw) => flat.some((n) => hay(n).includes(kw));
+      const hits = keywords.filter(present);
+      const misses = keywords.filter((kw) => !present(kw));
+      if (!keywords.length) return null; // 无字面证据：无法确定性确认
+      if (negative) {
+        // 主语仍在树里 → 条件确定未成立。
+        if (hits.length) return { ok: false, evidence: { keywords, hits, misses } };
+        // 主语不在树里：引号短语是高置信字面证据（消失了即成立）；启发式关键词则无法区分
+        // 「真消失了」与「主语压根不是字面文本」（如「弹窗」不在树里，弹窗文本是「确认删除」）
+        // → 判未确认，绝不假通过。
+        if (!quoted.length) return null;
+        return { ok: true, evidence: { keywords, hits, misses } };
       }
+      // 正向类：命中且树里无失败标志才算成立。
+      // 「等待登录完成」在登录失败页同样命中「登录」→ 假通过；失败页必有错误类文案，
+      // 用它一票否决。步骤本身就在等失败提示时（expectsFailure）不启用否决。
+      const expectsFailure = /失败|错误|异常|无效/.test(text);
+      const failureMarked = !expectsFailure && flat.some((n) => /错误|失败|异常|不正确|无效/.test(hay(n)));
+      if (hits.length > 0 && failureMarked) return { ok: false, evidence: { keywords, hits, misses, failureMarked: true } };
+      // 正向类：至少一个关键词出现 → 成立（保留既有「命中即可信」口径，避免整句匹配过严）
+      return { ok: hits.length > 0, evidence: { keywords, hits, misses } };
+    };
+    if (explicitSelector) {
+      const { confirmed, confirmRounds } = await waitForElementWithVisualConfirm({ device, session, selector: explicitSelector, timeoutMs, foldForGateway });
+      failed = !confirmed;
+      handle.end({ result: confirmed ? 'ok' : 'failed' });
+      attachStepShot(handle.index);
+      if (!confirmed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」未见真实可见元素（${explicitSelector}，视觉确认 ${confirmRounds} 轮）`);
+    } else if (heuristicSelector) {
+      // 猜测 selector 只分 40% 预算：猜错（「等登录完成」抽成「登录」）后走语义判定。
+      const guessBudget = Math.min(timeoutMs, Math.round(timeoutMs * 0.4));
+      const { confirmed } = await waitForElementWithVisualConfirm({ device, session, selector: heuristicSelector, timeoutMs: guessBudget, foldForGateway });
+      let ok = confirmed;
+      if (!ok) {
+        if (platform?.name === 'web') {
+          // Web：用树证据核对条件，绝不以「页面稳定」冒充成立。轮询到预算耗尽或证据成立。
+          const deadline = Date.now() + remainingMs();
+          let verdict = null;
+          do {
+            verdict = await webEvidenceCheck();
+            if (verdict?.ok) { ok = true; break; }
+            await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
+            try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+          } while (Date.now() < deadline);
+          // 树里既无关键词证据、又非确定的「不成立」（inconclusive）→ 单独标未确认，不冒充通过。
+          if (!ok && verdict === null) {
+            if (!flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认`);
+          } else if (!ok && !flags.quiet) {
+            console.warn(`[warn] aiWaitFor「${stepText}」条件证据未出现（web 树判定，关键词 ${JSON.stringify(verdict?.evidence?.misses ?? [])} 未命中）`);
+          }
+        } else {
+          const restBudget = Math.max(MIN_ELEMENT_WAIT_MS, timeoutMs - guessBudget);
+          ok = await waitForWithVlmFallback({ stepText, device, session, timeoutMs: restBudget, foldForGateway, flags });
+          if (!ok && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」元素「${heuristicSelector}」与 VLM 判定均未满足`);
+        }
+      }
+      failed = !ok;
+      handle.end({ result: ok ? 'ok' : 'failed' });
+      attachStepShot(handle.index);
+    } else if (platform?.name === 'web') {
+      // web 无 selector：同样以**树证据**核对条件，不以「页面稳定」冒充通过。
+      // 轮询期间失效树缓存（TTL 4s），否则会一直读同一棵旧树。
+      const deadline = Date.now() + timeoutMs;
+      let ok = false;
+      let verdict = null;
+      do {
+        verdict = await webEvidenceCheck();
+        if (verdict?.ok) { ok = true; break; }
+        await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
+        try { device.invalidateCache?.(); } catch { /* 忽略 */ }
+      } while (Date.now() < deadline);
+      failed = !ok;
+      handle.end({ result: ok ? 'ok' : 'failed' });
+      attachStepShot(handle.index);
+      if (!ok && !flags.quiet) {
+        if (verdict === null) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认（web 树判定）`);
+        else console.warn(`[warn] aiWaitFor「${stepText}」条件证据在预算内未出现（web 树判定）`);
+      }
+    } else {
+      // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
+      const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
+      failed = !confirmed;
+      handle.end({ result: failed ? 'failed' : 'ok' });
+      attachStepShot(handle.index);
+      if (failed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
     }
-    failed = !ok;
-    handle.end({ result: ok ? 'ok' : 'failed' });
-    attachStepShot(handle.index);
-  } else if (platform?.name === 'web') {
-    // web 无 selector：同样以**树证据**核对条件，不以「页面稳定」冒充通过。
-    // 轮询期间失效树缓存（TTL 4s），否则会一直读同一棵旧树。
-    const deadline = Date.now() + timeoutMs;
-    let ok = false;
-    let verdict = null;
-    do {
-      verdict = await webEvidenceCheck();
-      if (verdict?.ok) { ok = true; break; }
-      await sleep(Math.min(500, Math.max(120, Math.round(MIN_ELEMENT_WAIT_MS / 3))));
-      try { device.invalidateCache?.(); } catch { /* 忽略 */ }
-    } while (Date.now() < deadline);
-    failed = !ok;
-    handle.end({ result: ok ? 'ok' : 'failed' });
-    attachStepShot(handle.index);
-    if (!ok && !flags.quiet) {
-      if (verdict === null) console.warn(`[warn] aiWaitFor「${stepText}」无字面证据可在树中核对，判未确认（web 树判定）`);
-      else console.warn(`[warn] aiWaitFor「${stepText}」条件证据在预算内未出现（web 树判定）`);
-    }
-  } else {
-    // 无 selector：先短等树稳定（最多 3s），再 VLM 截图轮询判定
-    const confirmed = await waitForWithVlmFallback({ stepText, device, session, timeoutMs, foldForGateway, flags });
-    failed = !confirmed;
-    handle.end({ result: failed ? 'failed' : 'ok' });
-    attachStepShot(handle.index);
-    if (failed && !flags.quiet) console.warn(`[warn] aiWaitFor「${stepText}」VLM 判定超时未满足`);
+    return failed;
+  } catch (error) {
+    // 等待期间辅助函数里的模型调用可能抛错（如 assertModelOk）→ 以 error 收口，不能留 unfinished 步骤
+    try { handle.end({ result: 'error', error: String(error?.message ?? error) }); } catch { /* 已收口 */ }
+    throw error;
   }
-  return failed;
 }
 
 // VLM 截图轮询的轮间间隔
@@ -734,6 +746,7 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
       `视觉判定（不要调用任何工具）：随附截屏中，以下条件是否已满足？「${stepText}」\n若已满足回复 YES；若未满足回复 NO。只回复这一个词。`,
       { images },
     );
+    assertModelOk(session);
     const answer = lastAssistantText(session);
     if (answer && /^(YES|是|满足|已满足|true)/i.test(answer.trim())) return true;
     // 未满足或空响应：等待后重试
@@ -758,11 +771,16 @@ async function buildAssertInputs({ stepText, device, ctx }) {
   // JPEG 无法像素改写，宁可体积大些也不让密码区原色进报告。
   let assertShotBuffer = null;
   let foregroundNote = '';
-  const assertShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
-  if (assertShot) {
-    assertShotBuffer = assertShot.buffer;
-    promptImages = [{ type: 'image', data: assertShot.data, mimeType: assertShot.mimeType }];
-  }
+  // 只截一次：PNG 版留作证据（落盘前要按缓存树 password 节点像素级遮罩，redactScreenshot
+  // 只解 PNG）；发给模型的那份用压缩器按体积选格式（噪点画面 JPEG 比 PNG 小一个量级，实测断言
+  // 请求里的 PNG 单张 ~240KB、JPEG ~56KB）。
+  try {
+    const { compressForDual } = await import('../image/png.js');
+    const rawShot = await device.screencap();
+    const dual = await compressForDual(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY }); // 一次缩放出两份
+    assertShotBuffer = dual.png.buffer;
+    promptImages = [{ type: 'image', data: dual.best.buffer.toString('base64'), mimeType: dual.best.mimeType }];
+  } catch { /* 截图/压缩失败：保持无图（与 captureCompressedScreen 吞错返回 null 同口径） */ }
   try {
     const foreground = await device.foreground();
     if (foreground?.package) {
@@ -850,11 +868,12 @@ function writePlanCache({ planCache, cacheKey, marathonRan, lastTool }) {
  * @returns {Promise<{ answer: string | null, marathonRan: boolean }>}
  *   marathonRan=true 表示发生过续作催促（该步不写计划缓存）。
  */
-async function runMarathonLoop({ loopPlan, answer, promptText, device, session, flags, runDeadline, foldForGateway }) {
+async function runMarathonLoop({ loopPlan, answer, promptText, device, session, flags, runDeadline, foldForGateway, isFinalHit }) {
   const { marker: marathonMarker, batch: loopBatch, maxRounds: loopMaxRounds } = loopPlan;
   let currentAnswer = answer;
   let marathonRan = false;
   for (let resumeRound = 0; resumeRound < loopMaxRounds; resumeRound++) {
+    if (isFinalHit?.()) break; // 上一轮命中 final（成功即完成本步）→ 不再催促
     if (runDeadline && Date.now() > runDeadline) { console.warn('[timeout] 步内催促超 --timeout 预算，提前收束'); break; }
     // 完成自报：催促词让模型"终止条件已满足回复'完成'"，循环须检查 answer，
     // 否则模型每轮回"完成"仍会被逼答满轮数上限（单步空耗 24-88 分钟）。
@@ -873,6 +892,7 @@ async function runMarathonLoop({ loopPlan, answer, promptText, device, session, 
     // loop-primitives.js buildNudgeText（逐字节保持原实现，既有测试子串断言锁住）。
     const nudgeText = buildNudgeText(loopBatch, promptText);
     await session.prompt(nudgeText, { images: freshImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   return { answer: currentAnswer, marathonRan };
@@ -888,12 +908,39 @@ const RETRY_MESSAGES = [
 // 重试日志标签（与话术同口径：附屏 / 去图 / 换措辞去图）
 const RETRY_LABELS = ['附屏', '去图', '换措辞去图'];
 
-// 伪工具调用文本：上下文治理把历史工具轮折叠成「[调用工具 name {…}]」纯文本后，
-// 小模型会把这个**渲染格式**当成调用语法照抄进回复正文——本步实际零工具执行。
-// 实测（WMPF 重置步）：模型照抄出 tap/read 的伪调用并宣称已点击，重置从未发生。
+// 伪工具调用文本：上下文治理把历史工具轮折叠成纯文本（旧写法「[调用工具 name {…}]」，
+// 现写法「此前已执行的工具调用：name（{…}）」），小模型会把这个**渲染格式**当成调用语法
+// 照抄进回复正文——本步实际零工具执行。实测（WMPF 重置步）：模型照抄出 tap/read 的伪调用
+// 并宣称已点击，重置从未发生。两种写法都要认，换了措辞不能漏检。
+// 旧折叠写法（v0.4.0 及更早把历史工具轮转写成「[调用工具 name {…}]」文本）；现折叠已直接删掉
+// toolCall 消息不再产出调用样式文本，该检测保留作兜底（历史会话/旧格式恢复场景）。
 const FAKE_TOOL_ECHO_RE = /[[【]调用工具\s+\S/;
-// 伪调用首轮纠偏话术：点破"写文本 ≠ 调工具"，要求走工具接口真实执行。
-const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：回复里的「[调用工具 …]」只是文本，不构成执行。请现在通过工具接口直接调用工具完成上述任务，不要输出工具调用文本）';
+// 伪调用首轮纠偏话术：点破"写文本 ≠ 调工具"，要求走工具接口真实执行；同时给出合法逃生口。
+const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：正文里的调用写法或「已完成/已点击」等声称都不构成执行。请现在通过工具接口直接调用工具完成上述任务；若当前状态已满足本步目标、无需动作，用 wait_element 等标志元素或 wait_idle 确认并带 final: true 结束本步，或回复一行 BLOCKED: 原因；不要输出工具调用文本）';
+
+// 「只说不做」判定（措辞无关）：
+// ① 把调用写成文本——已知的折叠写法（FAKE_TOOL_ECHO_RE）之外，任何「工具名 + 参数括号/花括号/方括号」
+//    （如 tap({"target":"重置"})、wait_element（…））同样算伪调用，不依赖具体措辞；
+// ② 动作步（ai/aiAct）零工具却声称已完成动作（已点击/已输入/已打开/已重置…）——零工具时这种声称必假。
+// BLOCKED 回复是合法逃生口（确实无法执行 / 当前状态已满足无需动作），不算伪执行。
+const ACTION_CLAIM_RE = /已(?:点击|点按|轻点|输入|填写|选择|选中|打开|进入|返回|重置|筛选|搜索|提交|关闭|切换|滚动|滑动|拖动|长按|启动|重启|登录|清空|删除|设置|修改|报名|操作|执行)/;
+const CALL_LIKE_RE = new RegExp(`(?:^|[^A-Za-z0-9_])(?:${EXPECTED_TOOLS.join('|')})\\s*[（(\\[{]`);
+// BLOCKED 逃生口只认行首（与话术约定一致）：正文里夹带「BLOCKED」字样不算——否则解释性文本
+// 也能让零工具动作步免于判失败。
+const isBlockedReply = (text) => /^\s*BLOCKED\b/i.test(String(text ?? ''));
+// 本步是否真的把结果落到了指定数据集：必须成功调用 data_store / data_extract 且目标数据集名一致。
+// 只按工具名判会放过「data_extract 漏传 name（缺省不落库）/ 写错 name」——数据集仍缺失却静默通过。
+function datasetLandedInStep({ recorder, stepsBefore, name }) {
+  if (!name) return false;
+  return recorder.stepsSince(stepsBefore).some((recordedStep) => (recordedStep.type === 'data_store' || recordedStep.type === 'data_extract')
+    && recordedStep.result !== 'failed' && recordedStep.result !== 'error' && recordedStep.target === name);
+}
+function isFakeExecutionReply(text, stepType) {
+  if (isBlockedReply(text)) return false;
+  const s = String(text ?? '');
+  if (FAKE_TOOL_ECHO_RE.test(s) || CALL_LIKE_RE.test(s)) return true;
+  return (stepType === 'ai' || stepType === 'aiAct') && ACTION_CLAIM_RE.test(s);
+}
 
 /**
  * 空轮检测重试（ai/aiQuery 步）：无文本且无工具调用 = 模型空转（网关/模型偶发空响应）
@@ -904,22 +951,23 @@ const FAKE_TOOL_ECHO_NUDGE = '（你上一轮没有实际调用任何工具：�
  * @param {() => boolean} [hasActed] 本步是否已产生真实工具调用（按记账实时判定）
  * @returns {Promise<string | null>} 重试后的回答文本
  */
-async function retryEmptyRound({ answer, promptText, aiImages, session, flags, runDeadline, foldForGateway, hallucinated = false, hasActed = () => false }) {
+async function retryEmptyRound({ answer, promptText, aiImages, session, flags, runDeadline, foldForGateway, hallucinated = false, hasActed = () => false, isFakeReply = (ans) => FAKE_TOOL_ECHO_RE.test(String(ans ?? '')) }) {
   let currentAnswer = answer;
-  // 触发判据分流：空轮拿到任何文本即停；伪调用须出现真实执行（或正文不再含伪调用）才停，
+  // 触发判据分流：空轮拿到任何文本即停；「只说不做」须出现真实执行（或正文不再是伪执行）才停，
   // 用实时状态每轮重评（模型可能在上轮同时补上真实调用）。
   const needsRetry = (ans) => (hallucinated
-    ? !hasActed() && FAKE_TOOL_ECHO_RE.test(String(ans ?? ''))
+    ? !hasActed() && isFakeReply(ans)
     : !ans);
   for (let retryIndex = 0; retryIndex < MAX_EMPTY_ROUND_RETRIES && needsRetry(currentAnswer); retryIndex++) {
     if (runDeadline && Date.now() > runDeadline) { console.warn('[timeout] 空轮重试超 --timeout 预算，停止重试'); break; }
     const retryImages = retryIndex === 0 ? aiImages : [];
     const label = hallucinated && retryIndex === 0 ? '伪调用纠偏' : RETRY_LABELS[retryIndex];
-    const reason = hallucinated ? '模型把工具调用写成文本（未实际执行）' : '模型空轮（无文本无工具）';
+    const reason = hallucinated ? '模型未实际调用工具（把调用写成文本或只声称已执行）' : '模型空轮（无文本无工具）';
     if (!flags.quiet) console.warn(`[warn] ${reason}，重试 ${retryIndex + 1}/${MAX_EMPTY_ROUND_RETRIES}（${label}）`);
     const extraText = hallucinated && retryIndex === 0 ? FAKE_TOOL_ECHO_NUDGE : RETRY_MESSAGES[retryIndex](promptText);
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt(`${promptText}\n${extraText}`, { images: retryImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   return currentAnswer;
@@ -938,18 +986,19 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
     nudges = nudgeRound + 1;
     let nudgeImages = [];
     if (nudgeRound >= 1) {
-      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+      const nudgeShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
       if (nudgeShot) nudgeImages = [{ type: 'image', data: nudgeShot.data, mimeType: nudgeShot.mimeType }];
     }
     foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
     await session.prompt('不要再调用工具。直接输出一行 JSON：{"passed": true/false, "reason": "不超过30字"}', { images: nudgeImages });
+    assertModelOk(session);
     currentAnswer = lastAssistantText(session);
   }
   if (!currentAnswer && ctx.chat) {
     // 会话催答耗尽仍空（长上下文空响应）：无状态单发 chat 兜底判定
     nudges++; // 兜底也是一次催答，计入轮数
     try {
-      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY, preferPng: true });
+      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
       const fallbackImages = fallbackShot ? [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] : [];
       currentAnswer = await ctx.chat(
         `【断言】${stepText}
@@ -968,7 +1017,7 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
  * @returns {Promise<string | null>} 催报后的回答文本
  */
 async function nudgeQueryReport({ step, session, recorder, stepsBefore, foldForGateway }) {
-  const needStore = step.name && !recorder.stepsSince(stepsBefore).some((recordedStep) => /data_extract|data_store/.test(recordedStep.type || ''));
+  const needStore = step.name && !datasetLandedInStep({ recorder, stepsBefore, name: step.name });
   foldForGateway(); // 步内追加 prompt：先折叠 role:tool 历史（网关 400 防护）
   await session.prompt(
     needStore
@@ -976,6 +1025,7 @@ async function nudgeQueryReport({ step, session, recorder, stepsBefore, foldForG
       : '不要再调用工具。用一句话报告你刚才查询/提取到的结果。',
     { images: [] },
   );
+  assertModelOk(session);
   return lastAssistantText(session);
 }
 
@@ -1032,15 +1082,37 @@ async function recordAssertVerdict({ step, stepText, answer, assertShotBuffer, d
 async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep }) {
   try {
     const keepImagesConfig = Number(flags['keep-images']);
-    const imagePrune = gov.pruneImages({ keepRecent: Number.isFinite(keepImagesConfig) && keepImagesConfig >= 1 ? keepImagesConfig : DEFAULT_KEEP_IMAGES });
+    const keepImages = Number.isFinite(keepImagesConfig) && keepImagesConfig >= 1 ? keepImagesConfig : DEFAULT_KEEP_IMAGES;
+    // 攒批改写（缓存友好）：四道治理改的都是历史深处的消息，提示词缓存按前缀命中——
+    // 历史里改一处，其后所有内容的缓存全失效（实测未命中轮平均 3.34s、命中轮 2.46s；
+    // 14 个未命中轮占全部非缓存输入 token 的 85%）。图片与步骤窗口都攒到两倍阈值再一次性处理，
+    // 把「每步一次未命中」摊成「两三步一次」；工具结果截断与折叠本就增量（已截断/已折叠不再动）。
+    const imagePrune = gov.pruneImages({ keepRecent: keepImages, threshold: keepImages * 2 });
     if (imagePrune.replaced > 0) ctx.imagesPruned = (ctx.imagesPruned || 0) + imagePrune.replaced;
     const toolResultPrune = gov.pruneToolResults({ keepRecent: TOOL_RESULT_KEEP_RECENT, keepChars: TOOL_RESULT_KEEP_CHARS });
     if (toolResultPrune.replaced > 0) ctx.toolResultsPruned = (ctx.toolResultsPruned || 0) + toolResultPrune.replaced;
     const toolHistoryPrune = gov.pruneToolHistory({ keepRecent: 0 });
     if (toolHistoryPrune.folded > 0) ctx.toolHistoryFolded = (ctx.toolHistoryFolded || 0) + toolHistoryPrune.folded;
   } catch { /* 剪枝失败不阻断 */ }
+  // 记录「归本步的投影消息 id」（折叠后幸存的真实消息，不含 custom 注入）：窗口折叠据此按投影里
+  // 实际幸存的条数取边界——折叠已删掉的 toolCall/toolResult 仍计入原始 stepMsgCounts delta，直接用
+  // delta 求和会高估 tail、导致欠折叠甚至不折（真实工具步下窗口治理失效）。
   try {
-    if (Number.isFinite(contextKeep) && ctx.stepMsgCounts.length > contextKeep) {
+    const presentIds = typeof gov.stepMessageIds === 'function' ? gov.stepMessageIds() : null;
+    if (Array.isArray(presentIds)) {
+      const seen = ctx._windowSeenIds || (ctx._windowSeenIds = new Set());
+      const fresh = presentIds.filter((id) => id && !seen.has(id));
+      for (const id of fresh) seen.add(id);
+      ctx.stepEntryIds = ctx.stepEntryIds || [];
+      ctx.stepEntryIds.push(fresh);
+    }
+  } catch { /* id 记账失败不阻断（窗口折叠退回 delta 口径） */ }
+  try {
+    // 攒批门槛按「仍保留原文的步数」算：stepMsgCounts.length 是全部步数（只增不减），拿它比阈值
+    // 会让折叠在窗口满后每步都触发（实测 17 步折了 8 次）。每次窗口决策后把窗口外步数计入
+    // windowPrunedSteps（即使这次没有原文可删也要推进，否则下一步会立刻重试）。
+    const retainedSteps = ctx.stepMsgCounts.length - (ctx.windowPrunedSteps || 0);
+    if (Number.isFinite(contextKeep) && retainedSteps > contextKeep * 2) {
       const { buildStepDigest } = await import('./context-window.js');
       const digest = buildStepDigest({
         caseName: caseObj.name,
@@ -1050,7 +1122,8 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
         vars: ctx.vars,
         datasets: ctx.datasetWrites ?? null,
       });
-      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, digest });
+      const windowPrune = gov.pruneStepHistory(ctx.stepMsgCounts, { keepSteps: contextKeep, digest, stepIdSets: ctx.stepEntryIds });
+      ctx.windowPrunedSteps = Math.max(0, ctx.stepMsgCounts.length - contextKeep);
       if (windowPrune.changed && !flags.quiet) console.warn(`[context] 窗口折叠：移除最旧 ${windowPrune.removed} 条消息，保留最近 ${contextKeep} 步原文 + 整体描述`);
     }
   } catch { /* 窗口治理失败不阻断 */ }
@@ -1103,11 +1176,19 @@ async function buildStepInputs({ step, stepText, device, ctx }) {
     return buildAssertInputs({ stepText, device, ctx });
   }
   const promptText = (step.type === 'aiQuery' && step.name)
-    ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」）`
+    ? `${stepText}\n（把结果用 data_extract 或 data_store 落到数据集「${step.name}」；落库调用带 final: true——成功即结束本步，不必再回复）`
     : stepText;
   let promptImages = [];
-  const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-  if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
+  // 复用最近一次观察（动作后附图，见 tools/index.js withObservation）：上一步最后一个工具刚附过
+  // 画面且足够新（≤ OBSERVATION_REUSE_MS，通常发生在 final 提前结束后紧接着的下一步）就直接用，
+  // 不再截屏；超过这个年龄可能页面已变，仍重新截。
+  const lastObs = ctx.lastObservation;
+  if (lastObs && Number.isFinite(lastObs.at) && Date.now() - lastObs.at <= OBSERVATION_REUSE_MS) {
+    promptImages = [{ type: 'image', data: lastObs.data, mimeType: lastObs.mimeType }];
+  } else {
+    const aiShot = await captureCompressedScreen(device, { maxWidth: PROMPT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+    if (aiShot) promptImages = [{ type: 'image', data: aiShot.data, mimeType: aiShot.mimeType }];
+  }
   return { promptText, promptImages, assertShotBuffer: null, datasetFacts: null };
 }
 
@@ -1119,6 +1200,12 @@ async function buildStepInputs({ step, stepText, device, ctx }) {
  */
 async function nudgeEmptyAnswer({ step, stepText, answer, stepsBefore, state }) {
   const { ctx, device, session, recorder, foldForGateway } = state;
+  // aiQuery 带 name（声明落库）：无论有没有回答文本，没落到数据集都要催一次落库（否则数据集缺失，
+  // 后续数据集断言会失败；纠偏在大白话里可能只说结果不落库）。
+  if (step.type === 'aiQuery' && step.name
+    && !datasetLandedInStep({ recorder, stepsBefore, name: step.name })) {
+    return { answer: await nudgeQueryReport({ step, session, recorder, stepsBefore, foldForGateway }), assertNudges: 0 };
+  }
   if (answer) return { answer, assertNudges: 0 };
   if (step.type === 'aiAssert') {
     const assertOutcome = await nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldForGateway });
@@ -1138,33 +1225,57 @@ async function nudgeEmptyAnswer({ step, stepText, answer, stepsBefore, state }) 
  *   hallucinatedUnexecuted=true = 动作步零工具执行且正文含伪调用（纠偏后仍无真实执行），上层据此置 engineFailed。
  */
 async function settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state }) {
-  const { device, session, recorder, flags, runDeadline, foldForGateway } = state;
+  const { ctx, device, session, recorder, flags, runDeadline, foldForGateway } = state;
   let currentAnswer = answer;
   let marathonRan = false;
+  // final 提前结束（任何一轮 prompt 命中都算）：本步某个「成功即代表目标达成」的调用带 final 且成功——
+  // SDK 的 agent 循环已在同一批工具结果后终止（terminate），这里不再跑续作/空轮/催报，补一句合成说明。
+  // 命中也可能发生在纠偏轮里（首轮写成文本 → 纠偏 → 纠偏轮带 final 调用成功），所以顶部查一次之外，
+  // 各轮 prompt 之后都要再查（v3 实测漏查会多花一轮「一句话报告结果」）。
+  // aiAssert 不走 final 提前结束：断言的交付物是判定文本，工具调用成功不代表断言已判（会把合成说明当判词）。
+  const isFinalHit = () => step.type !== 'aiAssert' && Boolean(ctx.stepFinalHit && ctx.stepFinalHit.stepIndex === ctx.currentStepIndex);
+  const dataMissingNow = () => step.type === 'aiQuery' && Boolean(step.name)
+    && !datasetLandedInStep({ recorder, stepsBefore, name: step.name });
+  const finalSettled = (marathon) => ({
+    answer: currentAnswer || `（${ctx.stepFinalHit.tool} 成功且带 final，本步提前结束）`,
+    marathonRan: marathon, assertNudges: 0, hallucinatedUnexecuted: false, fakeReason: null,
+    dataMissing: dataMissingNow(), // aiQuery(name) 的 final 若由只读工具（wait_element 等）命中，仍须校验已落库
+  });
+  if (isFinalHit()) return finalSettled(false);
   // 续作循环（ai/aiAct 步）：触发与参数见 resolveLoopPlan
   const loopPlan = (step.type === 'ai' || step.type === 'aiAct') ? resolveLoopPlan(step, stepText) : null;
   if (loopPlan) {
-    const marathonOutcome = await runMarathonLoop({ loopPlan, answer: currentAnswer, promptText, device, session, flags, runDeadline, foldForGateway });
+    const marathonOutcome = await runMarathonLoop({ loopPlan, answer: currentAnswer, promptText, device, session, flags, runDeadline, foldForGateway, isFinalHit });
     currentAnswer = marathonOutcome.answer;
     marathonRan = marathonOutcome.marathonRan;
+    if (isFinalHit()) return finalSettled(true);
   }
-  // 空轮 / 伪调用检测（均以「本步零工具记账」为前提；aiAssert 走专用催答）：
-  //   - 无文本且无工具调用 = 模型空转 → 附屏重试
-  //   - 有文本但把折叠历史的「[调用工具 …]」当调用写进正文 = 伪执行 → 纠偏催促真实调用
-  const noToolCallYet = recorder.stepCount === stepsBefore;
-  if (!currentAnswer && noToolCallYet && step.type !== 'aiAssert') {
+  const isActionStep = step.type === 'ai' || step.type === 'aiAct';
+  const hasTools = () => recorder.stepCount !== stepsBefore;
+  // 空轮 / 「只说不做」（均以「本步零工具记账」为前提；aiAssert 走专用催答）：
+  //   - 无文本且零工具 = 模型空转 → 附屏重试；
+  //   - 动作步（ai/aiAct）零工具：无论正文怎么写（调用样式文本 / 声称已点击 / 纯文本），只要不是
+  //     BLOCKED 逃生口，都当作未执行 → 纠偏催促真实调用；非动作步仅在正文像调用/声称时纠偏。
+  const fakeNow = (ans) => !hasTools() && !isBlockedReply(ans) && (isFakeExecutionReply(ans, step.type) || isActionStep);
+  if (!currentAnswer && !hasTools() && step.type !== 'aiAssert') {
     currentAnswer = await retryEmptyRound({ answer: currentAnswer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway });
-  } else if (noToolCallYet && step.type !== 'aiAssert' && FAKE_TOOL_ECHO_RE.test(String(currentAnswer ?? ''))) {
+  } else if (step.type !== 'aiAssert' && fakeNow(currentAnswer)) {
     currentAnswer = await retryEmptyRound({
       answer: currentAnswer, promptText, aiImages: promptImages, session, flags, runDeadline, foldForGateway,
-      hallucinated: true, hasActed: () => recorder.stepCount !== stepsBefore,
+      hallucinated: true, hasActed: hasTools, isFakeReply: (ans) => fakeNow(ans),
     });
   }
-  // 纠偏后仍零工具执行且正文仍含伪调用：本步必然未完成，置标记让上层判 fail（不假通过）。
-  const hallucinatedUnexecuted = step.type !== 'aiAssert' && recorder.stepCount === stepsBefore
-    && FAKE_TOOL_ECHO_RE.test(String(currentAnswer ?? ''));
+  if (isFinalHit()) return finalSettled(marathonRan);
+  // 纠偏/催促后仍未执行：分成「像调用/声称」与「动作步零工具（无声称）」两类（都判 fail，不静默通过）。
+  const blocked = isBlockedReply(currentAnswer);
+  const fakeStill = !hasTools() && step.type !== 'aiAssert' && !blocked && isFakeExecutionReply(currentAnswer, step.type);
+  const zeroToolAction = isActionStep && !hasTools() && !blocked;
+  const hallucinatedUnexecuted = fakeStill || zeroToolAction;
+  const fakeReason = fakeStill ? 'hallucinated-tool-call' : (zeroToolAction ? 'zero-tool-action' : null);
   const nudged = await nudgeEmptyAnswer({ step, stepText, answer: currentAnswer, stepsBefore, state });
-  return { answer: nudged.answer, marathonRan, assertNudges: nudged.assertNudges, hallucinatedUnexecuted };
+  // aiQuery 带 name（声明落库）：催报之后仍未调用 data_extract/data_store → 数据集缺失，判 fail（不静默漏数据）。
+  const dataMissing = dataMissingNow();
+  return { answer: nudged.answer, marathonRan, assertNudges: nudged.assertNudges, hallucinatedUnexecuted, fakeReason, dataMissing };
 }
 
 /**
@@ -1194,12 +1305,21 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
     lastTool.calls = []; // 模型路径重新记账（清掉引擎步/回放步的调用）
     const stepsBefore = recorder.stepCount;
     await session.prompt(promptText, { images: promptImages });
+    assertModelOk(session);
     const answer = lastAssistantText(session);
 
     const settled = await settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state });
     if (settled.hallucinatedUnexecuted) {
-      // 伪调用未被纠偏 → 本步动作未发生：与「坐标步被拒」同口径，零断言用例也不能判 pass。
-      ctx.engineLog.push({ step: stepIndex, type: step.type, tool: 'hallucinated-tool-call', ok: false, error: '模型把工具调用写成文本，本步未执行任何工具（纠偏催促后仍无真实执行）' });
+      // 只说不做未被纠偏 → 本步动作未发生：与「坐标步被拒」同口径，零断言用例也不能判 pass。
+      const reason = settled.fakeReason || 'hallucinated-tool-call';
+      const err = reason === 'zero-tool-action'
+        ? '动作步未执行任何工具（纠偏催促后仍无真实调用；若确实无需动作应调用只读工具确认并带 final 或回复 BLOCKED）'
+        : '模型把工具调用写成文本或只声称已执行，本步未执行任何工具（纠偏催促后仍无真实执行）';
+      ctx.engineLog.push({ step: stepIndex, type: step.type, tool: reason, ok: false, error: err });
+      engineFailed = true;
+    }
+    if (settled.dataMissing) {
+      ctx.engineLog.push({ step: stepIndex, type: step.type, tool: 'query-not-stored', ok: false, error: `查询步未把结果落到数据集「${step.name}」（催报后仍无 data_extract/data_store 调用）` });
       engineFailed = true;
     }
     writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
@@ -1219,16 +1339,17 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
 }
 
 /**
- * 逐步状态日志（每步 finally）：用本步开始时的记账快照判断是否有新记账，
- * 避免显示上一步结果。
+ * 逐步状态日志（每步 finally）：耗时用本步墙钟（stepStartedAt → 现在）：一个 ai 步可含多轮模型往返 +
+ * 多个工具步（实测 24 秒的步），原先打印最后一个工具步的 durationMs（337ms）严重误导排查。
+ * ✓/✗ 按本步的最终结果（stepFailed：断言失败或引擎失败标记），不再取最后一个工具步的结果——
+ * 步内某个工具步失败后被恢复（如 wait_element 超时后截图确认页面已加载）不该把整步标成 ✗。
  */
-function logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags }) {
+function logStepResult({ step, stepIndex, steps, flags, stepStartedAt, stepFailed }) {
   if (flags.quiet) return;
-  const newSteps = recorder.stepsSince(stepCountBefore);
-  const lastNew = newSteps.length ? newSteps[newSteps.length - 1] : null;
-  const dur = lastNew ? `${lastNew.durationMs}ms` : '—';
-  const result = lastNew ? (lastNew.result === 'ok' ? '✓' : '✗ ' + (lastNew.result || '?')) : '·';
-  console.log(`[step ${stepIndex + 1}/${steps.length}] ${result} ${step.type} (${dur})`);
+  const wallMs = Number.isFinite(stepStartedAt) ? Date.now() - stepStartedAt : null;
+  const dur = wallMs == null ? '—' : wallMs >= 1000 ? `${(wallMs / 1000).toFixed(1)}s` : `${wallMs}ms`;
+  const mark = stepFailed ? '✗ failed' : '✓';
+  console.log(`[step ${stepIndex + 1}/${steps.length}] ${mark} ${step.type} (${dur})`);
 }
 
 /**
@@ -1273,6 +1394,7 @@ function guardStepBudget(status, { stepIndex, steps, ctx, runDeadline }) {
 function beginStep({ step, stepIndex, state, engineFailed, getMessages }) {
   const { ctx, recorder, steps, caseObj, flags } = state;
   ctx.currentStepIndex = stepIndex;
+  ctx.stepFinalHit = null; // 上一步「final 提前结束」的命中标记不带进新步骤
   const stepCountBefore = recorder.stepCount;
   const engineFailedBefore = engineFailed;
   // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
@@ -1318,6 +1440,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
   const contextKeep = resolveContextKeepSteps({ flags, caseObj });
   const getMessages = makeMessagesReader(session);
   ctx.stepMsgCounts = []; // 每步产生的消息数（delta），供 pruneStepHistory 分段（delta 跨多轮剪枝稳定）
+  ctx.windowPrunedSteps = 0; // 已被窗口折叠移出原文的步数（stepMsgCounts 只增不减，攒批门槛要按「保留步数」算）
   const pushStepMsgDelta = () => {
     try { ctx.stepMsgCounts.push(Math.max(0, (getMessages()?.length ?? 0) - (ctx._msgStart ?? 0))); } catch { /* 记账失败不阻断 */ }
   };
@@ -1337,6 +1460,7 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     if (status !== 'pass') break;
     const step = steps[stepIndex];
     const { stepCountBefore, engineFailedBefore } = beginStep({ step, stepIndex, state, engineFailed, getMessages });
+    const stepStartedAt = Date.now();
     try {
       const direct = await dispatchDirectStep({ step, stepIndex, state, engineFailed });
       engineFailed = direct.engineFailed;
@@ -1351,8 +1475,8 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       break;
     } finally {
       pushStepMsgDelta();
-      logStepResult({ step, stepIndex, stepCountBefore, steps, recorder, flags });
       status = applyFailFast(status, { stepIndex, engineFailed, engineFailedBefore, ctx, caseObj, steps });
+      logStepResult({ step, stepIndex, steps, flags, stepStartedAt, stepFailed: status !== 'pass' });
       await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });
       try { session.refreshContext?.(); } catch { /* 刷新失败不阻断 */ }
     }

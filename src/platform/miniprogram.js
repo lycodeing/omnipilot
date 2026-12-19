@@ -2,6 +2,8 @@
 export const miniprogramPlatform = {
   name: 'miniprogram',
   displayName: '微信小程序',
+  // CDP 截图 ~0.3~0.5s：动作后附图默认开、wait_element 默认 6 秒
+  fastUi: true,
   l2PromptFile: 'prompts/system.miniprogram.md',
   // 小程序没有 Android getprop；设备事实仅使用门面 screenSize 与 netStatus。
   factsProps: [],
