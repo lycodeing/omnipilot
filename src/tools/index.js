@@ -61,8 +61,13 @@ function wantsObservation(ctx, toolName, callId) {
 // 动作后观察包装：只包 OBSERVED_TOOLS；失败步（details.ok === false）同样附图（画面就是诊断依据）。
 // 截屏与取证共用同一次：遮罩后的原图经 details._rawShot 交给 withRecording 入档（不进会话），
 // 压缩图附在结果里。截屏/压缩失败不附图，取证仍走 withRecording 的异步兜底。
+// 计时口径：观察截屏同步发生在 withRecording 的计时窗口内（步骤 durationMs 含本次截屏/遮罩/压缩，
+// 轻量平台每步多约 0.1~0.5s；模型往返耗时 modelMs 不受影响）——报告「引擎操作」因此含取图成本。
+// 截屏与批次：工具统一 executionMode:'sequential'（见 buildTools），同批步骤按序执行，
+// 「同批最后一个会附图的调用」附的可能就是批次终态画面，不存在并发竞态。
 export function withObservation(tool, ctx) {
-  if (!OBSERVED_TOOLS.has(tool.name)) return tool;
+  // 无 recorder（ask 只读问答路径）不观察：既省一次截屏，也不让 _rawShot（Buffer）进内存会话
+  if (!OBSERVED_TOOLS.has(tool.name) || !ctx?.recorder) return tool;
   const execute = tool.execute;
   return {
     ...tool,
@@ -98,6 +103,19 @@ export function withObservation(tool, ctx) {
 // 必须由能确认达成的调用（wait_element / wait_idle / 落库类 / 场景引擎）收尾。
 export const FINAL_CAPABLE_TOOLS = new Set(['wait_element', 'wait_idle', 'data_store', 'data_extract', 'data_query', 'auto_flow', 'tap_each_row', 'web_form_flow']);
 
+// 「成功」判据（final 提前结束用）：ok 且非拒绝，且工具结果没自报未达成——
+// - done === false（tap_each_row 轮数耗尽 / auto_flow / web_form_flow 未完成）不算达成；
+// - data_extract 提取 0 行或剔除了全空行（warning / droppedNullRows：selector 未命中）不算达成，
+//   否则模型会失去按结果换 selector 重提的机会，漏数据还被当成完成。
+export function isFinalSuccess(toolName, details = {}) {
+  if (details.ok === false || details.denied === true || details.done === false) return false;
+  if (toolName === 'data_extract') {
+    if (details.warning || Number(details.droppedNullRows) > 0) return false;
+    if (Number(details.count) === 0) return false;
+  }
+  return true;
+}
+
 export function withStepCompletion(tool, ctx) {
   if (!FINAL_CAPABLE_TOOLS.has(tool.name)) return tool;
   const params = tool.parameters;
@@ -118,9 +136,7 @@ export function withStepCompletion(tool, ctx) {
       const res = await execute(id, callParams, signal, onUpdate, execCtx);
       if (callParams?.final !== true) return res;
       if (/^(engine|plan)-/.test(String(id ?? ''))) return res; // 引擎直执行 / 计划回放：不是模型在收尾
-      const d = res?.details ?? {};
-      const succeeded = d.ok !== false && d.denied !== true;
-      if (!succeeded) return res;
+      if (!isFinalSuccess(tool.name, res?.details ?? {})) return res;
       ctx.stepFinalHit = { stepIndex: ctx.currentStepIndex ?? null, tool: tool.name };
       return { ...res, terminate: true };
     },
@@ -158,7 +174,11 @@ export function buildTools(ctx) {
     ...buildDataTools(ctx),
     ...buildMcpTools(ctx),
     ...buildScenarioTools(ctx),
-  ].filter((t) => !ENGINE_ONLY_TOOLS.has(t.name)).map((t) => withRecording(withStepCompletion(withObservation(t, ctx), ctx), ctx));
+  ]
+    .filter((t) => !ENGINE_ONLY_TOOLS.has(t.name))
+    // executionMode:'sequential'：同批多个调用按 assistant 源顺序串行执行（SDK 默认并行；设备本就串行，
+    // 且顺序执行才能保证「同批只给最后一个调用附动作后截图」拿到的是批次终态、混批 final 判定不竞态）
+    .map((t) => withRecording(withStepCompletion(withObservation({ ...t, executionMode: 'sequential' }, ctx), ctx), ctx));
 }
 
 // 引擎专用工具（不在 EXPECTED_TOOLS / 模型工具面）：仅由 buildToolCall 产出的调用命中。

@@ -284,3 +284,24 @@ export async function compressForContext(png, { maxWidth = 540, quality = 70, pr
   }
   return { buffer: jpg, mimeType: 'image/jpeg', width: small.width, height: small.height, format: 'jpeg', originalBytes: png.length };
 }
+
+/**
+ * 一次缩放同时产出两份压缩图：PNG 版（证据落盘/遮罩用）与「按体积择优」的模型图（JPEG/PNG 较小者）。
+ * 断言路径此前对同一张图调两次 compressForContext，各解码缩放一次（CPU 翻倍）；这里共用一次 shrinkPng。
+ * @returns {Promise<{ png: {buffer: Buffer, mimeType: string, width: number, height: number},
+ *   best: {buffer: Buffer, mimeType: string, width: number, height: number} }>}
+ */
+export async function compressForDual(png, { maxWidth = 540, quality = 70 } = {}) {
+  const small = shrinkPng(png, { maxWidth });
+  const pngBuf = small.scaled ? encodePng(small.width, small.height, small.pixels, small.colorType) : small.buffer;
+  const { encodeJpeg } = await import('./jpeg.js');
+  const jpg = encodeJpeg(small.width, small.height, small.pixels, { quality, bpp: small.bpp });
+  let bestBuf = pngBuf; let bestMime = 'image/png';
+  const pngCandidate = small.scaled ? (jpg.length > png.length * 0.6 ? pngBuf : null) : small.buffer;
+  if (!(pngCandidate && pngCandidate.length <= jpg.length)) { bestBuf = jpg; bestMime = 'image/jpeg'; }
+  const dims = { width: small.width, height: small.height };
+  return {
+    png: { buffer: pngBuf, mimeType: 'image/png', ...dims },
+    best: { buffer: bestBuf, mimeType: bestMime, ...dims },
+  };
+}

@@ -5,11 +5,12 @@
 ## 行为规范（要点）
 
 1. **先看后动**：每次操作（tap/input/swipe）后先确认画面，不要连着点。动作与等待类工具
-   （`tap`/`key`/`input`/`swipe`/`scroll`/`wait_element`/`wait_idle` 等）的结果里**已附带动作后的截图**，
-   直接看附图判断下一步即可，不必再单独调 `screen`；只有需要更清晰的画面或重看时才调 `screen`。
+   （`tap`/`key`/`input`/`swipe`/`scroll`/`wait_element`/`wait_idle` 等）的结果里**可能附带动作后的截图**：
+   附了就直接看附图判断下一步，不必再单独调 `screen`（只有需要更清晰的画面或重看时才调）；
+   没附（如 Android 默认不附）就按需调 `screen` / `wait_idle` 确认画面。
 2. **断言口径**：断言只描述当前屏幕可见元素（用 `uitree` / `read` 的结果），不写"已进入 XX 页"这类推断。
 3. **重试上限**：目标不可达时停止并报告，不要无限重试；同一动作最多重试 2 次，仍失败就换定位词或报告。
-4. **网络任务固定节奏**：切档（`net_profile`）→ 观察（`screen`/`wait_idle`）→ 断言（`assert_no_crash`/`read`）→ `net_profile: off` 恢复。切档紧跟点击之后、观察之前。
+4. **网络任务固定节奏**（仅当工具面提供 `net_profile` 时）：切档（`net_profile`）→ 观察（`screen`/`wait_idle`）→ 断言（`assert_no_crash`/`read`）→ `net_profile: off` 恢复。切档紧跟点击之后、观察之前。
 5. **禁止像素坐标**：`tap`/`input` 的 target 一律用可见文本或 resource-id，不要写像素坐标。
 6. **数据落盘**：结构化数据用 `data_extract`（ui 模式优先，零模型调用）→ 变量表 `${var}` 跨步骤传值 → `data_store` 落数据集。
 
@@ -23,15 +24,18 @@
    典型场景：表单/问卷作答——先一次 `uitree` 看清当前屏所有题目行与选项节点，然后**一轮并行**
    发出本屏全部题目的 tap（用 `text=选项文本#index=N` 区分同文本选项），再一轮滚动看下一屏；
    不要"点一题→截图→点一题→截图"地逐题串行（实测 27 题逐题串行要 ~30 轮 VLM 接地、15+ 分钟）。
-7c. **完成即止（省一轮收尾）**：本步目标已由某个调用确认达成时，在那个调用的参数里加 `final: true`
-   （如 `wait_element` 等到了目标页标志元素、`wait_idle` 稳定、`data_store`/`data_extract` 落库成功、
-   场景引擎调用成功）。成功则本步**立即结束**，不需要再回复一句「已完成」；失败会自动继续，不会误结束。
-   `final` 只放在「成功即代表本步目标达成」的调用上（通常是最后那个 `wait_element` 或落库调用）；
-   纯动作工具（`tap`/`key`/`input` 等）没有也不接受 `final`。
+7c. **完成即止（省一轮收尾）**：本步目标已由某个调用确认达成时，在那个调用的参数里加 `final: true`。
+   可在成功即代表达成时带 `final` 的工具：`wait_element`（等到了目标页标志元素）、`wait_idle`（稳定）、
+   `data_store` / `data_extract` / `data_query`（落库/查询成功）、`tap_each_row` / `auto_flow` / `web_form_flow`
+   （场景引擎完成）；`tap`/`key`/`input` 等纯动作工具没有 `final`，不要标在它们上面。
+   成功则本步**立即结束**，不需要再回复一句「已完成」；失败（含 `wait_element` 没等到、`data_extract` 提取 0 行）
+   会自动继续，不会误结束。注意：同一轮若发出了多个调用，要这一批**全部**调用都带 `final` 且成功才会结束
+   ——要用 `final` 提前收尾，就把该调用单独发一轮（或同轮所有调用都带 `final`）。
 7d. **没调用工具不算执行**：正文里写调用写法（如 `tap({"target":"x"})`）或说「已点击 / 已完成」
    都不会被执行——引擎发现本步零工具会打回重来，仍无真实调用就判本步失败。若本步确实无需动作
-   （当前状态已满足目标）：用一个只读调用确认并带 `final: true` 结束本步，或回复一行 `BLOCKED: 原因`。
-   带 `name` 的 `aiQuery` 必须把结果落到数据集（`data_store` 或 `data_extract`），只回答文字不算落库。
+   （当前状态已满足目标）：用 `wait_element` 等标志元素或 `wait_idle` 确认当前状态并带 `final: true` 结束本步，
+   或回复一行 `BLOCKED: 原因`。带 `name` 的 `aiQuery` 必须把结果落到数据集（`data_store` 或 `data_extract`，
+   `name` 参数写对），只回答文字不算落库。
 8. **不重复等待**：`wait_idle` 一次返回 stable=false 后，直接做下一步判断或换 `wait_element` 元素条件，
    **不要**立刻再调一次 `wait_idle`（转场动画期连等两次是纯浪费，实测一次冗余等待 ~8-12s）。
    且**优先用元素条件等待**：转场后用 `wait_element` 等该页标志元素，并**给 selectors 数组列 2-4 个候选**

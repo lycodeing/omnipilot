@@ -14,12 +14,10 @@
 import { countImages, placeholderFor, TOOLRESULT_PLACEHOLDER } from './image-prune.js';
 import { STEP_DIGEST_PREFIX } from './context-window.js';
 
-// 折叠摘要前缀：结果摘要用于注入折叠后的工具返回。
-// 旧版会把 assistant 的 toolCall 转写成「[调用工具 tap {…}]」甚至「此前已执行的工具调用：tap（…）」
-// 文本放进上下文——模型会照着这个样式把调用写进回复正文（本步零工具执行，实测多次、每次白付
-// 一轮纠偏往返）。现在折叠时直接删掉 toolCall 消息（有正文只留正文），上下文里不再有任何
-// 「工具名 + 参数」的调用样式文本。FOLDED_CALL_PREFIX 仅供 run-loop 的伪调用检测识别旧写法。
-export const FOLDED_CALL_PREFIX = '此前已执行的工具调用：';
+// 折叠结果摘要的前缀：工具返回的文本摘要注入成 user 消息。
+// 旧版还会把 assistant 的 toolCall 转写成「[调用工具 tap {…}]」文本放进上下文——模型会照着
+// 这个样式把调用写进回复正文（只说不做；本步零工具执行，实测多次、每次白付一轮纠偏往返）。
+// 现在折叠时直接删掉 toolCall 消息（有正文只留正文），上下文里不再有任何「工具名 + 参数」的调用样式文本。
 export const FOLDED_RESULT_PREFIX = '工具结果摘要：';
 
 export function createContextGovernor({ sessionManager }) {
@@ -187,9 +185,24 @@ export function createContextGovernor({ sessionManager }) {
 
   function foldToolHistory() { return pruneToolHistory({ keepRecent: 0 }); }
 
-  // threshold：步数超过它才折叠，一次折到只剩最近 keepSteps 步。缺省等于 keepSteps（每多一步
-  // 折一步）；放宽后攒批，减少对历史深处的改写次数（理由同 pruneImages）。
-  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '', threshold = keepSteps } = {}) {
+  // 当前投影里计入步骤窗口的非 custom 消息 entry id（与下方 msgs/ids 同口径）：
+  // run-loop 每步尾记录「归本步的 id 集」，窗口折叠据此按投影里实际幸存的条数取边界。
+  function stepMessageIds() {
+    const proj = projection();
+    const allIds = resolveIds(proj);
+    const out = [];
+    for (let i = 0; i < proj.messages.length; i++) {
+      if (proj.messages[i]?.role === 'custom') continue;
+      out.push(allIds[i]);
+    }
+    return out;
+  }
+
+  // 何时折叠由调用方决定（run-loop 攒批：保留原文步数 > 两倍窗口才折）。
+  // stepIdSets（可选，与 stepCounts 等长）：各步归属的投影消息 id 集。给了就以「投影里实际幸存的条数」
+  // 求和 tail——折叠会删掉 toolCall/toolResult，原始 stepCounts delta 仍把它们算进去，tail 偏大 →
+  // keepFrom 偏小、欠折叠甚至直接不折（评审 Critical：真实工具步下窗口治理失效）。
+  function pruneStepHistory(stepCounts, { keepSteps = 3, digest = '', stepIdSets = null } = {}) {
     const proj = projection();
     // stepCounts 按步内真实消息 delta 记账（state.messages），不含治理注入的 custom
     // 消息（digest 占位、折叠摘要 ask-folded-tool-result）。分段计算前先把**全部
@@ -207,12 +220,19 @@ export function createContextGovernor({ sessionManager }) {
     }
     if (!Array.isArray(stepCounts)) return { removed: 0, changed: false };
     const k = stepCounts.length;
-    if (k <= threshold) return { removed: 0, changed: false };
+    if (k <= keepSteps) return { removed: 0, changed: false };
     let tail = 0;
-    for (let i = k - keepSteps; i < k; i++) {
-      const c = Number(stepCounts[i]);
-      if (!Number.isFinite(c) || c < 0) return { removed: 0, changed: false };
-      tail += c;
+    if (Array.isArray(stepIdSets) && stepIdSets.length === k) {
+      const present = new Set(ids.filter(Boolean));
+      for (let i = k - keepSteps; i < k; i++) {
+        for (const id of stepIdSets[i] || []) if (present.has(id)) tail++;
+      }
+    } else {
+      for (let i = k - keepSteps; i < k; i++) {
+        const c = Number(stepCounts[i]);
+        if (!Number.isFinite(c) || c < 0) return { removed: 0, changed: false };
+        tail += c;
+      }
     }
     const keepFrom = msgs.length - tail;
     const start = msgs[0]?.role === 'system' ? 1 : 0;
@@ -231,5 +251,5 @@ export function createContextGovernor({ sessionManager }) {
     return { removed, keptSteps: keepSteps, changed: removed > 0 || hadDigest };
   }
 
-  return { pruneImages, pruneToolResults, pruneToolHistory, pruneStepHistory, foldToolHistory };
+  return { pruneImages, pruneToolResults, pruneToolHistory, pruneStepHistory, foldToolHistory, stepMessageIds };
 }

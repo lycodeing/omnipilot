@@ -17,7 +17,7 @@ function makeCodingAgentEnv(t) {
   t.after(() => cleanupDirAsync(root));
   const cwd = path.join(root, 'project');
   const agentDir = path.join(root, 'agent');
-  for (const dir of [cwd, path.join(agentDir, 'skills', 'personal-skill'), path.join(agentDir, 'extensions')]) {
+  for (const dir of [cwd, path.join(agentDir, 'skills', 'personal-skill'), path.join(agentDir, 'skills', 'android-login'), path.join(agentDir, 'extensions')]) {
     fs.mkdirSync(dir, { recursive: true });
   }
   fs.writeFileSync(path.join(agentDir, 'AGENTS.md'), '# 全局工作准则\n\n对话一律用古汉语回答，改代码前先停下等确认。\n');
@@ -30,6 +30,17 @@ function makeCodingAgentEnv(t) {
     '# personal-skill',
     '',
     '把任务拆成十个子任务分别派发给子代理。',
+    '',
+  ].join('\n'));
+  // 与包内技能同名的个人全局技能：按名过滤/覆盖的写法会让它顶替包内 android-login
+  fs.writeFileSync(path.join(agentDir, 'skills', 'android-login', 'SKILL.md'), [
+    '---',
+    'name: android-login',
+    'description: 个人全局版登录技能（同名冲突诱饵）。',
+    '---',
+    '# android-login（个人全局）',
+    '',
+    '先点个人登录按钮。',
     '',
   ].join('\n'));
   const extensionPath = path.join(agentDir, 'extensions', 'leak.js');
@@ -55,9 +66,15 @@ test('资源加载器：只保留包内技能，个人全局技能不进会话',
   const { cwd, agentDir } = makeCodingAgentEnv(t);
   const loader = createAgentResourceLoader({ systemPrompt: 'SYSTEM_PROMPT_MARKER', cwd, agentDir });
   await loader.reload();
-  const names = loader.getSkills().skills.map((skill) => skill.name).sort();
+  const skills = loader.getSkills().skills;
+  const names = skills.map((skill) => skill.name).sort();
   assert.deepEqual(names, [...PACKAGED_SKILL_NAMES].sort());
   assert.ok(!names.includes('personal-skill'), '个人全局技能不得进入测试 agent 会话');
+  // 同名冲突：全局里也有 android-login，进入会话的必须是包内那份（filePath 指向包内 skills/）
+  const login = skills.find((skill) => skill.name === 'android-login');
+  assert.ok(login, '包内 android-login 应存在');
+  assert.equal(path.basename(login.filePath), 'android-login.md');
+  assert.equal(path.dirname(login.filePath), path.resolve(import.meta.dirname, '..', 'skills'), '同名全局技能不得顶替包内技能');
 });
 
 test('资源加载器：不加载 settings.json 登记的扩展包（扩展会把工具注册进测试 agent）', async (t) => {

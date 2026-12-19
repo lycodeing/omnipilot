@@ -1119,12 +1119,15 @@ async function assembleAskSession({ ctx, device, serial, model, modelRuntime }) 
  * @returns {Promise<string>} 最终回答文本（可能为空串）
  */
 async function askWithNudge(session, governor, question) {
+  const { assertModelOk } = await import('../src/session/run-loop-helpers.js');
   await session.prompt(question);
+  assertModelOk(session); // 模型接口报错（stopReason=error）→ 打日志并抛出，不再静默重试成「无回答」
   // 回显回答：复用 lastAssistantText（否则命令静默退出，用户看不到答案）
   let answer = lastAssistantText(session) ?? '';
   for (let nudgeRound = 0; nudgeRound < ASK_NUDGE_MAX_ROUNDS && !answer; nudgeRound++) {
     try { governor.foldToolHistory(); } catch { /* 折叠失败不阻断 */ }
     await session.prompt('不要再调用工具。直接用一段文本回答上面的问题。', { images: [] });
+    assertModelOk(session);
     answer = lastAssistantText(session) ?? '';
   }
   return answer;
