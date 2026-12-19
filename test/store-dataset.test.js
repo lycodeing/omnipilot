@@ -9,10 +9,11 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openDataset } from '../src/store/dataset.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 function tmpDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => cleanupDirAsync(dir));
   return dir;
 }
 

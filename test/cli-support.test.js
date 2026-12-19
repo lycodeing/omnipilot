@@ -9,6 +9,7 @@ import { parseArgv } from '../src/cli/argv.js';
 import { pidAlive, acquireLock, releaseLock, lockPath, lockDir, sharedLockPath } from '../src/cli/lock.js';
 import { collectDeviceFacts } from '../src/cli/device-facts.js';
 import { RunRecorder } from '../src/recorder/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
 
 // 预置锁文件（父目录可能尚未创建）
 function seedLock(root, serial, body) {
@@ -47,8 +48,9 @@ test('parseArgv：缺省命令为 help；连续值 flag 取紧随的非 -- 项',
 });
 
 // —— 设备锁 ——
-test('acquireLock：空目录首次获取成功并写 {pid,ts,serial}', () => {
+test('acquireLock：空目录首次获取成功并写 {pid,ts,serial}', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const r = acquireLock(root, 'emulator-5554');
   assert.equal(r.ok, true);
   const rec = JSON.parse(readFileSync(lockPath(root, 'emulator-5554'), 'utf8'));
@@ -57,16 +59,18 @@ test('acquireLock：空目录首次获取成功并写 {pid,ts,serial}', () => {
   assert.ok(rec.ts > 0);
 });
 
-test('acquireLock：属主存活 → 拒绝', () => {
+test('acquireLock：属主存活 → 拒绝', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   seedLock(root, 'dev', { pid: process.pid, ts: Date.now(), serial: 'dev' });
   const r = acquireLock(root, 'dev');
   assert.equal(r.ok, false);
   assert.match(r.reason, /正被 PID/);
 });
 
-test('acquireLock：死进程未过清理期 → 拒绝；超过 staleMs → 自动清理接管', () => {
+test('acquireLock：死进程未过清理期 → 拒绝；超过 staleMs → 自动清理接管', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const deadPid = 99999999; // 不存在
   seedLock(root, 'dev', { pid: deadPid, ts: 1000, serial: 'dev' });
   const early = acquireLock(root, 'dev', { staleMs: 10 * 60_000, now: () => 1000 + 5_000 });
@@ -76,8 +80,9 @@ test('acquireLock：死进程未过清理期 → 拒绝；超过 staleMs → 自
   assert.equal(late.ok, true, '超过 staleMs 应清理并接管');
 });
 
-test('acquireLock：serial 特殊字符被规整进文件名', () => {
+test('acquireLock：serial 特殊字符被规整进文件名', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const r = acquireLock(root, '172.16.1.2:5555');
   assert.equal(r.ok, true);
   const base = basename(lockPath(root, '172.16.1.2:5555'));
@@ -86,8 +91,9 @@ test('acquireLock：serial 特殊字符被规整进文件名', () => {
   assert.ok(existsSync(lockPath(root, '172.16.1.2:5555')));
 });
 
-test('releaseLock：仅当属主是当前进程才删除', () => {
+test('releaseLock：仅当属主是当前进程才删除', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   acquireLock(root, 'dev');
   releaseLock(root, 'dev');
   assert.equal(existsSync(lockPath(root, 'dev')), false, '当前进程应能释放');
@@ -102,8 +108,9 @@ test('pidAlive：当前进程 true，不存在 pid false', () => {
   assert.equal(pidAlive(99999999), false);
 });
 
-test('acquireLock：锁文件损坏且新鲜 → 拒绝且不删（防偷走刚创建还没写入的活锁，O_EXCL 修复回归）', async () => {
+test('acquireLock：锁文件损坏且新鲜 → 拒绝且不删（防偷走刚创建还没写入的活锁，O_EXCL 修复回归）', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const p = lockPath(root, 'dev');
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, '', 'utf8'); // 模拟属主 openSync('wx') 后、写入前被读到
@@ -113,8 +120,9 @@ test('acquireLock：锁文件损坏且新鲜 → 拒绝且不删（防偷走刚�
   assert.ok(existsSync(p), '拒绝时不得删除锁文件');
 });
 
-test('acquireLock：锁文件损坏且超过 staleMs → 清理接管', async () => {
+test('acquireLock：锁文件损坏且超过 staleMs → 清理接管', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const p = lockPath(root, 'dev');
   mkdirSync(dirname(p), { recursive: true });
   writeFileSync(p, '', 'utf8');
@@ -123,8 +131,9 @@ test('acquireLock：锁文件损坏且超过 staleMs → 清理接管', async ()
   assert.equal(r2.ok, true, '损坏且过期的锁应清理接管');
 });
 
-test('acquireLock：O_EXCL 互斥——同进程连续两次获取，第二次必被拒（TOCTOU 回归）', () => {
+test('acquireLock：O_EXCL 互斥——同进程连续两次获取，第二次必被拒（TOCTOU 回归）', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const first = acquireLock(root, 'dev');
   assert.equal(first.ok, true);
   const second = acquireLock(root, 'dev');
@@ -133,8 +142,9 @@ test('acquireLock：O_EXCL 互斥——同进程连续两次获取，第二次�
 });
 
 // —— 设备共享锁（Task 10：ask 只读并发，exclusive 与 shared 互斥） ——
-test('acquireLock shared：同设备多个 shared 共存；exclusive 与 shared 互斥', () => {
+test('acquireLock shared：同设备多个 shared 共存；exclusive 与 shared 互斥', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   const s1 = acquireLock(root, 'dev', { mode: 'shared', pid: process.pid });
   assert.equal(s1.ok, true);
   // 第二次用真实 acquireLock（另一 pid）取读锁，验证同设备多个 shared 可共存。
@@ -156,14 +166,16 @@ test('acquireLock shared：同设备多个 shared 共存；exclusive 与 shared 
   assert.equal(ex2.ok, true);
 });
 
-test('acquireLock shared：exclusive 存活/损坏新鲜时 shared 被拒，过期残留清理后可获取', () => {
+test('acquireLock shared：exclusive 存活/损坏新鲜时 shared 被拒，过期残留清理后可获取', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   acquireLock(root, 'dev', { pid: process.pid }); // exclusive
   const sh = acquireLock(root, 'dev', { mode: 'shared', pid: process.pid });
   assert.equal(sh.ok, false);
   // M3：exclusive 锁文件损坏/为空时，shared 分支按 mtime 保守判活（对称 exclusive 路径）。
   // 属主刚以 'wx' 创建、还没写入：新鲜则拒绝 shared，防偷走正在建立的活锁。
   const root2 = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root2));
   const exPath = lockPath(root2, 'dev');
   mkdirSync(dirname(exPath), { recursive: true });
   writeFileSync(exPath, '', 'utf8');
@@ -177,8 +189,9 @@ test('acquireLock shared：exclusive 存活/损坏新鲜时 shared 被拒，过�
   assert.ok(existsSync(stale.path), 'shared 锁文件应落盘');
 });
 
-test('releaseLock shared：只删本进程的 shared 锁，不动他人', () => {
+test('releaseLock shared：只删本进程的 shared 锁，不动他人', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-lock-'));
+  t.after(() => cleanupDirAsync(root));
   acquireLock(root, 'dev', { mode: 'shared', pid: process.pid });
   const minePath = sharedLockPath(root, 'dev', process.pid);
   assert.ok(existsSync(minePath), '释放前本进程 shared 锁存在');
@@ -190,8 +203,9 @@ test('releaseLock shared：只删本进程的 shared 锁，不动他人', () => 
 });
 
 // —— cancelled 终态：SIGINT/SIGTERM 中断时 run 不应留 _partial 残留 ——
-test('finish(cancelled)：写终态，覆写增量快照的 _partial 残留', async () => {
+test('finish(cancelled)：写终态，覆写增量快照的 _partial 残留', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'ask-runs-'));
+  t.after(() => cleanupDirAsync(root));
   const rec = new RunRecorder({ runsDir: root, caseName: 'cases/中断.yaml' });
   // 模拟崩溃安全增量快照：先落一份带 _partial:true 的 running 态
   writeFileSync(rec.jsonPath, JSON.stringify({ runId: rec.runId, status: 'running', _partial: true }));
@@ -202,7 +216,6 @@ test('finish(cancelled)：写终态，覆写增量快照的 _partial 残留', as
   assert.equal(onDisk.status, 'cancelled', '落盘为 cancelled 终态');
   assert.equal(onDisk.exitCode, 130);
   assert.equal(onDisk._partial, undefined, '终态不得残留 _partial 标记');
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('gracefulExit 接线：对 activeRuns 每个 run 调 finish(cancelled)', () => {

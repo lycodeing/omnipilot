@@ -8,6 +8,11 @@ import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createDeviceWithExecutor } from '../src/device/android/index.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
+
+// 测试专用 profile（fixtures/profiles/fast-form.js：就绪预算 350ms，其余对齐内置 form）。
+// tapEachRow 的 profile 参数只收名字（loadProfile 白名单校验），故用 ASK_PROFILE_DIR 注入。
+process.env.ASK_PROFILE_DIR = fileURLToPath(new URL('./fixtures/profiles', import.meta.url));
 
 const FIXTURE = readFileSync(fileURLToPath(new URL('./fixtures/ui-dump.xml', import.meta.url)), 'utf8');
 // 树内容变体 B：根下多一个节点 → hash 变化
@@ -107,6 +112,34 @@ function makeExec({ dumpScript = null, screencapScript = null } = {}) {
 }
 
 const makeDevice = (opts) => createDeviceWithExecutor({ serial: 'test', exec: makeExec(opts) });
+
+// 虚拟时钟驱动：把墙钟等待改由 node:test mock 时钟承载——断言与代码路径一字不动，
+// 只是不再真实等。动机：scroll 的冻帧重试预算（300/800/1200ms）与 tapEachRow 的
+// settle/就绪预算是模块内常量，门面没有注入缝；直接等真实时间会让本文件成为全量
+// 关键路径（71.7s）。每轮先让微任务/假 IO 前进一帧，再把虚拟时钟拨快 stepMs，
+// 待被测 Promise 落定后 reset 恢复真实时钟（同一测试可多次调用）。
+async function driveVirtualClock(t, run, { stepMs = 5000, maxTurns = 1000 } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let done = false;
+  let failure = null;
+  let value;
+  const settle = Promise.resolve()
+    .then(run)
+    .then((v) => { value = v; }, (e) => { failure = e; })
+    .finally(() => { done = true; });
+  for (let i = 0; i < maxTurns && !done; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(stepMs);
+  }
+  if (!done) {
+    t.mock.timers.reset();
+    throw new Error(`虚拟时钟驱动超过 ${maxTurns} 轮仍未落定（疑似挂死）`);
+  }
+  await settle;
+  t.mock.timers.reset();
+  if (failure) throw failure;
+  return value;
+}
 
 test('契约形状：createDevice 返回对象逐方法齐备', async () => {
   const device = await makeDevice();
@@ -284,11 +317,11 @@ test('inputText：回读到别的文本 → 仍判失败（焦点兜底只救空
   await device.close();
 });
 
-test('scroll：树 hash 判变化，无变化即停（§10）', async () => {
+test('scroll：树 hash 判变化，无变化即停（§10）', async (t) => {
   const device = await makeDevice({ dumpScript: [FIXTURE, FIXTURE_B, FIXTURE_B, FIXTURE_B] });
-  const r1 = await device.scroll('up', { max: 5 });
+  const r1 = await driveVirtualClock(t, () => device.scroll('up', { max: 5 }));
   assert.deepEqual(r1, { scrolls: 2, changed: true });
-  const r2 = await device.scroll('up', { max: 5 });
+  const r2 = await driveVirtualClock(t, () => device.scroll('up', { max: 5 }));
   assert.deepEqual(r2, { scrolls: 1, changed: false }, 'hash 未变 → 立即停');
   await device.close();
 });
@@ -310,9 +343,9 @@ test('waitIdle：dump 失败（转场/idle 超时）不抛错，当作未稳定�
   await device.close();
 });
 
-test('waitIdle：全程 dump 失败 → 超时返回 stable=false 而非抛错', async () => {
+test('waitIdle：全程 dump 失败 → 超时返回 stable=false 而非抛错', async (t) => {
   const device = await makeDevice({ dumpScript: ['__FAIL__'] });
-  const r = await device.waitIdle({ quiet: 2, intervalMs: 1, timeoutMs: 300 });
+  const r = await driveVirtualClock(t, () => device.waitIdle({ quiet: 2, intervalMs: 1, timeoutMs: 300 }));
   assert.equal(r.stable, false);
   await device.close();
 });
@@ -341,13 +374,14 @@ test('环境方法：foreground/processAlive/assertNoCrash/launch/terminate/key/
   await device.close();
 });
 
-test('invalidateCache 丢树缓存+VLM 缓存；dumpToFile 落盘去杂质', async () => {
+test('invalidateCache 丢树缓存+VLM 缓存；dumpToFile 落盘去杂质', async (t) => {
   const device = await makeDevice();
   await device.dumpTree();
   device.invalidateCache();
   const r = await device.dumpTree();
   assert.equal(r.fromCache, false);
   const dir = mkdtempSync(join(tmpdir(), 'ask-dump-'));
+  t.after(() => cleanupDirAsync(dir));
   const p = join(dir, 'ui_dump.xml');
   assert.equal(await device.dumpToFile(p), p);
   const saved = await readFile(p, 'utf8');
@@ -411,9 +445,9 @@ test('waitIdle：quiet=1 单次 dump 即返回（快但有风险）', async () =
   await device.close();
 });
 
-test('tapEachRow：verify=true 且 screencap 解码失败 → 放行计数 verified；无 stopWhen 时滚到底 bottom', async () => {
+test('tapEachRow：verify=true 且 screencap 解码失败 → 放行计数 verified；无 stopWhen 时滚到底 bottom', async (t) => {
   const device = await makeDevice(); // 静态树：hash 永不变；screencap 返回假 PNG（解码失败→放行）
-  const r = await device.tapEachRow({ rows: 'text*=相册', tap: 'text=2025-09-16', maxRounds: 9 });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'text*=相册', tap: 'text=2025-09-16', maxRounds: 9, profile: 'fast-form' }));
   assert.equal(r.error, null);
   assert.equal(r.taps, 1, '每轮至多 1 tap；行答完即不再 tap');
   assert.equal(r.verified, 1);
@@ -423,28 +457,28 @@ test('tapEachRow：verify=true 且 screencap 解码失败 → 放行计数 verif
   await device.close();
 });
 
-test('tapEachRow：verify=false 且树无响应 → 不记假已答，连续 2 次报 renderer_unresponsive', async () => {
+test('tapEachRow：verify=false 且树无响应 → 不记假已答，连续 2 次报 renderer_unresponsive', async (t) => {
   const device = await makeDevice(); // 静态树：hash 永不变，verify=false 时 hash 是唯一信号
-  const r = await device.tapEachRow({ rows: 'text*=相册', tap: 'text=2025-09-16', verify: false, maxRounds: 6 });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'text*=相册', tap: 'text=2025-09-16', verify: false, maxRounds: 6, profile: 'fast-form' }));
   assert.match(r.error, /renderer_unresponsive/);
   assert.equal(r.unverified, 2);
   assert.equal(r.verified, 0);
   await device.close();
 });
 
-test('tapEachRow：无文本行不进集群（入口排除），rows 命中空文本节点时 0 tap 不空转', async () => {
+test('tapEachRow：无文本行不进集群（入口排除），rows 命中空文本节点时 0 tap 不空转', async (t) => {
   const device = await makeDevice();
-  const r = await device.tapEachRow({ rows: 'class=android.widget.ImageView', tap: 'text=查看', maxRounds: 4 });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'class=android.widget.ImageView', tap: 'text=查看', maxRounds: 4, profile: 'fast-form' }));
   assert.equal(r.taps, 0, '无文本行被排除，不得每轮重 tap');
   assert.equal(r.error, null);
   await device.close();
 });
 
-test('scrollUntil：目标在屏 → found=true 且 0 滚动；不存在 → 滚到无变化 found=false', async () => {
+test('scrollUntil：目标在屏 → found=true 且 0 滚动；不存在 → 滚到无变化 found=false', async (t) => {
   const device = await makeDevice();
-  const r1 = await device.scrollUntil('text=电子相册', { max: 4 });
+  const r1 = await driveVirtualClock(t, () => device.scrollUntil('text=电子相册', { max: 4 }));
   assert.deepEqual({ found: r1.found, scrolls: r1.scrolls }, { found: true, scrolls: 0 });
-  const r2 = await device.scrollUntil('text=不存在的东西', { max: 4 });
+  const r2 = await driveVirtualClock(t, () => device.scrollUntil('text=不存在的东西', { max: 4 }));
   assert.equal(r2.found, false);
   assert.ok(r2.scrolls >= 1);
   await device.close();
@@ -453,7 +487,7 @@ test('scrollUntil：目标在屏 → found=true 且 0 滚动；不存在 → 滚
 test('tapEachRow：stopWhen 在屏且无未答行 → done=true（回归锁：find 返回节点本身，守卫不得用 .node）', async () => {
   // 静态树：行=「相册」（1 行），选项=「2025-09-16」，终止标记=「家庭相册」在屏
   const device = await makeDevice();
-  const r = await device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', stopWhen: 'text=家庭相册', maxRounds: 4 });
+  const r = await device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', stopWhen: 'text=家庭相册', maxRounds: 4, profile: 'fast-form' });
   assert.equal(r.done, true, 'stopWhen 可见且行已答完必须 done');
   assert.equal(r.taps, 1, 'done 前必须真的答了那行（锁 pending 守卫：过早 done 会 taps=0）');
   assert.equal(r.error, null);
@@ -464,7 +498,7 @@ test('tapEachRow：stopWhen 在屏但仍有未答行 → 答完才 done（pendin
   const device = await makeDevice();
   // 两行（电子相册/家庭相册）+ 各自选项都在树上，stopWhen「新建相册」第 0 轮即在屏：
   // 若 pending 守卫缺失会第 0 轮 done=true 且 taps=0；正确行为是两行各答一次后才 done
-  const r = await device.tapEachRow({ rows: 'text=电子相册|text=家庭相册', tap: 'text=2025-09-16|text=2026-01-02', stopWhen: 'text=新建相册', maxRounds: 9 });
+  const r = await device.tapEachRow({ rows: 'text=电子相册|text=家庭相册', tap: 'text=2025-09-16|text=2026-01-02', stopWhen: 'text=新建相册', maxRounds: 9, profile: 'fast-form' });
   assert.ok(r.taps >= 2, '有未答行时不得因 stopWhen 在屏提前终止（早退则 taps=0）');
   assert.equal(r.done, true, '两行答完后应正常终止');
   await device.close();
@@ -482,10 +516,10 @@ test('readText：text=x#index=N 等值 MISS 后兜底剥 #index 做包含匹配'
 // 守护：WebView 会**停止出帧**（screencap 返回逐字节相同的陈旧画面，而 a11y 树仍在更新），
 // 纯像素签名会恒判"无变化"把 scroll 误停在第一轮。签名只作单向快通道（变了 ⇒ 一定变了），
 // 签名没变时必须用树 hash 确认。
-test('scroll：签名不变时回落树 hash（防 WebView 冻帧误判到底）', async () => {
+test('scroll：签名不变时回落树 hash（防 WebView 冻帧误判到底）', async (t) => {
   // screencap 固定返回同一张 PNG（模拟冻帧），树按脚本变化
   const device = await makeDevice({ dumpScript: [FIXTURE, FIXTURE_B, FIXTURE_B] });
-  const r = await device.scroll('up', { max: 5 });
+  const r = await driveVirtualClock(t, () => device.scroll('up', { max: 5 }));
   assert.deepEqual(r, { scrolls: 2, changed: true }, '冻帧下仍按树变化判定（2 轮后树不再变 → 停）');
   await device.close();
 });
@@ -512,13 +546,13 @@ test('scroll：签名持续变化走快通道（0 次 uiautomator dump）', asyn
 
 // 冻帧场景：签名恒等 → 每轮付一次树 dump 确认。基线取 lastTreeHash 时（已有前置 dump）
 // 首轮即可正确判定"没动"，不会把真实滚动误报成到底。
-test('scroll：冻帧时用树 hash 兜底判定，且不重复建基线', async () => {
+test('scroll：冻帧时用树 hash 兜底判定，且不重复建基线', async (t) => {
   const red = makePng(40, 40, [200, 30, 40]);
   const exec = makeExec({ screencapScript: [red, red, red, red], dumpScript: [FIXTURE, FIXTURE, FIXTURE] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
   await device.dumpTree({ fresh: true }); // lastTreeHash = FIXTURE 的 hash
   const before = exec.calls.filter((c) => c.includes('uiautomator dump')).length;
-  const r = await device.scroll('up', { max: 5 });
+  const r = await driveVirtualClock(t, () => device.scroll('up', { max: 5 }));
   assert.deepEqual(r, { scrolls: 1, changed: false }, '首轮签名不变 + 树未变 → 立即判到底');
   const dumpCalls = exec.calls.filter((c) => c.includes('uiautomator dump')).length - before;
   assert.equal(dumpCalls, 1, `复用基线后仅需 1 次确认 dump，实际 ${dumpCalls} 次`);
@@ -527,36 +561,36 @@ test('scroll：冻帧时用树 hash 兜底判定，且不重复建基线', async
 
 // 正确性红线：没有 lastTreeHash 时必须在首次 swipe **之前**补基线，
 // 否则"签名没变"无法证明"没动"（scrollUntil / tapEachRow 转向都用 max=1，会直接卡死）。
-test('scroll：无既有树基线时先补一次基线（max=1 也能识别真实滚动）', async () => {
+test('scroll：无既有树基线时先补一次基线（max=1 也能识别真实滚动）', async (t) => {
   const red = makePng(40, 40, [200, 30, 40]);
   // 树从 FIXTURE 变到 FIXTURE_B：第 1 轮就应判 changed=true
   const exec = makeExec({ screencapScript: [red, red], dumpScript: [FIXTURE, FIXTURE_B] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
-  const r = await device.scroll('up', { max: 1 });
+  const r = await driveVirtualClock(t, () => device.scroll('up', { max: 1 }));
   assert.deepEqual(r, { scrolls: 1, changed: true }, '首轮基线在 swipe 前取 → 能识别滚动');
   await device.close();
 });
 
 // 守护：调用方常在"点进问卷"同一步紧接着调 tapEachRow，页面转场/首屏渲染时树里一行都没有；
 // 此时不能按"无行可答"收尾，从未 tap 过且 0 行时先等页面就绪。
-test('tapEachRow：0 行且未 tap 过 → 先等页面就绪（不立刻 ok 退出）', async () => {
+test('tapEachRow：0 行且未 tap 过 → 先等页面就绪（不立刻 ok 退出）', async (t) => {
   // 前两次 dump 是空树（模拟转场中），第 3 次起出现行与选项
   const empty = '<?xml version="1.0"?><hierarchy rotation="0"><node index="0" text="加载中" resource-id="" class="android.widget.TextView" clickable="false" bounds="[0,600][720,660]" /></hierarchy>';
   const exec = makeExec({ dumpScript: [empty, empty, FIXTURE, FIXTURE, FIXTURE] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
-  const r = await device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 6, profile: 'form' });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 6, profile: 'fast-form' }));
   assert.ok(r.taps >= 1, `就绪后应真的作答，实际 taps=${r.taps}（0 = 又提前 ok 退出了）`);
   assert.equal(r.error, null);
   await device.close();
 });
 
 // 对照：一直没有行（页面压根没有此类表单）→ 必须在预算耗尽后正常收尾，不能无限等
-test('tapEachRow：始终 0 行 → 就绪预算耗尽后收尾（不挂死）', async () => {
+test('tapEachRow：始终 0 行 → 就绪预算耗尽后收尾（不挂死）', async (t) => {
   const empty = '<?xml version="1.0"?><hierarchy rotation="0"><node index="0" text="加载中" resource-id="" class="android.widget.TextView" clickable="false" bounds="[0,600][720,660]" /></hierarchy>';
   const exec = makeExec({ dumpScript: [empty] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
   const t0 = Date.now();
-  const r = await device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 4, profile: 'form' });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 4, profile: 'fast-form' }));
   assert.equal(r.taps, 0);
   assert.equal(r.error, null, '无行是正常情形（非错误），但必须退出');
   assert.ok(Date.now() - t0 < 60_000, '不应无限等待');
@@ -566,12 +600,12 @@ test('tapEachRow：始终 0 行 → 就绪预算耗尽后收尾（不挂死）',
 // 守护：就绪等待**不得消耗** maxRounds 配额。否则 questionnaire profile
 // 的 45s 就绪预算会吃掉 45 轮，YAML 的 maxRounds: 60 只剩 15 轮给 27 题（答到一半
 // exhausted，且与就绪快慢耦合）。
-test('tapEachRow：就绪等待不消耗 maxRounds 配额', async () => {
+test('tapEachRow：就绪等待不消耗 maxRounds 配额', async (t) => {
   // 前 3 次 dump 无行（转场），之后出现完整行/选项；maxRounds 设很小（2）也能答完
   const loading = '<?xml version="1.0"?><hierarchy rotation="0"><node index="0" text="加载中" resource-id="" class="android.widget.TextView" clickable="false" bounds="[0,600][720,660]" /></hierarchy>';
   const exec = makeExec({ dumpScript: [loading, loading, loading, FIXTURE, FIXTURE, FIXTURE] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
-  const r = await device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 2, profile: 'form' });
+  const r = await driveVirtualClock(t, () => device.tapEachRow({ rows: 'text=相册', tap: 'text=2025-09-16', maxRounds: 2, profile: 'fast-form' }));
   assert.ok(r.taps >= 1, `就绪等待不应吃掉配额，实际 taps=${r.taps} rounds=${r.rounds}`);
   assert.equal(r.error, null);
   await device.close();
@@ -580,7 +614,7 @@ test('tapEachRow：就绪等待不消耗 maxRounds 配额', async () => {
 // 守护：快通道命中（签名变化）会把树基线置 null；紧接着的冻帧轮进树确认分支时若无基线，
 // moved 恒 false → 会误判"到底"提前 break。循环顶部在 swipe 前补基线，帧=[变,冻,冻]、
 // 树逐轮都变时必须跑满 max 轮。
-test('scroll：快通道→冻帧切换点仍做树确认（不误判到底）', async () => {
+test('scroll：快通道→冻帧切换点仍做树确认（不误判到底）', async (t) => {
   const frames = [
     makePng(40, 40, [200, 30, 40]), // 基线
     makePng(40, 40, [30, 160, 60]), // r1 签名变化 → 快通道
@@ -593,7 +627,7 @@ test('scroll：快通道→冻帧切换点仍做树确认（不误判到底）',
   // 树逐轮都在变（真实滚动中 WebView 冻帧的场景）——任何一轮误判"没动"都会提前 break
   const exec = makeExec({ screencapScript: frames, dumpScript: [treeA, treeB, treeC, treeC] });
   const device = await createDeviceWithExecutor({ serial: 'test', exec });
-  const r = await device.scroll('up', { max: 3 });
+  const r = await driveVirtualClock(t, () => device.scroll('up', { max: 3 }));
   assert.deepEqual(r, { scrolls: 3, changed: true }, `冻帧切换点须做树确认并继续滚动，实际 ${JSON.stringify(r)}`);
   await device.close();
 });
@@ -730,9 +764,10 @@ test('inputText：非 ASCII（中文）yadb 失败不降级（input text 对中�
 
 // 守护：missDumpDir 经 createDeviceWithExecutor 转发到 createLocator —— LOCATE_MISS 时
 // 必须在注入的目录落盘树快照（诊断链路缺一环就静默失效）。
-test('转发链：missDumpDir 注入后 LOCATE_MISS 落盘树快照', async () => {
+test('转发链：missDumpDir 注入后 LOCATE_MISS 落盘树快照', async (t) => {
   const { mkdtempSync, readdirSync } = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'ask-facade-miss-'));
+  t.after(() => cleanupDirAsync(dir));
   const exec = makeExec({});
   const device = await createDeviceWithExecutor({ serial: 'test', exec, waitReady: false, missDumpDir: dir });
   const r = await device.locate('text=这个目标不存在');

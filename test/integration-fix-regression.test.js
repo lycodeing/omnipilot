@@ -20,62 +20,17 @@ import { buildTools, buildEngineTools } from '../src/tools/index.js';
 import { createContextGovernor } from '../src/session/context-governor.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { encodePng, decodePng } from '../src/image/png.js';
-import { cleanupDir } from './helpers/cleanup.js';
+import { cleanupDirAsync } from './helpers/cleanup.js';
+import { fakeDevice as sharedFakeDevice, fakeSession, makeTestPng } from './helpers/fakes.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function makeTestPng(w, h, rgb) {
-  const pixels = Buffer.alloc(w * h * 3);
-  for (let i = 0; i < w * h; i++) { pixels[i * 3] = rgb[0]; pixels[i * 3 + 1] = rgb[1]; pixels[i * 3 + 2] = rgb[2]; }
-  return encodePng(w, h, pixels, 2);
-}
-
-function fakeSession({ answers = [] } = {}) {
-  let i = 0;
-  const messages = [];
-  const prompts = [];
-  return {
-    prompts,
-    agent: { state: { messages } },
-    async prompt(text) {
-      prompts.push(text);
-      messages.push({ role: 'user', content: [{ type: 'text', text }] });
-      const ans = answers[Math.min(i++, answers.length - 1)] ?? '';
-      messages.push({ role: 'assistant', content: [{ type: 'text', text: ans }] });
-    },
-    dispose() {},
-  };
-}
-
-function fakeDevice(over = {}) {
-  return {
-    serial: 'fake-integration',
-    screencap: async () => ({ buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } }),
-    dumpTree: async () => ({ nodes: [], hash: 'h1', dumpMs: 1, fromCache: false }),
-    locate: async () => ({ ok: true, bounds: [0, 0, 100, 100], center: [50, 50], strategy: 'exact_text', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: null }),
-    tap: async () => ({ ok: true, latencyMs: 10, error: null }),
-    longPress: async () => ({ ok: true, latencyMs: 10, error: null }),
-    inputText: async (b, t) => ({ ok: true, readBack: t, error: null }),
-    scroll: async () => ({ scrolls: 1, changed: true }),
-    key: async () => ({ ok: true }),
-    launch: async () => ({ ok: true, error: null }),
-    terminate: async () => ({ ok: true }),
-    waitIdle: async () => ({ stable: true, dumps: 1 }),
-    waitForElement: async () => ({ appeared: true, dumps: 1 }),
-    screenSize: async () => ({ w: 720, h: 1280 }),
-    foreground: async () => ({ package: 'com.demo', activity: '.Main', resumedActivity: '.Main' }),
-    netStatus: async () => ({ profile: 'off' }),
-    netSetProfile: async (p) => ({ ok: true, profile: p, error: null }),
-    vlmCache: new Map(),
-    invalidateCache() {}, markDirty() {},
-    close: async () => {},
-    ...over,
-  };
-}
+// 本文件假件的序列号与共用版不同（会写进 run.json 的 device.serial），经第二参数注入
+const fakeDevice = (over = {}) => sharedFakeDevice(over, { serial: 'fake-integration' });
 
 function setup(t, { device, answers, caseObj, flags = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-integration-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [recorder]));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: caseObj?.name ?? 'test' });
   const ctx = createRunContext({ device: device ?? fakeDevice(), recorder, store: null, opts: { yes: true, ...flags } });
   ctx.stateDir = dir;
@@ -189,7 +144,7 @@ test('R3：aiAssert 判定输入图按缓存树 password 节点遮罩后落盘�
 // ─── R3：answer_row 子步截图入档前脱敏（tools/action.js makeAnswerRecorder）──
 test('R3：answer_row 子步截图按缓存树 password 节点遮罩后入档', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-answer-row-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir, [recorder]));
   const recorder = new RunRecorder({ runsDir: path.join(dir, 'runs'), caseName: 'answer-row' });
   const png = makeTestPng(10, 10, [220, 220, 220]);
   const device = fakeDevice({
@@ -268,7 +223,7 @@ test('循环 import 解环：report/recorder.js 不再动态 import src/recorder
 
 test('循环 import 解环：writeReport 全文兜底脱敏行为不变（secrets 端到端）', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-report-cycle-'));
-  t.after(() => cleanupDir(dir));
+  t.after(() => cleanupDirAsync(dir));
   const { writeReport } = await import('../report/recorder.js');
   const { extractDumps } = await import('../report/tools.js');
   const run = {
