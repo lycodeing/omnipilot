@@ -1147,9 +1147,15 @@ async function nudgeEmptyAnswer({ step, stepText, answer, stepsBefore, state }) 
  *   hallucinatedUnexecuted=true = 动作步零工具执行且正文含伪调用（纠偏后仍无真实执行），上层据此置 engineFailed。
  */
 async function settleAgentAnswer({ step, stepText, answer, promptText, promptImages, stepsBefore, state }) {
-  const { device, session, recorder, flags, runDeadline, foldForGateway } = state;
+  const { ctx, device, session, recorder, flags, runDeadline, foldForGateway } = state;
   let currentAnswer = answer;
   let marathonRan = false;
+  // final 提前结束：本步某个「成功即代表目标达成」的调用带 final 且成功——SDK 的 agent 循环
+  // 已在同一批工具结果后终止（terminate），这里不再跑续作/空轮/催报，补一句合成说明当 thought。
+  const finalHit = ctx.stepFinalHit && ctx.stepFinalHit.stepIndex === ctx.currentStepIndex ? ctx.stepFinalHit : null;
+  if (finalHit) {
+    return { answer: currentAnswer || `（${finalHit.tool} 成功且带 final，本步提前结束）`, marathonRan: false, assertNudges: 0, hallucinatedUnexecuted: false };
+  }
   // 续作循环（ai/aiAct 步）：触发与参数见 resolveLoopPlan
   const loopPlan = (step.type === 'ai' || step.type === 'aiAct') ? resolveLoopPlan(step, stepText) : null;
   if (loopPlan) {
@@ -1282,6 +1288,7 @@ function guardStepBudget(status, { stepIndex, steps, ctx, runDeadline }) {
 function beginStep({ step, stepIndex, state, engineFailed, getMessages }) {
   const { ctx, recorder, steps, caseObj, flags } = state;
   ctx.currentStepIndex = stepIndex;
+  ctx.stepFinalHit = null; // 上一步「final 提前结束」的命中标记不带进新步骤
   const stepCountBefore = recorder.stepCount;
   const engineFailedBefore = engineFailed;
   // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度

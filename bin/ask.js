@@ -804,7 +804,7 @@ async function collectFactsAndSelfCheck(device, serial, platform = null) {
 async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, model, modelRuntime }) {
   const { assemblePrompt } = await import('../src/session/prompt.js');
   const { createAskSession } = await import('../src/session/create.js');
-  const { buildTools, buildEngineTools } = await import('../src/tools/index.js');
+  const { buildTools, buildEngineTools, visibleToolsForPlatform } = await import('../src/tools/index.js');
 
   const prompt = assemblePrompt({
     mode: flags['prompt-mode'] || 'append',
@@ -827,7 +827,10 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
     sessionManager,
     model,
     modelRuntime,
-    tools: runTools,
+    // 模型工具面按平台裁剪：该平台上调用必然失败或明确不支持的工具不放进工具面
+    // （web 的 net_profile/sms_read，wmpf 的 launch/terminate/net_profile/sms_read 等）。
+    // toolMap（引擎直执行与计划回放用）仍保留全部工具，见下方。
+    tools: visibleToolsForPlatform(runTools, ctx.platform?.name),
   });
   // agent 主循环 transcript：订阅 session 事件，每轮 assistant 回复写 transcript.jsonl
   if (ctx._transcriptWriter) {
@@ -845,6 +848,12 @@ async function assembleAgentSession({ ctx, flags, deviceFacts, sessionManager, m
       subscribeModelTurns(session, ctx.recorder);
     } catch { /* 订阅失败不阻断用例 */ }
   }
+  // 动作后观察的批次信息：每轮 message_end 记下本轮工具调用清单（同批只给最后一个会附图的
+  // 调用附图），并清掉上一批的 final 命中标记。订阅失败不阻断用例。
+  try {
+    const { subscribeTurnToolCalls } = await import('../src/session/run-loop-helpers.js');
+    subscribeTurnToolCalls(session, ctx);
+  } catch { /* 订阅失败不阻断用例 */ }
   // 上下文治理执行后端：四道治理经 appendContextEdit 对实际请求生效，
   // 持久化历史保留原文（append-only）。原地改写 state.messages 会被 SDK
   // 请求前投影重建覆盖，治理到不了模型——governor 是唯一执行路径。

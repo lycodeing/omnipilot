@@ -54,3 +54,22 @@ export function makeAttachStepShot(device, recorder) {
 export function makeFoldForGateway(gov) {
   return () => { try { gov.foldToolHistory(); } catch { /* 折叠失败不阻断 */ } };
 }
+
+// 订阅 session 事件，记下当前这轮 assistant 消息里的工具调用清单（id + name）到 ctx，
+// 供动作后观察包装判断「同批后面还有没有会附图的调用」（并行批量动作只给最后一张附图）。
+// message_end 在工具执行之前发出（SDK agent 循环时序）；同时清掉上一批的 final 命中标记
+//（模型接口报错、工具批次未全部终止而继续下一轮时，旧标记不能留到下一步）。
+// 假会话/无 subscribe 的会话为空操作：没有批次信息时观察包装按「最后一个」处理。
+export function subscribeTurnToolCalls(session, ctx) {
+  if (!session || typeof session.subscribe !== 'function' || !ctx) return () => {};
+  return session.subscribe((event) => {
+    try {
+      if (event?.type !== 'message_end' || event.message?.role !== 'assistant') return;
+      const content = Array.isArray(event.message.content) ? event.message.content : [];
+      ctx._turnToolCalls = content
+        .filter((c) => c?.type === 'toolCall' && c?.id)
+        .map((c) => ({ id: c.id, name: c.name }));
+      ctx.stepFinalHit = null;
+    } catch { /* 记账失败不阻断主流程 */ }
+  });
+}
