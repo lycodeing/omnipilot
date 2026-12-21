@@ -40,7 +40,7 @@
 - **Android**：adb 可达的设备或模拟器；`uia2` 快通道依赖设备预装 Appium uiautomator2 server，缺失时自动降级 legacy dump。
 - **Web**：本机 Chrome（缺失时回退 Playwright Chromium）。
 - **微信小程序**：已开放远程调试的微信开发者工具端点——`--device cdp:host:port`，或 `ASK_MP_HOST` / `ASK_MP_PORT`（默认 `127.0.0.1:9333`）；只 attach，不自动启停开发者工具。
-- **WMPF**：PC 微信 Linux + [WMPFDebugger](https://github.com/evi0s/WMPFDebugger) 代理端点——`--device host:port`（如 `127.0.0.1:62000`，需显式指定）；小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID`，`key(home)` 回首页需 `ASK_WMPF_HOME`。
+- **WMPF**：PC 微信 Linux + [WMPFDebugger](https://github.com/evi0s/WMPFDebugger) 代理端点，默认 `127.0.0.1:62000`，可用 `--device host:port` 或 `ASK_WMPF_DEVICE` 指定；小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID`，`key(home)` 回首页需 `ASK_WMPF_HOME`。
 - **尚未实现**：iOS 与桌面平台，仅预留平台扩展位（`src/platform/index.js`、`src/device/index.js`）。
 
 ## 安装
