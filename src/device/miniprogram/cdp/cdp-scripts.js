@@ -8,13 +8,14 @@
 import { SNAP, SNAP_NEIGHBOR_OFFSETS, PROBE_MIN_WEBVIEW_SIZE } from './cdp-config.js';
 
 // 逻辑层里读取当前页栈顶信息的表达式。getCurrentPages() 是小程序逻辑层全局 API。
-// 只取栈顶页的 route 与 options，data 单独按需取（可能较大，摘要在上层做）。
+// 只取栈顶页的 route/options 与页面栈深度（用于渲染 target 缓存识别同路由新实例），
+// data 单独按需取（可能较大，摘要在上层做）。
 const CURRENT_PAGE_EXPR = `(() => {
   try {
     const ps = getCurrentPages();
     if (!ps || !ps.length) return { __err: 'empty page stack' };
     const p = ps[ps.length - 1];
-    return { route: p.route || '', options: p.options || {} };
+    return { route: p.route || '', options: p.options || {}, stackLength: ps.length };
   } catch (e) { return { __err: String(e && e.message || e) }; }
 })()`;
 

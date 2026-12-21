@@ -22,7 +22,7 @@ function createHarness({ pressDelivery = null, releaseDelivery = null, failIdeRe
   const pendingIdeReads = [];
   let ideReadBarrier = null;
   let initialIdeReadPending = true;
-  const state = { route: 'pages/home/index', options: { from: 'test' } };
+  const state = { route: 'pages/home/index', options: { from: 'test' }, stackLength: 1 };
   const nativePng = encodePng(8, 8, Buffer.from(Array.from({ length: 64 }, (_, index) => [index, 2, 3, 255]).flat()));
   let rawRoute = state.route;
   let pressFailureRemaining = pressDelivery ? 1 : 0;
@@ -47,6 +47,7 @@ function createHarness({ pressDelivery = null, releaseDelivery = null, failIdeRe
     const generation = ideGeneration;
     const client = {
       closed: false,
+      on() {},
       async send(method, params = {}) {
         record.calls.push({ method, params });
         if (targetId.startsWith('ide')) {
@@ -85,8 +86,8 @@ function createHarness({ pressDelivery = null, releaseDelivery = null, failIdeRe
           if (params.expression.includes('p.data')) {
             return valueResult(params.expression.includes('["filter","type"]') ? 'all' : { filter: { type: 'all' } });
           }
-          if (params.expression.includes('getCurrentPages')) return valueResult({ route: rawRoute, options: state.options });
-          if (params.expression === 'getCurrentPages()') return valueResult({ route: rawRoute, options: state.options });
+          if (params.expression.includes('getCurrentPages')) return valueResult({ route: rawRoute, options: state.options, stackLength: state.stackLength });
+          if (params.expression === 'getCurrentPages()') return valueResult({ route: rawRoute, options: state.options, stackLength: state.stackLength });
           return valueResult(undefined);
         }
         if (targetId.startsWith('render') && method === 'Runtime.evaluate') {
@@ -122,6 +123,7 @@ function createHarness({ pressDelivery = null, releaseDelivery = null, failIdeRe
       return ideReadBarrier;
     },
     setRoute(value) { rawRoute = value; },
+    setStackLength(value) { state.stackLength = value; },
     created,
     options: {
       host: 'localhost', port: 9333, viewport: { width: 2, height: 3 }, clickSettleMs: 0,
@@ -162,7 +164,33 @@ test('多项目首次发现、IDE 重连与 ensureRenderTarget 始终携带同�
   const mp = await connectCdpMp(harness.options);
   await mp.evalRender('test-expression');
   await mp.remeasure();
-  assert.ok(selectedIds.length >= 3 && selectedIds.every((path) => path === '/apps/b'));
+  assert.ok(selectedIds.length >= 2 && selectedIds.every((path) => path === '/apps/b'));
+  await mp.disconnect();
+});
+
+test('ensureRenderTarget 路由与页面栈未变时短路 /json/list，变化后重新探测', async () => {
+  const harness = createHarness();
+  let listCalls = 0;
+  const originalFetch = harness.options.fetchTargets;
+  harness.options.fetchTargets = async (options) => {
+    listCalls++;
+    return originalFetch(options);
+  };
+  const mp = await connectCdpMp(harness.options);
+  assert.deepEqual(await mp.evalRender('expr-1'), { targetId: 'render-1', ok: true });
+  const confirmedCalls = listCalls;
+  await mp.evalRender('expr-2');
+  await mp.evalRender('expr-3');
+  assert.equal(listCalls, confirmedCalls, '同路由同页面栈应复用已确认 target，不再重复拉 /json/list');
+  harness.setStackLength(2);
+  await mp.evalRender('expr-4');
+  assert.equal(listCalls, confirmedCalls + 1, '同路由压入新页面实例必须重新拉取 target 列表');
+  harness.setRoute('pages/detail/index');
+  assert.deepEqual(await mp.evalRender('expr-5'), { targetId: 'render-2', ok: true });
+  assert.equal(listCalls, confirmedCalls + 2, '路由变化后必须重新探测并切换渲染 target');
+  await mp.reLaunch('/pages/detail/index');
+  await mp.evalRender('expr-6');
+  assert.equal(listCalls, confirmedCalls + 3, '导航 API 后必须作废缓存，即使路由未变也要重新探测 target');
   await mp.disconnect();
 });
 
@@ -674,6 +702,71 @@ test('release unknown 时绝不补发第二次 release', async () => {
   await mp.disconnect();
 });
 
+test('长按同时派发渲染层合成 TouchEvent 与 IDE 鼠标长按', async () => {
+  const harness = createHarness();
+  const mp = await connectCdpMp(harness.options);
+  const result = await mp.longpressXY(10, 20, 70);
+  assert.equal(result.touchOk, true);
+  const renderCalls = harness.created.find((client) => client.targetId === 'render-1').calls;
+  const touchScript = renderCalls.find((call) => call.method === 'Runtime.evaluate'
+    && String(call.params.expression).includes('TouchEvent')
+    && String(call.params.expression).includes('setTimeout(r, 70)'));
+  assert.ok(touchScript, '必须向渲染层派发 touchstart → hold → touchend 合成脚本');
+  assert.equal(harness.ideEvents.filter((event) => event.type === 'mousePressed').length, 1);
+  assert.equal(harness.ideEvents.filter((event) => event.type === 'mouseReleased').length, 1);
+  await mp.disconnect();
+});
+
+test('渲染层合成长按投递未知不补发 IDE 鼠标长按（防二次触发）', async () => {
+  const harness = createHarness();
+  let attempts = 0;
+  const originalCreate = harness.options.createCdpClient;
+  harness.options.createCdpClient = async (options) => {
+    const client = await originalCreate(options);
+    if (options.targetId !== 'render-1') return client;
+    const send = client.send.bind(client);
+    client.send = async (method, params = {}) => {
+      const expr = String(params.expression || '');
+      if (method === 'Runtime.evaluate' && expr.includes('TouchEvent') && expr.includes('setTimeout(r, 70)') && attempts++ === 0) {
+        throw transportError('CDP_COMMAND_TIMEOUT', 'unknown', method);
+      }
+      return send(method, params);
+    };
+    return client;
+  };
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.longpressXY(10, 20, 70),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN' && error.phase === 'touch.longpress',
+  );
+  assert.equal(attempts, 1, '合成长按 unknown 不得重放');
+  assert.equal(harness.ideEvents.filter((event) => event.type === 'mousePressed').length, 0, 'unknown 后不得继续发 IDE 长按');
+  await mp.disconnect();
+});
+
+test('渲染层合成长按普通失败时仍回退 IDE 鼠标长按', async () => {
+  const harness = createHarness();
+  const originalCreate = harness.options.createCdpClient;
+  harness.options.createCdpClient = async (options) => {
+    const client = await originalCreate(options);
+    if (options.targetId !== 'render-1') return client;
+    const send = client.send.bind(client);
+    client.send = async (method, params = {}) => {
+      const expr = String(params.expression || '');
+      if (method === 'Runtime.evaluate' && expr.includes('TouchEvent') && expr.includes('setTimeout(r, 70)')) {
+        throw new Error('合成触摸脚本不可用');
+      }
+      return send(method, params);
+    };
+    return client;
+  };
+  const mp = await connectCdpMp(harness.options);
+  const result = await mp.longpressXY(10, 20, 70);
+  assert.equal(result.touchOk, false);
+  assert.equal(harness.ideEvents.filter((event) => event.type === 'mousePressed').length, 1);
+  await mp.disconnect();
+});
+
 test('并发 IDE 读恢复合并为一次重连并转发到新 client', async () => {
   const harness = createHarness({ failIdeReads: true });
   const mp = await connectCdpMp(harness.options);
@@ -759,6 +852,84 @@ test('逻辑层不可读时拒绝返回旧页面内容，不静默放行', async
   harness.failLogic();
   await assert.rejects(() => mp.evalRender('document.body'), /路由|过期|页面栈/, '不得静默读取旧页');
   await assert.rejects(() => mp.screenshot(), /路由|过期|页面栈/);
+  await mp.disconnect();
+});
+
+test('逻辑层/渲染层读命令遇 CDP_SEND_FAILED / CDP_SOCKET_NOT_OPEN 也会重连重试', async () => {
+  for (const code of ['CDP_SEND_FAILED', 'CDP_SOCKET_NOT_OPEN']) {
+    // 逻辑层读
+    const logicHarness = createHarness();
+    const logicCreate = logicHarness.options.createCdpClient;
+    let logicArmed = false;
+    let logicFailed = false;
+    logicHarness.options.createCdpClient = async (options) => {
+      const client = await logicCreate(options);
+      if (options.targetId !== 'logic-1') return client;
+      const send = client.send.bind(client);
+      client.send = async (method, params = {}) => {
+        if (logicArmed && !logicFailed && method === 'Runtime.evaluate' && String(params.expression).includes('getCurrentPages')) {
+          logicFailed = true;
+          throw transportError(code, 'not_sent', method);
+        }
+        return send(method, params);
+      };
+      return client;
+    };
+    const logicMp = await connectCdpMp(logicHarness.options);
+    logicArmed = true;
+    const page = await logicMp.currentPage();
+    assert.equal(page.path, 'pages/home/index', `${code} 后逻辑层读必须重试成功`);
+    assert.equal(logicHarness.created.filter((client) => client.targetId === 'logic-1').length, 2);
+    await logicMp.disconnect();
+
+    // 渲染层读
+    const renderHarness = createHarness();
+    const renderCreate = renderHarness.options.createCdpClient;
+    let renderFailed = false;
+    renderHarness.options.createCdpClient = async (options) => {
+      const client = await renderCreate(options);
+      if (options.targetId !== 'render-1') return client;
+      const send = client.send.bind(client);
+      client.send = async (method, params = {}) => {
+        if (!renderFailed && method === 'Runtime.evaluate' && String(params.expression).includes('dom-expression')) {
+          renderFailed = true;
+          throw transportError(code, 'not_sent', method);
+        }
+        return send(method, params);
+      };
+      return client;
+    };
+    const renderMp = await connectCdpMp(renderHarness.options);
+    assert.deepEqual(await renderMp.evalRender('dom-expression'), { targetId: 'render-1', ok: true }, `${code} 后渲染层读必须重试成功`);
+    assert.equal(renderHarness.created.filter((client) => client.targetId === 'render-1').length, 2);
+    await renderMp.disconnect();
+  }
+});
+
+test('逻辑层重连时 Network.enable 失败必须重置 logicNetAvailable', async () => {
+  const harness = createHarness();
+  let networkEnables = 0;
+  const originalCreate = harness.options.createCdpClient;
+  harness.options.createCdpClient = async (options) => {
+    const client = await originalCreate(options);
+    if (options.targetId !== 'logic-1') return client;
+    const send = client.send.bind(client);
+    client.send = async (method, params = {}) => {
+      if (method === 'Network.enable') {
+        networkEnables++;
+        if (networkEnables > 1) throw new Error('模拟 Network.enable 不可用');
+      }
+      return send(method, params);
+    };
+    return client;
+  };
+  const mp = await connectCdpMp(harness.options);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(mp.logicNetworkState().available, true);
+  harness.failLogic(true);
+  await assert.rejects(() => mp.evalLogic('getCurrentPages()'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(mp.logicNetworkState().available, false, '新连接 enable 失败后不得沿用旧 available=true');
   await mp.disconnect();
 });
 

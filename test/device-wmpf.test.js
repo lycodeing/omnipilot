@@ -37,7 +37,7 @@ test('appIdOf/pickTarget：单个自动选中、按 appId 匹配、多候选与�
 
 function fakeCdp() {
   const snapshot = {
-    nodes: [{ tag: 'wx-view', text: '我的', bounds: { x: 287, y: 717, width: 44, height: 17 }, children: [] }],
+    nodes: [{ tag: 'wx-view', text: '我的', placeholder: '搜索', bounds: { x: 287, y: 717, width: 44, height: 17 }, children: [] }],
     viewport: { width: 408, height: 774 },
     offset: { x: 0, y: 0 },
   };
@@ -80,6 +80,9 @@ test('createDevice：树/定位/点击/截图走门面契约', async () => {
   const located = await device.locate('我的');
   assert.equal(located.ok, true);
   assert.equal(located.strategy, 'exact_text');
+  const byPlaceholder = await device.locate('搜索');
+  assert.equal(byPlaceholder.ok, true, '共享遍历脚本提取的 placeholder 必须参与 WMPF 定位');
+  assert.equal((await device.dumpTree({ fresh: true })).nodes[0].placeholder, '搜索');
   const tapResult = await device.tap(located.bounds);
   assert.equal(tapResult.ok, true);
   const shot = await device.screencap();

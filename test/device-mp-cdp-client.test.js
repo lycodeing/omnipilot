@@ -292,6 +292,8 @@ test('坐标映射按实时 bbox 和视口缩放并 clamp 到模拟器内', () =
   assert.deepEqual(mapper.toIde(200, 300), { x: 200, y: 200 });
   assert.deepEqual(mapper.toIde(-10, 900), { x: 100, y: 350 });
   assert.equal(mapper.scaleX, 0.5);
+  const edgeMapper = createMapper({ bbox: { x: 0, y: 0, w: 9, h: 12 }, viewport: { width: 3, height: 4 } });
+  assert.deepEqual(edgeMapper.toIde(999, 999), { x: 6, y: 9 }, 'clamp 上界应为 vw-1 / vh-1，不得落出 bbox 外');
 });
 
 test('每次坐标转换都重探 routeHint、视口与 bbox，不沿用旧几何', async () => {

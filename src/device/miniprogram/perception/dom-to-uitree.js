@@ -79,6 +79,8 @@ function mapNode(source, index, state, options, parent) {
     ariaRole: textValue(source.ariaRole ?? source.role ?? source['aria-role']),
     role: textValue(source.role),
     contentDesc: textValue(source.ariaLabel ?? source['aria-label']),
+    // placeholder 是输入框唯一的可见锚之一：与 Web 同口径参与 text=/text*= 定位，密码框必须置空。
+    placeholder: password ? '' : textValue(source.placeholder ?? source['placeholder']),
     clickable: inferClickable(source) || source.cursor === 'pointer',
     enabled: source.disabled !== true && source.disabled !== 'true' && source.ariaDisabled !== 'true',
     password,

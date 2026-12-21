@@ -7,6 +7,7 @@ import { createTreeDump } from './perception/tree-dump.js';
 import { resolveTabBarNodes } from './perception/tab-bar.js';
 import { buildTabBarDomScript } from './perception/tab-bar-dom.js';
 import { RESOURCE_IDLE_EXPR } from './cdp/cdp-scripts.js';
+import { parseMiniprogramPagePath } from './page-path.js';
 import { INPUT_VALUE_EXPR, parseInputReadBack } from './perception/input-readback.js';
 import { TreeCache } from '../cache.js';
 import { createLocator, matchSelector, matchNodeSelector, inScreen } from '../locate.js';
@@ -30,9 +31,10 @@ const DEFAULT_SCROLL_STEP_TIMEOUT_MS = 2_000;
 const DEFAULT_SCROLL_POLL_INTERVAL_MS = 40;
 const DEFAULT_INPUT_READBACK_TIMEOUT_MS = 2_000;
 const RESOURCE_IDLE_QUIET_MS = 300;
-// 主包与分包页面路径都接受：分包形如 packageA/pages/foo/bar（官方 subpackage 路由）。
-const PAGE_PATH_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+$/;
-const PAGE_QUERY_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+(?:\?[A-Za-z0-9_%.=&+\/-]+)?$/;
+const SWIPE_SETTLE_TIMEOUT_MS = 400;
+const SWIPE_SETTLE_INTERVAL_MS = 50;
+const SWIPE_VERTICAL_TOLERANCE_MIN_PX = 8;
+const SWIPE_VERTICAL_TOLERANCE_RATIO = 0.04;
 const SLEEP = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
 /** 内容语义滚动方向 → 轴与符号：right/down 为正向（看右侧/下方内容），与 Web WHEEL_SIGNS 同向 */
 const SCROLL_DIRECTIONS = {
@@ -42,10 +44,24 @@ const SCROLL_DIRECTIONS = {
   left: { axis: 'x', sign: -1 },
 };
 
-/** 归一化滚动方向：非法 direction 兜底 down，与 Android/Web normalizeScrollDirection 同口径 */
+/**
+ * 归一化滚动方向：非法 direction 统一兜底 down，与 Android/Web normalizeScrollDirection 同口径。
+ * 除了英文四方向，还要识别中文/混合描述（如「向上翻」「往下滚动」）：生成模型和手写用例
+ * 常直接写中文方向，只认英文会静默兜底成 down 导致滚反方向。
+ * @param {string} direction - 调用方给的方向（内容语义）
+ * @returns {string} 合法方向键（down/up/left/right）
+ */
 function normalizeScrollDirection(direction) {
-  const key = String(direction ?? 'down').toLowerCase();
-  return Object.hasOwn(SCROLL_DIRECTIONS, key) ? key : 'down';
+  const raw = String(direction ?? 'down').trim();
+  const key = raw.toLowerCase();
+  if (Object.hasOwn(SCROLL_DIRECTIONS, key)) return key;
+  if (/[上]/.test(raw) && !/[下]/.test(raw)) return 'up';
+  if (/[下]/.test(raw) && !/[上]/.test(raw)) return 'down';
+  if (/[左]/.test(raw) && !/[右]/.test(raw)) return 'left';
+  if (/[右]/.test(raw) && !/[左]/.test(raw)) return 'right';
+  if (/(向上|回去|回看|上面|上方|顶部)/.test(raw)) return 'up';
+  if (/(向下|往下|下方|底部)/.test(raw)) return 'down';
+  return 'down';
 }
 
 function errorMessage(error) {
@@ -66,15 +82,7 @@ export function parseCdpSerial(serial) {
 }
 
 function parsePagePath(value) {
-  const source = String(value ?? '').trim();
-  if (!source) return { error: 'launch 需要非空的小程序页面路径，例如 pages/home/home' };
-  const queryIndex = source.indexOf('?');
-  const rawPath = queryIndex >= 0 ? source.slice(0, queryIndex) : source;
-  if (!PAGE_PATH_PATTERN.test(rawPath) || !PAGE_QUERY_PATTERN.test(source)) {
-    return { error: `非法小程序页面路径: ${source}（应为 pages/<目录>/<页面>，可带安全查询串，不允许前导 .. 或控制字符）` };
-  }
-  const path = rawPath.replace(/^\//, '');
-  return { path, url: `/${path}${queryIndex >= 0 ? source.slice(queryIndex) : ''}` };
+  return parseMiniprogramPagePath(value);
 }
 
 function assertValidPolling({ timeoutMs, intervalMs }) {
@@ -137,22 +145,25 @@ function readTreeText(tree, selector) {
 
 // data= 可能读到 token/手机号/密码等业务敏感字段；这些值会进入模型上下文并随会话落盘。
 // 递归按 key 名脱敏（有深度/循环保护），不做“猜值”式过滤。
-const SENSITIVE_DATA_KEY_RE = /pass(?:word)?|pwd|token|secret|authorization|cookie|session|phone|mobile|idcard|identity|bankcard|银行卡|身份证/i;
-function redactSensitiveData(value, seen = new WeakSet(), depth = 0) {
-  if (depth > 6 || value == null) return value;
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return '[Circular]';
-    seen.add(value);
-    return value.map((item) => redactSensitiveData(item, seen, depth + 1));
+const SENSITIVE_DATA_KEY_RE = /pass(?:word)?|pwd|token|secret|authorization|cookie|session|phone|mobile|idcard|identity|bankcard|email|openid|unionid|address|银行卡|身份证|地址|邮箱/i;
+const REDACT_MAX_DEPTH = 6;
+function redactSensitiveData(value, ancestors = new WeakSet(), depth = 0) {
+  if (value == null || typeof value !== 'object') return value;
+  // 超深对象不能原样返回：里面可能仍有 token/phone 字段，返回占位符由调用方判定截断。
+  if (depth > REDACT_MAX_DEPTH) return '[Truncated]';
+  if (ancestors.has(value)) return '[Circular]';
+  // 只把当前递归链记为祖先：共享引用（非循环）应各自完整脱敏，不能被误标成 [Circular]。
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => redactSensitiveData(item, ancestors, depth + 1));
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = SENSITIVE_DATA_KEY_RE.test(key) ? '[REDACTED]' : redactSensitiveData(item, ancestors, depth + 1);
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
   }
-  if (typeof value !== 'object') return value;
-  if (seen.has(value)) return '[Circular]';
-  seen.add(value);
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    out[key] = SENSITIVE_DATA_KEY_RE.test(key) ? '[REDACTED]' : redactSensitiveData(item, seen, depth + 1);
-  }
-  return out;
 }
 
 async function readPageData(currentPage, selector) {
@@ -207,11 +218,16 @@ async function waitForSettledScroll(previousPosition, readPosition, { timeoutMs 
   let moved = false;
   let failures = 0;
   let reads = 0;
+  const readWithBudget = () => {
+    const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
+    return withTimeout(Promise.resolve().then(() => readPosition()), remainingMs, `读取 ${label} 超时(${remainingMs}ms)`)
+      .catch(() => null);
+  };
   while (Date.now() - startedAt < timeoutMs) {
     // 先睡后读：保证相邻两次读数至少间隔一个轮询周期，避免微任务背靠背双读
     // 在迟到位移落地前就凑出「连续同值」假稳定。
     await SLEEP(DEFAULT_SCROLL_POLL_INTERVAL_MS);
-    const currentPosition = await readPosition().catch(() => null);
+    const currentPosition = await readWithBudget();
     if (currentPosition !== null && Number.isFinite(currentPosition)) {
       reads++;
       moved ||= currentPosition !== previousPosition;
@@ -237,11 +253,12 @@ async function waitForSettledScroll(previousPosition, readPosition, { timeoutMs 
 // 而不是靠轮间长等把全部迟到位移一次性并入进度导致提前停止。
 // 仍在动时返回最后观测值而非旧终位：宁可让下一轮按较新进度保守补差，
 // 也不把已观测到的位移藏起来导致过量派发。
-async function confirmRoundQuiet(readPosition, lastPosition) {
+async function confirmRoundQuiet(readPosition, lastPosition, { timeoutMs = DEFAULT_SCROLL_STEP_TIMEOUT_MS } = {}) {
   let previous = lastPosition;
   for (let attempt = 0; attempt < 2; attempt++) {
     await SLEEP(DEFAULT_SCROLL_POLL_INTERVAL_MS);
-    const current = await readPosition().catch(() => null);
+    const current = await withTimeout(Promise.resolve().then(() => readPosition()), timeoutMs, '读取滚动位置超时')
+      .catch(() => null);
     if (current === null || !Number.isFinite(current)) return previous; // 读不到时保守沿用已知终位
     if (current === previous) return current; // 一对同值：本轮真正静默
     previous = current;
@@ -283,13 +300,16 @@ async function waitForStableTree(options, dumpTree, readResourceIdle, readLogicN
   let dumps = 0;
   let previousSnapshot = null;
   let stableRun = 0;
+  const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
+  const readWithinBudget = (read, label) => withTimeout(Promise.resolve().then(read), remainingMs(), label)
+    .catch(() => null);
   while (Date.now() - startedAt < timeoutMs) {
     let snapshot = null;
     try {
       const [hash, resource, network] = await Promise.all([
-        dumpTree({ fresh: true, timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)) }).then((tree) => tree.hash),
-        readResourceIdle().catch(() => null),
-        readLogicNetwork ? Promise.resolve().then(() => readLogicNetwork()).catch(() => null) : Promise.resolve(null),
+        dumpTree({ fresh: true, timeoutMs: remainingMs() }).then((tree) => tree.hash),
+        readWithinBudget(readResourceIdle, '资源时间线读取超时'),
+        readLogicNetwork ? readWithinBudget(readLogicNetwork, '逻辑层网络状态读取超时') : Promise.resolve(null),
       ]);
       snapshot = {
         hash,
@@ -382,8 +402,12 @@ export async function createDevice({
   }
 
   function markTreeDirty() {
-    // 只置脏 TreeCache；lastTreeHash 是跨调用的滚动变化检测基线，导航/invalidateCache 才清。
+    // 只置脏 TreeCache；lastTreeHash 是跨调用的滚动变化检测基线，导航/invalidateCache/写动作才清。
     cache.markDirty();
+  }
+
+  function invalidateTreeBaseline() {
+    lastTreeHash = null;
   }
 
   const vlmCache = new Map();
@@ -506,40 +530,61 @@ export async function createDevice({
   // 复用共享 resolvePoint 的区域语义（left/right/center 等），距离默认 60% 视口宽。
   // 树 hash 前后对比判定画面是否响应；拖拽派发见 cdp-mp.swipeXY（渲染层合成 touch 序列）。
   async function swipe(from, to, { durationMs = DEFAULT_SWIPE_DURATION_MS } = {}) {
-    const size = await screenSize();
-    const startPoint = resolvePoint(from, size);
-    const endPoint = resolvePoint(to, size);
-    const deltaX = Math.round(endPoint[0] - startPoint[0]);
-    if (!Number.isFinite(deltaX) || deltaX === 0) {
-      return { ok: false, error: `swipe 起终点横向重合（deltaX=0），小程序 swipe 仅支持横向拖动：from=${JSON.stringify(from)} to=${JSON.stringify(to)}` };
-    }
-    const startPath = normalizeRoute((await mp.currentPage())?.path);
-    // 滑动前记录基线树 hash：dumpTree 会在返回前把 lastTreeHash 更新成刚读到的树，
-    // 若拖拽后才用 `hash !== lastTreeHash` 比较，两侧永远是同一棵新树（changed 恒 false）。
-    let baselineHash = lastTreeHash;
-    if (!baselineHash) {
-      try { baselineHash = (await dumpTree({ fresh: true })).hash; } catch { /* 基线读取失败时 changed 保守为 false */ }
-    }
     try {
-      await mp.swipeXY(startPoint[0], startPoint[1], deltaX, { durationMs });
-    } catch (caught) {
-      return { ok: false, error: errorMessage(caught) };
-    } finally {
-      markTreeDirty();
+      const size = await screenSize();
+      const startPoint = resolvePoint(from, size);
+      const endPoint = resolvePoint(to, size);
+      const deltaX = Math.round(endPoint[0] - startPoint[0]);
+      const deltaY = Math.round(endPoint[1] - startPoint[1]);
+      if (!Number.isFinite(deltaX) || deltaX === 0) {
+        return { ok: false, error: `swipe 起终点横向重合（deltaX=0），小程序 swipe 仅支持横向拖动：from=${JSON.stringify(from)} to=${JSON.stringify(to)}` };
+      }
+      const tolerance = Math.max(SWIPE_VERTICAL_TOLERANCE_MIN_PX, Math.round(size.h * SWIPE_VERTICAL_TOLERANCE_RATIO));
+      if (!Number.isFinite(deltaY) || Math.abs(deltaY) > tolerance) {
+        return {
+          ok: false,
+          error: `swipe 起终点纵向偏差过大（deltaY=${Number.isFinite(deltaY) ? deltaY : '无效'}，允许 ±${tolerance}px），小程序 swipe 仅支持横向拖动；纵向滚动请用 scroll：from=${JSON.stringify(from)} to=${JSON.stringify(to)}`,
+        };
+      }
+      const startPath = normalizeRoute((await mp.currentPage())?.path);
+      // 滑动前记录基线树 hash：dumpTree 会在返回前把 lastTreeHash 更新成刚读到的树，
+      // 若拖拽后才用 `hash !== lastTreeHash` 比较，两侧永远是同一棵新树（changed 恒 false）。
+      let baselineHash = lastTreeHash;
+      if (baselineHash == null) {
+        try { baselineHash = (await dumpTree({ fresh: true })).hash; } catch { /* 基线读取失败时 changed 保守为 false */ }
+      }
+      try {
+        const gesture = await mp.swipeXY(startPoint[0], startPoint[1], deltaX, { durationMs });
+        if (gesture?.ok === false) return { ok: false, error: String(gesture.error ?? '滑动失败') };
+      } catch (caught) {
+        return { ok: false, error: errorMessage(caught) };
+      } finally {
+        // 写动作无论成败都可能改变页面：树缓存与滚动/滑动基线都必须作废，避免把本次
+        // 动作造成的树变化误算进下一次 scroll/swipe 的变化判定。
+        markTreeDirty();
+        invalidateTreeBaseline();
+      }
+      // 路由变化（拖拽触发了页面跳转）不算滑动失败，但要如实带回新路径供上层判定。
+      const endPath = normalizeRoute((await mp.currentPage())?.path);
+      let changed = false;
+      const deadline = Date.now() + SWIPE_SETTLE_TIMEOUT_MS;
+      while (true) {
+        try {
+          const hash = (await dumpTree({ fresh: true })).hash;
+          if (baselineHash != null && hash !== baselineHash) { changed = true; break; }
+        } catch { /* 树读取失败不掩盖滑动本身的成功 */ }
+        if (Date.now() >= deadline) break;
+        await SLEEP(SWIPE_SETTLE_INTERVAL_MS);
+      }
+      return {
+        ok: true,
+        error: null,
+        changed,
+        ...(endPath !== startPath ? { routeChangedTo: endPath } : {}),
+      };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
     }
-    // 路由变化（拖拽触发了页面跳转）不算滑动失败，但要如实带回新路径供上层判定。
-    const endPath = normalizeRoute((await mp.currentPage())?.path);
-    let changed = false;
-    try {
-      const hash = (await dumpTree({ fresh: true })).hash;
-      changed = baselineHash != null && hash !== baselineHash;
-    } catch { /* 树读取失败不掩盖滑动本身的成功 */ }
-    return {
-      ok: true,
-      error: null,
-      changed,
-      ...(endPath !== startPath ? { routeChangedTo: endPath } : {}),
-    };
   }
 
   async function scrollUntil(selector, { direction = 'down', max = DEFAULT_SCROLL_UNTIL_MAX, distancePct = 30 } = {}) {
@@ -603,13 +648,14 @@ export async function createDevice({
       const url = tab && !useRelaunch ? `/${parsed.path}` : parsed.url;
       const result = useRelaunch ? await mp.reLaunch(url) : await mp.switchTab(url);
       const ok = result?.ok === true;
-      if (ok) {
-        markTreeDirty();
-        lastTreeHash = null; // 导航换页：旧页滚动基线作废
-        vlmCache.clear();
-      }
+      if (ok) vlmCache.clear();
       return { ok, error: ok ? null : String(result?.msg ?? `导航失败: ${parsed.path}`) };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
+    finally {
+      // 导航动作无论成功与否都可能已经改变页面/路由：缓存与旧页基线统一作废。
+      markTreeDirty();
+      invalidateTreeBaseline();
+    }
   }
 
   async function key(name) {
@@ -618,12 +664,12 @@ export async function createDevice({
     try {
       const result = normalized === 'back' ? await mp.navigateBack() : await mp.pressEnter();
       const ok = normalized === 'enter' ? result?.ok !== false : result?.ok === true;
-      if (ok) {
-        markTreeDirty();
-        if (normalized === 'back') lastTreeHash = null; // navigateBack 是导航，清滚动基线
-      }
-      return { ok, error: ok ? null : String(result?.msg ?? '返回上一页失败') };
+      return { ok, error: ok ? null : String(result?.msg ?? (normalized === 'enter' ? '回车失败' : '返回上一页失败')) };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
+    finally {
+      markTreeDirty();
+      invalidateTreeBaseline();
+    }
   }
 
   async function foreground() {
@@ -686,7 +732,7 @@ export async function createDevice({
             return;
           }
           await mp.tapXY(point[0], point[1]);
-        }, () => { markTreeDirty(); lastTreeHash = null; });
+        }, () => { markTreeDirty(); invalidateTreeBaseline(); });
       });
     },
     async longPress(bounds, durationMs = DEFAULT_LONG_PRESS_MS) {
@@ -694,7 +740,7 @@ export async function createDevice({
         let point;
         try { point = await pointOf(bounds); }
         catch (error) { return { ok: false, latencyMs: 0, error: errorMessage(error) }; }
-        return actionResult(() => mp.longpressXY(point[0], point[1], durationMs), markTreeDirty);
+        return actionResult(() => mp.longpressXY(point[0], point[1], durationMs), () => { markTreeDirty(); invalidateTreeBaseline(); });
       });
     },
     async inputText(bounds, text, { clear = true } = {}) {
@@ -713,7 +759,7 @@ export async function createDevice({
             error: verification.error,
           };
         } catch (error) { return { ok: false, readBack: null, error: errorMessage(error) }; }
-        finally { markTreeDirty(); }
+        finally { markTreeDirty(); invalidateTreeBaseline(); }
       });
     },
     swipe: (from, to, options) => withWriteLock(() => swipe(from, to, options)),

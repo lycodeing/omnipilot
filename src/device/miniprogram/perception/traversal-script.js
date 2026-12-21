@@ -62,6 +62,7 @@ export function buildDomTraversalScript({ maxNodes = DEFAULT_MAX_NODES } = {}) {
       role: el.getAttribute('role') || '',
       ariaLabel: password ? '' : (el.getAttribute('aria-label') || ''),
       label: password ? '' : (el.getAttribute('label') || ''),
+      placeholder: password ? '' : (el.getAttribute('placeholder') || ''),
       hoverClass: el.getAttribute('hover-class') || '',
       type: type,
       password: password,

@@ -338,6 +338,27 @@ test('遍历脚本可离线执行输入与密码框识别，且密码值不进�
   assert.equal(JSON.stringify(snapshot).includes('credential'), false);
 });
 
+test('遍历与映射提取输入框 placeholder 参与定位，密码框占位文案不泄露', () => {
+  const snapshot = evaluateTraversal('<!doctype html><body><input id="account" placeholder="请输入手机号"><input id="secret" type="password" placeholder="请输入密码"><wx-input id="legacy" placeholder="请输入内容"></wx-input></body>', { maxNodes: 20 });
+  const nodes = snapshot.nodes[0].children;
+  assert.deepEqual(nodes.map((node) => [node.id, node.placeholder]), [
+    ['account', '请输入手机号'],
+    ['secret', ''],
+    ['legacy', '请输入内容'],
+  ]);
+  assert.equal(JSON.stringify(snapshot).includes('请输入密码'), false, '密码框 placeholder 不得进入快照');
+  const mapped = domJsonToUiNodes({
+    nodes: [
+      { tag: 'input', id: 'account', placeholder: '请输入手机号', bounds: { x: 0, y: 0, width: 300, height: 40 }, children: [] },
+      { tag: 'input', id: 'secret', type: 'password', placeholder: '明文占位', bounds: { x: 0, y: 50, width: 300, height: 40 }, children: [] },
+    ],
+    viewport: { width: 390, height: 844 },
+  });
+  assert.equal(flattenNodes(mapped)[0].placeholder, '请输入手机号');
+  assert.equal(flattenNodes(mapped)[1].placeholder, '');
+  assert.equal(JSON.stringify(mapped).includes('明文占位'), false);
+});
+
 test('遍历脚本节点上限按文档序确定性截断，重复运行结果一致', () => {
   const documentText = `<!doctype html><body><main>${Array.from({ length: 30 }, (_, index) => `<span id="n${index}">${index}</span>`).join('')}</main></body>`;
   const first = evaluateTraversal(documentText, { maxNodes: 5 });

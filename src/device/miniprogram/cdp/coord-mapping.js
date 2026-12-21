@@ -46,9 +46,12 @@ function createMapper({ bbox, viewport }) {
 
   // 把小程序内部 css 坐标 (mx,my) 映射到 IDE 窗口坐标。clamp 到 bbox 内，避免越界点到
   // 模拟器外的 IDE 控件（如工具栏），坐标异常时至少点在模拟器边缘而非误触别处。
+  // CSS 坐标有效范围是 [0, vw-1] × [0, vh-1]；包含 vw/vh 会落到 bbox 右/下边缘之外 1px。
   function toIde(mx, my) {
-    const clampedX = Math.max(0, Math.min(Number(mx) || 0, vw));
-    const clampedY = Math.max(0, Math.min(Number(my) || 0, vh));
+    const maxX = Math.max(0, vw - 1);
+    const maxY = Math.max(0, vh - 1);
+    const clampedX = Math.max(0, Math.min(Number(mx) || 0, maxX));
+    const clampedY = Math.max(0, Math.min(Number(my) || 0, maxY));
     return {
       x: Math.round(bbox.x + clampedX * scaleX),
       y: Math.round(bbox.y + clampedY * scaleY),

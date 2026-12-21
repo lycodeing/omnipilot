@@ -62,6 +62,10 @@ async function connectCdpMp(options = {}) {
   const connectTarget = (targetId) => createClient({ host, port, targetId, ...clientOptions });
   let ideTargetId = targets.ide.id;
   let renderTargetId = targets.render.id;
+  // 最近一次确认过的渲染 target 所属路由与页面栈深度：ensureRenderTarget 命中缓存时
+  // 可跳过 /json/list 探测；路由变化、页面栈压入/弹出或连接失效都必须重新探测。
+  let renderTargetRoute = '';
+  let renderTargetStackLength = 0;
   let logicTargetId = targets.logic.id;
   // 初始化任何一步失败都必须关闭已建连接：CLI 每个 case 新建一次连接，泄漏会跨用例累积。
   let ideClient;
@@ -100,6 +104,10 @@ async function connectCdpMp(options = {}) {
   function wireLogicNetwork(client) {
     if (!client || typeof client.on !== 'function') return;
     logicNetPending.clear();
+    // 新连接在 Network.enable 确认成功前不可宣称网络跟踪可用：否则重连后 enable 失败，
+    // wait_idle 会拿旧连接的 available=true 误判逻辑层请求已空闲。
+    logicNetAvailable = false;
+    logicNetLastActivityAt = 0;
     try {
       client.on('Network.requestWillBeSent', (params) => {
         if (!params?.requestId) return;
@@ -247,9 +255,11 @@ async function connectCdpMp(options = {}) {
     // 逻辑层不可读/路由为空时才允许单项目受限回退（唯一候选）；已存在多个 pageframe 时
 // 仍按歧义 fail-fast，绝不猜栈顶页。已知路由在列表里暂未出现时短轮询等待（新 webview 注册有延迟）。
     let wantPath = '';
+    let wantStackLength = 0;
     try {
       const info = await evalLogic(CURRENT_PAGE_EXPR);
       wantPath = info && !info.__err ? normalizeRoute(info.route) : '';
+      wantStackLength = info && !info.__err && Number.isFinite(Number(info.stackLength)) ? Number(info.stackLength) : 0;
     } catch (e) { /* 逻辑层暂不可用，走回退 */ }
     const POLL_TIMEOUT = Number.isFinite(options.renderTargetPollTimeoutMs) ? options.renderTargetPollTimeoutMs : 3000;
     const POLL_INTERVAL = Number.isFinite(options.renderTargetPollIntervalMs) ? options.renderTargetPollIntervalMs : 300;
@@ -275,6 +285,8 @@ async function connectCdpMp(options = {}) {
     const staleClient = renderClient;
     renderClient = nextClient;
     renderTargetId = target.id;
+    renderTargetRoute = wantPath;
+    renderTargetStackLength = wantStackLength;
     try { staleClient.close(); } catch (e) { /* 旧连接可能已关闭 */ }
     return renderClient;
   }
@@ -292,11 +304,13 @@ async function connectCdpMp(options = {}) {
 
   async function performEnsureRenderTarget() {
     let wantPath = '';
+    let wantStackLength = 0;
     let routeReadable = false;
     try {
       const info = await evalLogic(CURRENT_PAGE_EXPR);
       routeReadable = Boolean(info && !info.__err);
       wantPath = routeReadable ? normalizeRoute(info.route) : '';
+      wantStackLength = routeReadable && Number.isFinite(Number(info.stackLength)) ? Number(info.stackLength) : 0;
     } catch (e) {
       // 路由不可读时不能静默沿用旧 target：那会把切换前页面的截图/DOM 当作当前页返回，
       // 正是本函数要防的隐蔽故障。重连逻辑层已由 evalLogic 内部处理，走到这里说明仍不可读。
@@ -305,6 +319,14 @@ async function connectCdpMp(options = {}) {
     if (!routeReadable || !wantPath) {
       // 空页面栈（如 reLaunch 空窗期）同样不能沿用旧 target：截图/DOM 会对不上当前路由。
       throw new Error('当前页面栈为空或路由不可读，拒绝在未知页面上执行渲染层操作');
+    }
+    // 路由与页面栈深度都没变且当前连接仍存活：最近一次确认的 target 仍是当前页，
+    // 跳过重复的 /json/list 探测（高频 scroll 轮询/多次渲染求值不再放大 HTTP 开销）。
+    // 页面栈深度能识别「同路由 navigateTo 压入新实例」；redirectTo/reLaunch 换实例时
+    // 旧渲染连接会关闭或新路由不同，同样不会命中该缓存。
+    if (wantPath === renderTargetRoute && wantStackLength === renderTargetStackLength
+      && renderClient && !renderClient.closed) {
+      return;
     }
 
     // 轮询等待目标路由对应的渲染层 webview target 出现在 /json/list 里。
@@ -323,7 +345,11 @@ async function connectCdpMp(options = {}) {
       await sleep(POLL_INTERVAL);
     } while (Date.now() - start < POLL_TIMEOUT);
     if (!target) throw new Error(`渲染 target 轮询超时(${POLL_TIMEOUT}ms)：未找到路由 ${wantPath} 对应的 webview`);
-    if (target.id === renderTargetId && !renderClient.closed) return;
+    if (target.id === renderTargetId && renderClient && !renderClient.closed) {
+      renderTargetRoute = wantPath;
+      renderTargetStackLength = wantStackLength;
+      return;
+    }
     // 先建成功后关旧（与 reconnectRender/reconnectIde 同构）：建连失败时旧连接与旧
     // targetId 原样保留，下次调用因 id 不同（或 closed）必然重选重试，不会留下死 client。
     const nextClient = await connectTarget(target.id);
@@ -332,19 +358,23 @@ async function connectCdpMp(options = {}) {
     const staleClient = renderClient;
     renderClient = nextClient;
     renderTargetId = target.id;
+    renderTargetRoute = wantPath;
+    renderTargetStackLength = wantStackLength;
     try { staleClient.close(); } catch (e) { /* 旧连接可能已关闭 */ }
   }
 
-  // 判定错误是否为「渲染层连接已失效」——这类错误可通过重连当前渲染 webview 恢复。
-  // 渲染层错误是否值得重连重试。除「连接已关闭」外必须包含命令超时：超时抛出的消息是
-  // 「CDP 命令超时(...)」，只匹配「已关闭」会漏判，而连接已被 invalidate、后续全部失败。
+  // 渲染层错误是否值得重连重试。除「连接已关闭」外必须包含命令超时：
+  // 「CDP 命令超时(...)」时连接已被 invalidate，后续全部失败；发送失败/Socket 未打开
+  // 也是 delivery='not_sent' 的可恢复传输错误，同样应重连读命令一次。
   // 优先按错误码判定，消息子串仅作旧实现的兼容回退。
   function isRenderClosedError(error) {
     const code = error && error.code;
-    if (code === 'CDP_CONNECTION_CLOSED' || code === 'CDP_COMMAND_TIMEOUT') return true;
+    if (code === 'CDP_CONNECTION_CLOSED' || code === 'CDP_COMMAND_TIMEOUT'
+      || code === 'CDP_SEND_FAILED' || code === 'CDP_SOCKET_NOT_OPEN') return true;
     const msg = String((error && error.message) || error || '');
     return msg.includes('CDP 已关闭') || msg.includes('CDP 连接已关闭')
-      || msg.includes('CDP 命令超时');
+      || msg.includes('CDP 命令超时') || msg.includes('CDP 命令发送失败')
+      || msg.includes('CDP WebSocket 未处于 OPEN');
   }
 
   await renderClient.send('Runtime.enable').catch(() => {});
@@ -652,8 +682,8 @@ async function connectCdpMp(options = {}) {
 
   // press 是点击/长按的提交边界。press 一旦可能送达就绝不重发；只在新连接补 release，
   // 防止 IDE 保持按下态，并把 unknown 原样交给工具层结合动作后状态裁决。
-  async function dispatchPointerGesture(x, y, holdMs, actionKind) {
-    const p = await resolveTapPoint(x, y);
+  async function dispatchPointerGesture(x, y, holdMs, actionKind, resolvedPoint = null) {
+    const p = resolvedPoint || await resolveTapPoint(x, y);
     const { ideX, ideY } = await mapper.toIdeCoord(p.x, p.y);
     await sendIdeRecoverable('Input.dispatchMouseEvent', {
       type: 'mouseMoved', x: ideX, y: ideY,
@@ -844,9 +874,40 @@ async function connectCdpMp(options = {}) {
   }
 
   async function longpressXY(x, y, holdMs = 350) {
-    return dispatchPointerGesture(
-      x, y, Math.max(50, Number(holdMs) || 350), 'longpress',
-    );
+    const hold = Math.max(50, Math.round(Number(holdMs) || 350));
+    const p = await resolveTapPoint(x, y);
+    // 与 tapXY 同口径：先派发渲染层合成 TouchEvent，满足 uni-app @longpress 等触摸监听；
+    // 再走 IDE 输入桥派发鼠标长按，覆盖只监听鼠标事件的页面。合成 touch unknown 后绝不
+    // 继续发 IDE press，避免同一个长按触发两次（可能弹出两次菜单/二次操作）。
+    const touch = await touchLongPress(p.x, p.y, hold);
+    const gesture = await dispatchPointerGesture(p.x, p.y, hold, 'longpress', p);
+    return { ...gesture, touchOk: touch?.ok !== false };
+  }
+
+  async function touchLongPress(x, y, holdMs) {
+    const sx = Math.round(x);
+    const sy = Math.round(y);
+    const expr = `(async () => {
+      const mk = (type, cx, cy, target) => {
+        const t = new Touch({ identifier: 1, target, clientX: cx, clientY: cy, pageX: cx, pageY: cy, radiusX: 2, radiusY: 2, rotationAngle: 0, force: 1 });
+        return new TouchEvent(type, { cancelable: true, bubbles: true, composed: true, touches: type === 'touchend' ? [] : [t], targetTouches: type === 'touchend' ? [] : [t], changedTouches: [t] });
+      };
+      const el = document.elementFromPoint(${sx}, ${sy});
+      if (!el) return { ok: false, error: '长按点 (${sx},${sy}) 不在任何元素上' };
+      el.dispatchEvent(mk('touchstart', ${sx}, ${sy}, el));
+      await new Promise(r => setTimeout(r, ${holdMs}));
+      el.dispatchEvent(mk('touchend', ${sx}, ${sy}, el));
+      return { ok: true };
+    })()`;
+    let result;
+    try {
+      result = await evalRenderCommit(expr, 'touch.longpress', { x: sx, y: sy, holdMs });
+    } catch (error) {
+      if (error?.code === 'ACTION_COMMIT_UNCERTAIN') throw error;
+      return { ok: false, error: `渲染层合成长按失败: ${String(error?.message ?? error)}` };
+    }
+    if (result && result.ok === false) return result;
+    return { ok: true };
   }
 
   // 回车三连：rawKeyDown + char + keyUp，必须发到渲染层（见 sendRenderInput 注释）。
@@ -870,6 +931,10 @@ async function connectCdpMp(options = {}) {
 
   // 逻辑层调用小程序导航 API（switchTab/navigateTo/reLaunch/navigateBack），作为坐标点击的兜底/初始化。
   async function invokeNav(api, arg) {
+    // 导航可能重建同路由页面实例（如 reLaunch 重置当前页），先作废渲染 target 缓存，
+    // 下一次渲染操作必须重新拉 /json/list 确认最新 webview，不能复用旧 target。
+    renderTargetRoute = '';
+    renderTargetStackLength = -1;
     return evalLogic(invokeNavExpr(api, arg), { sideEffect: true });
   }
 

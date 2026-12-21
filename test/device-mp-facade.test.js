@@ -418,6 +418,21 @@ test('scroll 非法 direction 与 Android/Web 一致兜底 down', async () => {
   await device.close();
 });
 
+test('scroll 支持中文方向描述，不得静默兜底成 down', async () => {
+  const { device, calls } = await makeDevice({}, { async evalRender() { return TREE; } });
+  const sentDelta = () => calls.filter(([name]) => name === 'scrollAt').at(-1)[3];
+  assert.equal((await device.scroll('向上翻', { max: 1, distancePct: 50 })).error, null);
+  assert.ok(sentDelta().deltaY < 0, `向上翻应向上滚，实际 ${JSON.stringify(sentDelta())}`);
+  assert.equal(sentDelta().deltaX, 0);
+  assert.equal((await device.scroll('往下滚动', { max: 1, distancePct: 50 })).error, null);
+  assert.ok(sentDelta().deltaY > 0, `往下滚动应向下滚，实际 ${JSON.stringify(sentDelta())}`);
+  assert.equal((await device.scroll('向左滑动', { max: 1, distancePct: 50 })).error, null);
+  assert.ok(sentDelta().deltaX < 0, `向左应横向负向滚动，实际 ${JSON.stringify(sentDelta())}`);
+  assert.equal((await device.scroll('向右翻页', { max: 1, distancePct: 50 })).error, null);
+  assert.ok(sentDelta().deltaX > 0, `向右应横向正向滚动，实际 ${JSON.stringify(sentDelta())}`);
+  await device.close();
+});
+
 test('内层横向 scroll-view：scrollLeft 恒 0 但树在变化时不得提前停止补差', async () => {
   const { device, state, calls } = await makeDevice({}, { async evalRender(expression) {
     if (expression.includes('performance.getEntriesByType')) return { count: 1, idleMs: 1000, imgPending: 0 };
@@ -636,6 +651,113 @@ test('swipe 起终点横向重合报参数错误，不派发手势', async () =>
   assert.match(result.error, /deltaX=0/);
   assert.equal(calls.find(([name]) => name === 'swipeXY'), undefined);
   await device.close();
+});
+
+test('swipe 起终点纵向偏差明显时报错，不静默按水平拖动', async () => {
+  const { device, calls } = await makeDevice();
+  const result = await device.swipe([20, 100, 220, 140], [300, 300, 500, 340]);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /纵向|仅支持横向/);
+  assert.equal(calls.find(([name]) => name === 'swipeXY'), undefined);
+  await device.close();
+});
+
+test('swipe 前置读取失败返回结构化失败而非 reject', async () => {
+  const { device } = await makeDevice({}, {
+    async systemInfo() { throw new Error('视口探测失败'); },
+  });
+  const result = await device.swipe('left', 'right');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /视口探测失败/);
+  await device.close();
+});
+
+test('swipe 手势层返回失败时门面必须如实返回失败', async () => {
+  const { device } = await makeDevice({}, {
+    async swipeXY() { return { ok: false, error: '渲染层合成 touch 拖拽失败: 模拟失败' }; },
+  });
+  const result = await device.swipe('left', 'right');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /模拟失败/);
+  await device.close();
+});
+
+test('swipe 等待异步渲染变化，迟到的树更新仍判定 changed=true', async () => {
+  const harness = makeConnection();
+  const treeWith = (label) => ({
+    nodes: [{ tag: 'view', id: 'root', bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [
+      { tag: 'text', id: 'label', text: label, bounds: { x: 10, y: 20, width: 100, height: 30 }, children: [] },
+    ] }],
+    viewport: { width: 390, height: 844 },
+  });
+  harness.state.swiped = false;
+  harness.connection.swipeXY = async (x, y, deltaX) => {
+    harness.calls.push(['swipeXY', x, y, deltaX]);
+    setTimeout(() => { harness.state.swiped = true; }, 80);
+  };
+  harness.connection.evalRender = async (expression) => {
+    if (expression.includes('performance.getEntriesByType')) return { count: 1, idleMs: 1000, imgPending: 0 };
+    if (expression.includes('querySelectorAll') && expression.includes('tab-bar')) return null;
+    return treeWith(harness.state.swiped ? '第二页' : '第一页');
+  };
+  const device = await createDevice({ connect: async () => harness.connection });
+  const result = await device.swipe('left', 'right');
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, true, '手势结束后异步渲染的树变化必须被 settle 轮询捕获');
+  await device.close();
+});
+
+test('写动作后 lastTreeHash 基线失效，后续 scroll 不得把动作变化误算为滚动生效', async () => {
+  const treeWith = (label) => ({
+    nodes: [{ tag: 'view', id: 'root', bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [
+      { tag: 'text', id: 'label', text: label, bounds: { x: 10, y: 20, width: 100, height: 30 }, children: [] },
+    ] }],
+    viewport: { width: 390, height: 844 },
+  });
+  async function scenario(action) {
+    const harness = makeConnection();
+    const baseEvalRender = harness.connection.evalRender;
+    harness.state.treeVersion = 0;
+    harness.connection.evalRender = async (expression) => {
+      if (expression.includes('__omnipilotInputValue')) return baseEvalRender(expression);
+      if (expression.includes('performance.getEntriesByType')) return { count: 1, idleMs: 1000, imgPending: 0 };
+      if (expression.includes('querySelectorAll') && expression.includes('tab-bar')) return null;
+      return treeWith(`v${harness.state.treeVersion}`);
+    };
+    const device = await createDevice({ connect: async () => harness.connection });
+    await device.dumpTree({ fresh: true });
+    await action(harness, device);
+    harness.state.scrollDelta = false;
+    const result = await device.scroll('down', { max: 1 });
+    await device.close();
+    return result;
+  }
+  const longPress = await scenario(async (harness, device) => {
+    harness.connection.longpressXY = async () => { harness.state.treeVersion += 1; };
+    assert.equal((await device.longPress([20, 100, 220, 140], 50)).ok, true);
+  });
+  assert.equal(longPress.changed, false, 'longPress 后旧基线必须失效');
+  const inputText = await scenario(async (harness, device) => {
+    harness.connection.typeXY = async (x, y, value) => { harness.state.value = value; harness.state.treeVersion += 1; };
+    assert.equal((await device.inputText([20, 100, 220, 140], '新文本')).ok, true);
+  });
+  assert.equal(inputText.changed, false, 'inputText 后旧基线必须失效');
+  const enter = await scenario(async (harness, device) => {
+    harness.connection.pressEnter = async () => { harness.state.treeVersion += 1; };
+    assert.equal((await device.key('enter')).ok, true);
+  });
+  assert.equal(enter.changed, false, 'key(enter) 后旧基线必须失效');
+  const swipeFailed = await scenario(async (harness, device) => {
+    harness.connection.swipeXY = async () => {
+      harness.state.treeVersion += 1;
+      const error = new Error('动作提交状态不确定(swipe.touch)');
+      error.code = 'ACTION_COMMIT_UNCERTAIN';
+      throw error;
+    };
+    const failed = await device.swipe('left', 'right');
+    assert.equal(failed.ok, false);
+  });
+  assert.equal(swipeFailed.changed, false, 'swipe 失败路径也必须清掉旧基线');
 });
 
 test('swipe 手势提交不确定时返回失败且不伪装成功', async () => {
@@ -860,6 +982,33 @@ test('waitIdle 资源读取失败不得当作空闲', async () => {
   await device.close();
 });
 
+test('waitIdle 资源读取挂起时仍受 timeoutMs 预算约束', async () => {
+  const { device } = await makeDevice({}, { async evalRender(expression) {
+    if (expression.includes('performance.getEntriesByType')) return new Promise(() => {});
+    return TREE;
+  } });
+  const startedAt = Date.now();
+  const result = await device.waitIdle({ quiet: 1, intervalMs: 1, timeoutMs: 40 });
+  assert.equal(result.stable, false);
+  assert.ok(Date.now() - startedAt < 1000, '资源读取挂起不得把 waitIdle 拖过 timeoutMs');
+  await device.close();
+});
+
+test('scroll 位置读取挂起时受单步超时约束并返回可诊断错误', async () => {
+  const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
+  let reads = 0;
+  state.pageScrollTop = () => {
+    reads++;
+    return reads === 1 ? Promise.resolve(0) : new Promise(() => {});
+  };
+  const startedAt = Date.now();
+  const result = await device.scroll('down', { max: 1 });
+  assert.ok(result.error);
+  assert.match(result.error, /scrollTop|超时|测量|读取/);
+  assert.ok(Date.now() - startedAt < 4000, '位置读取挂起不得无限阻塞 scroll');
+  await device.close();
+});
+
 test('滚动迟到位移 150ms 落地时不得提前判无变化', async () => {
   const { device, state } = await makeDevice({}, { async evalRender() { return TREE; } });
   state.scrollAtImpl = ({ deltaY }) => { setTimeout(() => { state.scrollTop += Math.round(deltaY * 0.3); }, 150); };
@@ -873,6 +1022,8 @@ test('launch 接受分包多段页面路径', async () => {
   const { device, calls } = await makeDevice();
   assert.deepEqual(await device.launch('pages/goods/search/index'), { ok: true, error: null });
   assert.deepEqual(calls.find(([name]) => name === 'reLaunch'), ['reLaunch', '/pages/goods/search/index']);
+  assert.deepEqual(await device.launch('packageA/foo/index'), { ok: true, error: null });
+  assert.deepEqual(calls.filter(([name]) => name === 'reLaunch').at(-1), ['reLaunch', '/packageA/foo/index']);
   await device.close();
 });
 
@@ -909,6 +1060,28 @@ test('read data= 对敏感字段递归脱敏', async () => {
   const r = await device.readText('data=profile');
   assert.deepEqual(r.value, { phone: '[REDACTED]', nickname: 'n' });
   assert.equal(JSON.stringify(r).includes('13800000000'), false);
+  await device.close();
+});
+
+test('read data= 深层对象不得原样泄露敏感字段，共享引用不误标为循环', async () => {
+  const { device, state } = await makeDevice();
+  state.data = {
+    contact: { email: 'user@example.com', address: '某路 1 号', nickname: 'n' },
+    level1: { level2: { level3: { level4: { level5: { level6: { level7: { level8: { token: 'deep-secret', safe: 'x' } } } } } } } },
+  };
+  const contact = await device.readText('data=contact');
+  assert.deepEqual(contact.value, { email: '[REDACTED]', address: '[REDACTED]', nickname: 'n' });
+  assert.equal(JSON.stringify(contact).includes('user@example.com'), false);
+
+  const deep = await device.readText('data=level1');
+  const serialized = JSON.stringify(deep);
+  assert.equal(serialized.includes('deep-secret'), false, '超过深度上限的对象不得原样返回');
+  assert.equal(serialized.includes('[Truncated]'), true, '超深部分应显式标记截断');
+
+  const shared = { nickname: '共享节点' };
+  state.data = { group: { left: shared, right: shared } };
+  const d = await device.readText('data=group');
+  assert.deepEqual(d.value, { left: { nickname: '共享节点' }, right: { nickname: '共享节点' } });
   await device.close();
 });
 
