@@ -8,9 +8,12 @@
 //
 // 评审状态取每位评审人的最新一次有效评审（APPROVED / CHANGES_REQUESTED / DISMISSED），
 // 评论不计数；PR 作者不计入批准。
+// 成员列表（collaborators 接口）不可用时 fail-closed：不凭 author_association 放宽
+// 「有写权限成员」口径（MEMBER / COLLABORATOR 都可能只有只读权限），仅仓库所有者批准生效。
+// 本文件是审批判定的唯一实现：scripts/ci-gate.mjs 直接导入复用，工作流也直接运行本脚本。
 // 本文件与工作流受规则集 file_path_restriction 保护：非绕过用户不能修改它们。
 
-import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const EFFECTIVE_STATES = ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'];
@@ -41,9 +44,8 @@ export function evaluateApprovalPolicy({ owner, prAuthor, reviews = [], members 
   const memberSet = Array.isArray(members) ? new Set(members.map((login) => String(login).toLowerCase())) : null;
   const isMember = (entry) => {
     if (entry.login.toLowerCase() === ownerLogin) return true;
-    return memberSet
-      ? memberSet.has(entry.login.toLowerCase())
-      : ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(entry.association);
+    // fail-closed：成员列表不可用时不接受任何非所有者批准，避免 author_association 误判写权限。
+    return memberSet ? memberSet.has(entry.login.toLowerCase()) : false;
   };
   const approved = [...latest.values()].filter((entry) =>
     entry.state === 'APPROVED' && entry.login.toLowerCase() !== authorLogin && isMember(entry));
@@ -64,35 +66,42 @@ export function evaluateApprovalPolicy({ owner, prAuthor, reviews = [], members 
   };
 }
 
-function readPages(file) {
+function ghJson(args) {
+  return JSON.parse(execFileSync('gh', args, { encoding: 'utf8' }) || '[]');
+}
+
+function apiPages(path) {
+  const raw = ghJson(['api', '--paginate', '--slurp', path]);
+  return Array.isArray(raw[0]) ? raw.flat() : raw;
+}
+
+export function evaluatePullRequest({ repo, owner, number }) {
+  const author = execFileSync('gh', ['api', `repos/${repo}/pulls/${number}`, '--jq', '.user.login'], { encoding: 'utf8' }).trim();
+  const reviews = apiPages(`repos/${repo}/pulls/${number}/reviews`);
+  let members = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (Array.isArray(raw) && raw.length > 0 && Array.isArray(raw[0])) return raw.flat();
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
+    members = apiPages(`repos/${repo}/collaborators?per_page=100&affiliation=all`)
+      .filter((user) => user?.permissions && (user.permissions.admin || user.permissions.maintain || user.permissions.push))
+      .map((user) => user.login);
+  } catch { /* 成员列表不可用：evaluateApprovalPolicy 走 fail-closed */ }
+  return { author, approval: evaluateApprovalPolicy({ owner, prAuthor: author, reviews, members }) };
 }
 
 function runCli() {
-  const { OWNER, PR_AUTHOR, REVIEWS_FILE, COLLABORATORS_FILE, COLLABORATORS_OK } = process.env;
-  const reviews = readPages(REVIEWS_FILE);
-  const collaboratorsAvailable = COLLABORATORS_OK === '1';
-  const collaborators = collaboratorsAvailable ? readPages(COLLABORATORS_FILE) : [];
-  const members = collaboratorsAvailable
-    ? collaborators
-      .filter((user) => {
-        const permissions = user?.permissions ?? {};
-        return permissions.admin || permissions.maintain || permissions.push;
-      })
-      .map((user) => user.login)
-    : null;
-  const result = evaluateApprovalPolicy({ owner: OWNER, prAuthor: PR_AUTHOR, reviews, members });
-  if (result.pass) {
-    console.log(`✓ ${result.reason}`);
+  const repo = process.env.REPO ?? process.env.GITHUB_REPOSITORY ?? '';
+  const owner = process.env.OWNER ?? process.env.GITHUB_REPOSITORY_OWNER ?? '';
+  const number = process.env.NUMBER ?? process.env.PR_NUMBER ?? '';
+  if (!number) {
+    console.log(`::error::PR 审批门禁无法判定：缺少 PR 编号（事件「${process.env.GITHUB_EVENT_NAME || '未知'}」）`);
+    return 1;
+  }
+  const { author, approval } = evaluatePullRequest({ repo, owner, number });
+  console.log(`PR #${number}（作者 ${author}）`);
+  if (approval.pass) {
+    console.log(`✓ ${approval.reason}`);
     return 0;
   }
-  console.log(`::error::PR 审批门禁未通过：${result.reason}`);
+  console.log(`::error::PR 审批门禁未通过：${approval.reason}`);
   return 1;
 }
 
