@@ -514,6 +514,12 @@ export async function createDevice({
       return { ok: false, error: `swipe 起终点横向重合（deltaX=0），小程序 swipe 仅支持横向拖动：from=${JSON.stringify(from)} to=${JSON.stringify(to)}` };
     }
     const startPath = normalizeRoute((await mp.currentPage())?.path);
+    // 滑动前记录基线树 hash：dumpTree 会在返回前把 lastTreeHash 更新成刚读到的树，
+    // 若拖拽后才用 `hash !== lastTreeHash` 比较，两侧永远是同一棵新树（changed 恒 false）。
+    let baselineHash = lastTreeHash;
+    if (!baselineHash) {
+      try { baselineHash = (await dumpTree({ fresh: true })).hash; } catch { /* 基线读取失败时 changed 保守为 false */ }
+    }
     try {
       await mp.swipeXY(startPoint[0], startPoint[1], deltaX, { durationMs });
     } catch (caught) {
@@ -526,7 +532,7 @@ export async function createDevice({
     let changed = false;
     try {
       const hash = (await dumpTree({ fresh: true })).hash;
-      changed = hash !== (lastTreeHash ?? hash);
+      changed = baselineHash != null && hash !== baselineHash;
     } catch { /* 树读取失败不掩盖滑动本身的成功 */ }
     return {
       ok: true,

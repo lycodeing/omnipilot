@@ -596,11 +596,36 @@ test('swipe 派发横向拖拽手势，区域名解析为视口横轴端点', as
   const result = await device.swipe('left', 'right');
   assert.equal(result.ok, true);
   assert.equal(result.error, null);
+  assert.equal(result.changed, false, '滑动前后树完全相同 → changed=false');
   const swipeCall = calls.find(([name]) => name === 'swipeXY');
   assert.ok(swipeCall, '必须调用 swipeXY');
   assert.equal(swipeCall[3], 234, 'deltaX 应为 right(80%) - left(20%) 的区域跨度');
   assert.equal(swipeCall[1], 78, '起点 x 应为视口宽 20%');
   assert.equal(swipeCall[2], 422, '起点 y 应为视口高一半');
+  await device.close();
+});
+
+test('swipe 滑动后树 hash 相对滑动前变化 → changed=true', async () => {
+  const harness = makeConnection();
+  const harnessTree = (label) => ({
+    nodes: [{ tag: 'view', id: 'root', bounds: { x: 0, y: 0, width: 390, height: 844 }, children: [
+      { tag: 'text', id: 'label', text: label, bounds: { x: 10, y: 20, width: 100, height: 30 }, children: [] },
+    ] }],
+    viewport: { width: 390, height: 844 },
+  });
+  harness.connection.swipeXY = async (x, y, deltaX) => {
+    harness.calls.push(['swipeXY', x, y, deltaX]);
+    harness.state.swiped = true;
+  };
+  harness.connection.evalRender = async (expression) => {
+    if (expression.includes('performance.getEntriesByType')) return { count: 1, idleMs: 1000, imgPending: 0 };
+    if (expression.includes('querySelectorAll') && expression.includes('tab-bar')) return null;
+    return harnessTree(harness.state.swiped ? '第二页' : '第一页');
+  };
+  const device = await createDevice({ connect: async () => harness.connection });
+  const result = await device.swipe('left', 'right');
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, true, '滑动后 fresh 树 hash 与滑动前基线不同 → changed=true');
   await device.close();
 });
 

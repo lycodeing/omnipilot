@@ -486,18 +486,56 @@ async function connectCdpMp(options = {}) {
     return r && r.result ? r.result.value : undefined;
   }
 
-  // 渲染层 Input 域命令（insertText / dispatchKeyEvent）：与 evalRender 同款重连重试。
+  // 渲染层写命令/写脚本统一提交路径：与 sendIdeCommit 同口径的投递语义。
+  // 只有 delivery='not_sent'（确认未发出）才允许重连重试一次；unknown（超时/断连未确认）
+  // 意味着命令/脚本可能已送达，重放会造成文本重复插入、二次点击或重复拖拽，故不重放，
+  // 接管新连接后抛 ACTION_COMMIT_UNCERTAIN 交上层裁决。
+  async function sendRenderCommit(method, params, phase, details = {}) {
+    await ensureRenderTarget();
+    const usedClient = renderClient;
+    try {
+      return await usedClient.send(method, params);
+    } catch (error) {
+      if (!isTransportFailure(error)) throw error;
+      if (error.delivery === 'acknowledged') throw error;
+      if (error.delivery !== 'not_sent') {
+        await reconnectRender().catch(() => {});
+        throw uncertainCommitError(error, phase, details);
+      }
+      const client = (await reconnectRender()) || renderClient;
+      try {
+        return await client.send(method, params);
+      } catch (retryError) {
+        if (isTransportFailure(retryError) && retryError.delivery === 'unknown') {
+          await reconnectRender().catch(() => {});
+          throw uncertainCommitError(retryError, phase, details);
+        }
+        throw retryError;
+      }
+    }
+  }
+
+  // 渲染层 Input 域命令（insertText / dispatchKeyEvent）：改走 sendRenderCommit——
+  // 此前与 evalRender 同款「超时/断连一律重连重发」，会把已送达的输入/回车重放一次。
   // 实测（2026-12-17，小程序搜索框）：IDE 顶层窗口的 Input 域事件到不了渲染层原生
   // input——insertText 写入不生效、回车不触发小程序 input 的 confirm；只有渲染层 target 生效。
-  async function sendRenderInput(method, params) {
-    await ensureRenderTarget();
-    try {
-      return await renderClient.send(method, params);
-    } catch (error) {
-      if (!isRenderClosedError(error)) throw error;
-      const client = (await reconnectRender()) || renderClient;
-      return client.send(method, params);
+  async function sendRenderInput(method, params, phase, details) {
+    return sendRenderCommit(method, params, phase, details);
+  }
+
+  // 渲染层有副作用的求值脚本（合成 TouchEvent 序列）：同样走 sendRenderCommit，
+  // 不沿用 evalRender 的只读重试语义。
+  async function evalRenderCommit(expression, phase, details = {}) {
+    const r = await sendRenderCommit(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      phase,
+      details,
+    );
+    if (r && r.exceptionDetails) {
+      throw new Error(`渲染层求值异常: ${r.exceptionDetails.text || 'unknown'}`);
     }
+    return r && r.result ? r.result.value : undefined;
   }
 
   // page 对象：只承载纯状态读取能力（坐标范式下不需要元素句柄）
@@ -671,8 +709,10 @@ async function connectCdpMp(options = {}) {
     })()`;
     let result;
     try {
-      result = await evalRender(expr);
+      result = await evalRenderCommit(expr, 'touch.tap', { x: Math.round(x), y: Math.round(y) });
     } catch (error) {
+      // 合成 touch 投递未知：可能已触发 @tap，绝不能再补 IDE click（二次点击）。
+      if (error?.code === 'ACTION_COMMIT_UNCERTAIN') throw error;
       return { ok: false, error: `渲染层合成 touch 点击失败: ${String(error?.message ?? error)}` };
     }
     if (result && result.ok === false) return result;
@@ -759,8 +799,9 @@ async function connectCdpMp(options = {}) {
     })()`;
     let result;
     try {
-      result = await evalRender(expr);
+      result = await evalRenderCommit(expr, 'swipe.touch', { sx, sy, deltaX });
     } catch (error) {
+      if (error?.code === 'ACTION_COMMIT_UNCERTAIN') throw error;
       return { ok: false, error: `渲染层合成 touch 拖拽失败: ${String(error?.message ?? error)}` };
     }
     if (result && result.ok === false) return { ok: false, error: result.error };
@@ -779,21 +820,25 @@ async function connectCdpMp(options = {}) {
       const selectAllModifier = process.platform === 'darwin' ? 4 : 2;
       await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyDown', modifiers: selectAllModifier, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
-      });
+      }, 'input.select_all_down', { x, y });
       await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyUp', modifiers: selectAllModifier, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65,
-      });
+      }, 'input.select_all_up', { x, y });
       await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8,
-      });
+      }, 'input.backspace_down', { x, y });
       await sendRenderInput('Input.dispatchKeyEvent', {
         type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8,
-      });
+      }, 'input.backspace_up', { x, y });
       await sleep(60);
     }
+    const text = String(value == null ? '' : value);
+    // 诊断只记录长度，不把输入内容（可能是凭据）写进错误详情。
     await sendRenderInput(
       'Input.insertText',
-      { text: String(value == null ? '' : value) },
+      { text },
+      'input.insert_text',
+      { x, y, length: text.length },
     );
     return { ok: true, delivery: 'acknowledged' };
   }
@@ -810,11 +855,11 @@ async function connectCdpMp(options = {}) {
   async function pressEnter() {
     await sendRenderInput('Input.dispatchKeyEvent', {
       type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-    });
-    await sendRenderInput('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' });
+    }, 'enter.key_down');
+    await sendRenderInput('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', text: '\r' }, 'enter.char');
     await sendRenderInput('Input.dispatchKeyEvent', {
       type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-    });
+    }, 'enter.key_up');
     return { ok: true, delivery: 'acknowledged' };
   }
 
@@ -850,7 +895,7 @@ async function connectCdpMp(options = {}) {
     reLaunch: (url) => invokeNav('reLaunch', url),
     navigateBack: () => invokeNav('navigateBack'),
     pageScrollTo: async (top) => {
-      const applied = await evalRender(scrollToExpr(top));
+      const applied = await evalRenderCommit(scrollToExpr(top), 'page.scroll_to', { top });
       if (applied === false) throw new Error(`页面滚动到 ${top} 失败`);
     },
     // CDP 坐标范式专属能力（cdp-tools 使用）

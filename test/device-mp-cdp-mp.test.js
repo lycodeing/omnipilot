@@ -797,3 +797,117 @@ test('逻辑层导航超时 unknown：不重放，返回 ACTION_COMMIT_UNCERTAIN
   assert.equal(navAttempts, 1, 'unknown 提交不得重放导航');
   await mp.disconnect();
 });
+
+// 渲染层写命令/写脚本的提交语义：unknown 不重放（可能已送达），not_sent 才重连重试。
+function failRenderOnce(harness, match, { code = 'CDP_COMMAND_TIMEOUT', delivery = 'unknown' } = {}) {
+  const originalCreate = harness.options.createCdpClient;
+  const stats = { attempts: 0 };
+  harness.options.createCdpClient = async (options) => {
+    const client = await originalCreate(options);
+    if (options.targetId !== 'render-1') return client;
+    const send = client.send.bind(client);
+    client.send = async (method, params = {}) => {
+      if (match(method, params) && ++stats.attempts === 1) {
+        throw transportError(code, delivery, method);
+      }
+      return send(method, params);
+    };
+    return client;
+  };
+  return stats;
+}
+
+test('渲染层输入 insertText 投递未知：不重放，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(harness, (method) => method === 'Input.insertText');
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.typeXY(1, 1, '秘密文本', { clear: false }),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN'
+      && error.phase === 'input.insert_text'
+      && error.delivery === 'unknown'
+      && error.retryable === false,
+  );
+  assert.equal(stats.attempts, 1, 'unknown 后不得重发 insertText');
+  await mp.disconnect();
+});
+
+test('渲染层输入 insertText 确认未发出（not_sent）：重连后重试一次并成功', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(
+    harness,
+    (method) => method === 'Input.insertText',
+    { code: 'CDP_SEND_FAILED', delivery: 'not_sent' },
+  );
+  const mp = await connectCdpMp(harness.options);
+  assert.deepEqual(await mp.typeXY(1, 1, '重试文本', { clear: false }), { ok: true, delivery: 'acknowledged' });
+  assert.equal(stats.attempts, 2, 'not_sent 重连后应重试一次');
+  await mp.disconnect();
+});
+
+test('渲染层清空按键投递未知：不重放，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(
+    harness,
+    (method, params) => method === 'Input.dispatchKeyEvent' && params.key === 'a' && params.type === 'keyDown',
+  );
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.typeXY(1, 1, '文本', { clear: true }),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN' && error.phase === 'input.select_all_down',
+  );
+  assert.equal(stats.attempts, 1, 'unknown 后不得重发清空按键');
+  await mp.disconnect();
+});
+
+test('渲染层回车投递未知：不重放，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(
+    harness,
+    (method, params) => method === 'Input.dispatchKeyEvent' && params.key === 'Enter' && params.type === 'rawKeyDown',
+  );
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.pressEnter(),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN' && error.phase === 'enter.key_down',
+  );
+  assert.equal(stats.attempts, 1, 'unknown 后不得重发回车');
+  await mp.disconnect();
+});
+
+test('渲染层合成点击投递未知：不补发 IDE click（防二次点击）', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(
+    harness,
+    (method, params) => method === 'Runtime.evaluate'
+      && String(params.expression).includes('touchstart')
+      && String(params.expression).includes('TouchEvent'),
+  );
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.tapXY(1, 1),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN' && error.phase === 'touch.tap',
+  );
+  assert.equal(stats.attempts, 1, '合成触摸脚本 unknown 不得重放');
+  assert.equal(
+    harness.ideEvents.filter((event) => event.type === 'mousePressed').length,
+    0,
+    '合成点击 unknown 后不得继续发 IDE click',
+  );
+  await mp.disconnect();
+});
+
+test('渲染层合成滑动投递未知：不重放，抛 ACTION_COMMIT_UNCERTAIN', async () => {
+  const harness = createHarness();
+  const stats = failRenderOnce(
+    harness,
+    (method, params) => method === 'Runtime.evaluate' && String(params.expression).includes('mkTouch'),
+  );
+  const mp = await connectCdpMp(harness.options);
+  await assert.rejects(
+    mp.swipeXY(10, 10, 100),
+    (error) => error.code === 'ACTION_COMMIT_UNCERTAIN' && error.phase === 'swipe.touch',
+  );
+  assert.equal(stats.attempts, 1, '合成滑动脚本 unknown 不得重放');
+  await mp.disconnect();
+});
