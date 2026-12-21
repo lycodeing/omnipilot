@@ -760,8 +760,9 @@ async function waitForWithVlmFallback({ stepText, device, session, timeoutMs, fo
  * 构建 aiAssert 的判定输入：当前屏压缩图（省一轮 screen 往返）+ 前台包名系统事实
  * （截图无法表达"前台是哪个包"，不注入会诱导模型调工具核实导致无文本输出）+
  * 数据集事实（文本引用数据集时注入行数与样本，不再让模型凭截图猜测）。
- * 任一采集失败都不阻断断言（回退旧屏幕口径模板）。
- * @returns {Promise<{ promptImages: Array, assertShotBuffer: Buffer | null, promptText: string, datasetFacts: * }>}
+ * 判定输入必须先取得当前屏幕截图：截图/压缩失败直接抛错，断言不得无图判定。
+ * 前台/数据集事实采集失败仍不阻断（缺失只少辅助信息，不影响截图主证据）。
+ * @returns {Promise<{ promptImages: Array, assertShotBuffer: Buffer, promptText: string, datasetFacts: * }>}
  */
 async function buildAssertInputs({ stepText, device, ctx }) {
   let promptImages = [];
@@ -777,10 +778,14 @@ async function buildAssertInputs({ stepText, device, ctx }) {
   try {
     const { compressForDual } = await import('../image/png.js');
     const rawShot = await device.screencap();
+    if (!rawShot?.buffer?.length) throw new Error('screencap 未返回截图数据');
     const dual = await compressForDual(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY }); // 一次缩放出两份
     assertShotBuffer = dual.png.buffer;
     promptImages = [{ type: 'image', data: dual.best.buffer.toString('base64'), mimeType: dual.best.mimeType }];
-  } catch { /* 截图/压缩失败：保持无图（与 captureCompressedScreen 吞错返回 null 同口径） */ }
+  } catch (error) {
+    // 断言必须基于当前屏幕截图判定：无图时模型只能凭文本/系统事实猜测，结论不可信。
+    throw new Error(`断言判定必须先取得当前屏幕截图：截图/压缩失败（${error?.message ?? error}）`);
+  }
   try {
     const foreground = await device.foreground();
     if (foreground?.package) {
@@ -997,13 +1002,14 @@ async function nudgeAssertAnswer({ answer, stepText, device, session, ctx, foldF
   if (!currentAnswer && ctx.chat) {
     // 会话催答耗尽仍空（长上下文空响应）：无状态单发 chat 兜底判定
     nudges++; // 兜底也是一次催答，计入轮数
+    const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
+    // 兜底判定同样必须基于当前屏幕截图：拿不到图就不发起判断（抛错由步骤层以 error 收口）。
+    if (!fallbackShot) throw new Error('断言判定必须先取得当前屏幕截图：chat 兜底截图失败');
     try {
-      const fallbackShot = await captureCompressedScreen(device, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY });
-      const fallbackImages = fallbackShot ? [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] : [];
       currentAnswer = await ctx.chat(
         `【断言】${stepText}
 只依据随附截图判断。只输出一行 JSON：{"passed": true/false, "reason": "不超过30字"}`,
-        { images: fallbackImages },
+        { images: [{ data: fallbackShot.data, mimeType: fallbackShot.mimeType }] },
       );
     } catch { /* 兜底失败维持无输出 */ }
   }

@@ -905,6 +905,69 @@ test('aiAssert 图：判定输入/催答/chat 兜底统一 900 上限 PNG（行�
   }
 });
 
+// 断言必须基于当前屏幕截图判定：拿不到截图直接报错（步骤 error），不得无图让模型凭文本猜。
+test('aiAssert：截图失败 → 步骤 error 且不发起模型判定（不得无图断言）', async (t) => {
+  for (const screencap of [
+    async () => { throw new Error('CDP 截图超时'); },
+    async () => ({ buffer: Buffer.alloc(0), size: { w: 64, h: 128 } }),
+  ]) {
+    const device = fakeDevice({ screencap });
+    const caseObj = { name: 'assert-shot-fail', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+    const { ctx, recorder, gov, toolMap } = setup(t, { device, caseObj });
+    const session = recordingSession({ answers: ['{"passed": true, "reason": "热榜可见"}'] });
+    const origError = console.error;
+    const errors = [];
+    console.error = (...args) => { errors.push(args.join(' ')); };
+    let status;
+    try {
+      ({ status } = await runCase(session, recorder, ctx, gov, toolMap, caseObj));
+    } finally {
+      console.error = origError;
+    }
+    assert.equal(status, 'error', '截图失败必须报错，不能无图判定为通过');
+    assert.equal(session.calls.length, 0, '拿不到截图不得发起断言判定');
+    assert.equal(ctx.assertions.length, 0, '无截图不得写入断言结论');
+    const doc = await recorder.finish('error');
+    const step = doc.steps.find((s) => s.type === 'aiAssert');
+    assert.equal(step?.result, 'error');
+    assert.match(step?.error ?? '', /断言判定必须先取得当前屏幕截图/);
+    assert.match(errors.join('\n'), /断言判定必须先取得当前屏幕截图/);
+  }
+});
+
+// 会话催答耗尽后的无状态 chat 兜底同样必须附截图，拿不到图不得发起无图判定。
+test('aiAssert：会话催答耗尽后 chat 兜底截图失败 → 报错，不无图让 chat 判定', async (t) => {
+  let caps = 0;
+  const device = fakeDevice({
+    screencap: async () => {
+      caps++;
+      if (caps > 1) throw new Error('兜底截图失败');
+      return { buffer: makeTestPng(64, 128, [128, 128, 128]), size: { w: 64, h: 128 } };
+    },
+  });
+  const caseObj = { name: 'assert-fallback-shot-fail', steps: [{ type: 'aiAssert', text: '页面显示热榜' }] };
+  const { ctx, recorder, gov, toolMap } = setup(t, { device, caseObj });
+  const session = recordingSession({ answers: [] }); // 全程空响应 → 会话催答耗尽走 chat 兜底
+  const chatCalls = [];
+  ctx.chat = async (text, opts) => { chatCalls.push({ text, images: opts?.images ?? [] }); return '{"passed": true, "reason": "可见"}'; };
+  const origError = console.error;
+  const errors = [];
+  console.error = (...args) => { errors.push(args.join(' ')); };
+  let status;
+  try {
+    ({ status } = await runCase(session, recorder, ctx, gov, toolMap, caseObj));
+  } finally {
+    console.error = origError;
+  }
+  assert.equal(status, 'error', 'chat 兜底拿不到截图必须报错，不能无图判定为通过');
+  assert.equal(chatCalls.length, 0, '拿不到截图不得发起 chat 兜底判定');
+  const doc = await recorder.finish('error');
+  const step = doc.steps.find((s) => s.type === 'aiAssert');
+  assert.equal(step?.result, 'error');
+  assert.match(step?.error ?? '', /chat 兜底截图失败/);
+  assert.match(errors.join('\n'), /chat 兜底截图失败/);
+});
+
 // —— 模型耗时的记账窗口 ——
 // aiAssert 此前等模型判定完成才 startStep，中间只包住同步的判定文本解析：真实运行里一次
 // 3.8 秒的断言在 run.json 里记 1ms，报告耗时分析的「模型往返」因此恒为 0。记账步必须在
