@@ -31,11 +31,11 @@
 | **Android** | `screencap` + uiautomator2 / legacy dump 双通道 | `input tap/swipe/text`、`am` / `monkey` | 可用 |
 | **Web** | 页面截图 + a11y / DOM 树（Playwright，Chromium） | `mouse.click/wheel`、`keyboard.insertText` | 可用 |
 | **微信小程序** | CDP 渲染层 DOM 树 + 逻辑层页面状态 + CSS 视口截图 | 渲染层合成触摸（tap / swipe）+ 输入桥、页面路径导航 | 开发中 |
-| **WMPF**（PC 微信小程序） | CDP 渲染层 DOM 树（iframe 内）+ CSS 视口截图 | 渲染层合成 TouchEvent（tap / swipe）+ `Input.insertText` | 开发中 |
+| **WMPF**（PC 微信小程序） | CDP 渲染层 DOM 树（iframe 内）+ CSS 视口截图 | 渲染层合成 TouchEvent（tap / swipe）+ `Input.insertText` | 可用 |
 | **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 规划中 |
 | **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 规划中 |
 
-> 状态说明：**可用** 表示有公开示例与端到端验证；**开发中** 表示核心链路已接入，尚无独立回归矩阵、未纳入 CI 真机回归；**规划中** 表示仅有设计。
+> 状态说明：**可用** 表示核心链路已实现并完成端到端验证；**开发中** 表示核心链路已接入，端到端稳定性尚待验证；**规划中** 表示仅有设计。各平台的依赖与能力边界见[能力边界](#能力边界)。
 
 ## 安装
 
