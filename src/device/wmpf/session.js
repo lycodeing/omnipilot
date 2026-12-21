@@ -107,6 +107,9 @@ export async function createWmpfSession({
             uncertain.delivery = delivery;
             throw uncertain;
           }
+          // 重连重试前主动断开失效连接：超时/断连错误意味着当前连接不可用，不 close 的话
+          // ensure() 会因 cdp.closed=false 直接复用同一条连接，重试形同虚设。
+          try { cdp?.close(); } catch { /* 已关闭 */ }
           log.warn(`[warn] WMPF CDP ${error.code}（${method}），重连后重试一次`);
           continue;
         }

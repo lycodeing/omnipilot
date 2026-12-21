@@ -518,3 +518,81 @@ test('input：默认 clear=true 先全选 + Backspace 清空再插入；clear=fa
   assert.equal(appended.ok, true);
   assert.deepEqual(sends.map((call) => call.method), ['Input.insertText'], 'clear=false 不得发送清空键盘事件');
 });
+
+test('input：密码框回读按等长掩码返回，明文不进入结果', async () => {
+  const secret = 'secret123';
+  const session = {
+    send: async () => ({}),
+    evaluate: async () => JSON.stringify({ tag: 'INPUT', value: secret, password: true }),
+  };
+  const input = createInput({ session, touch: { cdpTouchTap: async () => ({ ok: true }) }, markDirty: () => {} });
+  const result = await input.inputText([0, 0, 10, 10], secret);
+  assert.equal(result.ok, true);
+  assert.equal(result.readBack, '•'.repeat(secret.length), '密码回读应按输入长度掩码');
+  assert.ok(!String(result.error ?? '').includes(secret), '错误信息不得带明文');
+  assert.ok(!result.readBack.includes(secret), 'readBack 不得带明文');
+});
+
+test('input：密码框回读不一致时同样掩码且 ok=false', async () => {
+  let evaluateCalls = 0;
+  const session = {
+    send: async () => ({}),
+    evaluate: async () => {
+      evaluateCalls++;
+      return JSON.stringify(evaluateCalls === 1
+        ? { tag: 'INPUT', value: 'wrong', password: true }
+        : { ok: true, value: 'wrong' });
+    },
+  };
+  const input = createInput({ session, touch: { cdpTouchTap: async () => ({ ok: true }) }, markDirty: () => {} });
+  const result = await input.inputText([0, 0, 10, 10], 'secret123');
+  assert.equal(result.ok, false);
+  assert.equal(result.readBack, '•••••');
+  assert.ok(!result.error.includes('wrong') && !result.error.includes('secret123'), '错误信息不得暴露明文');
+});
+
+test('waitForElement/waitForAnyElement：超时保留最后一次读取错误（不吞成 null）', async () => {
+  const cdp = fakeCdp();
+  const originalSend = cdp.send.bind(cdp);
+  cdp.send = async (method, params) => {
+    if (method === 'Runtime.evaluate' && String(params.expression).includes('#page_stack')) {
+      throw new Error('转场中 DOM 未就绪');
+    }
+    return originalSend(method, params);
+  };
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  const single = await device.waitForElement('text=我的', { timeoutMs: 5, intervalMs: 1 });
+  assert.equal(single.appeared, false);
+  assert.equal(single.error, '转场中 DOM 未就绪');
+  const any = await device.waitForAnyElement(['text=我的', 'text=订单'], { timeoutMs: 5, intervalMs: 1 });
+  assert.equal(any.appeared, false);
+  assert.equal(any.error, '转场中 DOM 未就绪');
+  await device.close();
+});
+
+test('scroll：distancePct 过大时拖拽终点钳制在视口内', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  await device.scroll('down', { max: 1, distancePct: 100, stopWhenNoChange: false });
+  const swipeScript = cdp.evaluations.find((expr) => expr.includes('const ex = ') && expr.includes('touchstart'));
+  assert.ok(swipeScript, '应发出渲染层拖拽脚本');
+  assert.match(swipeScript, /const ex = 204 - ox, ey = 0 - oy;/, '视口 408x774 下起点 y=619、位移 774，终点应钳到 0');
+  await device.close();
+});
+
+test('只读命令超时：调用方未手动断开时也能自动重连重试', async () => {
+  let evaluateAttempts = 0;
+  const { FakeWebSocket, sockets } = createFakeWebSocket({
+    onSend: ({ message, respond }) => {
+      if (message.method !== 'Runtime.evaluate') return false;
+      evaluateAttempts++;
+      if (evaluateAttempts > 1) respond({ result: { result: { value: '42' } } });
+      return true; // 首次超时
+    },
+  });
+  const session = await makeSocketSession(FakeWebSocket, { connectionOptions: { commandTimeoutMs: 25 } });
+  assert.equal(await session.evaluate('1 + 41', { timeoutMs: 25 }), '42');
+  assert.equal(sockets.length, 2, '超时后会话应主动断开旧连接并重连');
+  assert.equal(evaluateAttempts, 2);
+  session.close();
+});

@@ -134,7 +134,9 @@ export async function createDevice({
     const deltaY = Math.max(1, Math.round(size.h * fraction));
     const x = Math.floor(size.w / 2);
     const y1 = normalized === 'down' ? Math.floor(size.h * 0.8) : Math.floor(size.h * 0.2);
-    const y2 = normalized === 'down' ? y1 - deltaY : y1 + deltaY;
+    const rawY2 = normalized === 'down' ? y1 - deltaY : y1 + deltaY;
+    // 钳到视口内：distancePct 过大时终点会越界（负坐标/超出屏高），合成拖拽落点不可靠。
+    const y2 = Math.max(0, Math.min(Math.max(0, size.h - 1), rawY2));
     let scrolls = 0;
     let changed = false;
     let error = null;
@@ -211,23 +213,26 @@ export async function createDevice({
   async function waitForElement(selector, { timeoutMs = DEFAULT_WAIT_TIMEOUT_MS, intervalMs = DEFAULT_POLL_INTERVAL_MS } = {}) {
     const deadline = now() + timeoutMs;
     let dumps = 0;
+    let lastError = null;
     while (now() < deadline) {
       try {
         const found = await findElement(selector);
         dumps += found.dumps;
+        lastError = null;
         if (found.matched) return { appeared: true, dumps, matched: found.matched, inWebView: false, error: null };
       } catch (error) {
-        if (now() >= deadline) return { appeared: false, dumps, matched: null, inWebView: false, error: errorMessage(error) };
+        lastError = errorMessage(error);
       }
       await sleep(intervalMs);
     }
-    return { appeared: false, dumps, matched: null, inWebView: false, error: null };
+    return { appeared: false, dumps, matched: null, inWebView: false, error: lastError };
   }
 
   async function waitForAnyElement(selectors, { timeoutMs = DEFAULT_WAIT_TIMEOUT_MS, intervalMs = DEFAULT_POLL_INTERVAL_MS } = {}) {
     const list = (Array.isArray(selectors) ? selectors : [selectors]).filter(Boolean);
     const deadline = now() + timeoutMs;
     let dumps = 0;
+    let lastError = null;
     while (now() < deadline) {
       try {
         const tree = await dumpTree({ fresh: true });
@@ -237,10 +242,11 @@ export async function createDevice({
           const matched = await findVisibleMatch(flat, selector);
           if (matched) return { appeared: true, dumps, matched, selector, inWebView: false, error: null };
         }
-      } catch { /* 转场期间继续轮询 */ }
+        lastError = null;
+      } catch (error) { lastError = errorMessage(error); /* 转场期间继续轮询 */ }
       await sleep(intervalMs);
     }
-    return { appeared: false, dumps, matched: null, inWebView: false, error: null };
+    return { appeared: false, dumps, matched: null, inWebView: false, error: lastError };
   }
 
   async function assertNoCrash(expectedPackage) {

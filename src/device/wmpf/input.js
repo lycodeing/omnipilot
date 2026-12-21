@@ -22,7 +22,7 @@ const HOME_RENDER_SETTLE_MS = 300;
 export function createInput({ session, touch, markDirty, homePath = null }) {
   async function readActiveInputValue() {
     const raw = await session.evaluate(buildActiveElementExpression());
-    return raw ? JSON.parse(raw) : { tag: '', value: null };
+    return raw ? JSON.parse(raw) : { tag: '', value: null, password: false };
   }
 
   // 输入前清空：渲染层全选 + Backspace（对齐 miniprogram typeXY 的 clear 实现）。
@@ -54,15 +54,21 @@ export function createInput({ session, touch, markDirty, homePath = null }) {
       if (clear) await clearActiveInput();
       await session.send('Input.insertText', { text: value });
       await sleep(INSERT_SETTLE_MS);
-      let readBack = (await readActiveInputValue()).value;
-      if (readBack !== value) {
+      const readInfo = await readActiveInputValue();
+      const isPassword = readInfo.password === true;
+      let rawValue = readInfo.value;
+      if (rawValue !== value) {
         // 兜底：直接给聚焦元素赋 value 并派发 input（wx-input 的内层 input 也能收到）
         const fallback = await session.evaluate(buildFillValueExpression(value));
         const fallbackResult = fallback ? JSON.parse(fallback) : null;
-        readBack = fallbackResult ? fallbackResult.value : null;
+        rawValue = fallbackResult ? fallbackResult.value : null;
       }
-      if (readBack != null && readBack !== value) {
-        return { ok: false, readBack, error: `输入回读不一致: ${readBack} != ${value}` };
+      // 密码框回读按等长掩码返回（对齐 Android/Web/miniprogram）：工具层会把 readBack 交给模型，
+      // 不能把密码明文带进会话上下文/报告。
+      const readBack = rawValue == null ? null : (isPassword ? '•'.repeat(String(rawValue).length) : rawValue);
+      if (rawValue != null && rawValue !== value) {
+        const expected = isPassword ? '•'.repeat(value.length) : value;
+        return { ok: false, readBack, error: `输入回读不一致: ${readBack} != ${expected}` };
       }
       markDirty();
       return { ok: true, readBack, error: null };

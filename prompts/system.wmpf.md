@@ -23,7 +23,7 @@
 - `tap`/`swipe` 由引擎在渲染层合成 TouchEvent；`assert_no_crash` 的 expectedPackage 传小程序 AppID（wx 开头）。
 - 画面变化判定使用树 hash（`screen_diff`），不使用截图字节 hash。
 - 转场或 target 重建期间取树可能失败；先 `wait_idle` 或 `wait_element`，不要重复盲点。
-- `input` 走渲染层 `Input.insertText` 并回读 activeElement 的 value；不一致即失败。
+- `input` 走渲染层 `Input.insertText` 并回读 activeElement 的 value；不一致即失败。默认先全选清空输入框再输入（`clear:false` 时追加在原值后）。
 
 ## 能力边界
 

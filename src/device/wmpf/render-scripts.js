@@ -114,14 +114,14 @@ export function buildSwipeScript({ from, to, steps, stepMs }) {
   })()`;
 }
 
-// 活动 frame 的聚焦元素读数（输入回读用）。
+// 活动 frame 的聚焦元素读数（输入回读用）。password 标记供 Node 侧脱敏回读值（凭据不落明文）。
 export function buildActiveElementExpression() {
   return `JSON.stringify((() => {
     ${ACTIVE_FRAME_SNIPPET}
     const active = __activeFrame();
-    if (!active || !active.doc.activeElement) return { tag: '', value: null };
+    if (!active || !active.doc.activeElement) return { tag: '', value: null, password: false };
     const el = active.doc.activeElement;
-    return { tag: el.tagName || '', value: el.value ?? null };
+    return { tag: el.tagName || '', value: el.value ?? null, password: String(el.type ?? '').toLowerCase() === 'password' };
   })())`;
 }
 
