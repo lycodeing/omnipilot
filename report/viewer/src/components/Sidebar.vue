@@ -20,13 +20,17 @@ const groups = computed(() =>
   props.executions.map((exec, index) => {
     const tasks = exec && Array.isArray(exec.tasks) ? exec.tasks : []
     let finished = 0
-    let durationMs = 0
+    let stepDurationMs = 0
     for (const t of tasks) {
       if (!t) continue
       if (t.status === 'finished') finished++
       const d = Number(t.timing && t.timing.durationMs)
-      if (Number.isFinite(d) && d > 0) durationMs += d
+      if (Number.isFinite(d) && d > 0) stepDurationMs += d
     }
+    // 分组耗时优先用 run 真实总时长（useDump 从 dump.durationMs 挂到 execution），
+    // 缺省才退回步骤耗时之和——与顶部导航/总览标题口径一致。
+    const runDurationMs = Number(exec && exec.durationMs)
+    const durationMs = Number.isFinite(runDurationMs) && runDurationMs > 0 ? runDurationMs : stepDurationMs
     return { index, exec, tasks, finished, failed: tasks.length - finished, durationMs }
   })
 )

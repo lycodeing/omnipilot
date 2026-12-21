@@ -143,7 +143,7 @@ assertions 项的 `screenshotId/evidenceSource/nudges` 为**可选扩展字段**
 ```jsonc
 "caseSnapshot": {
   "source": "cases/s1-hotlist.yaml",   // caseObj.source（文件路径；do/纯文本形态为 'inline'）
-  "sha": "a1b2c3d4e5",                 // steps[] 的内容指纹：stableJson + sha1 前 10 位
+  "sha": "a1b2c3d4e5",                 // steps[] 的内容指纹：stableJson + sha256 前 10 位
   "stepCount": 5,
   "steps": [ { "type": "aiTap", "text": "热榜" } ]   // 解析后的步骤快照（深拷贝，与运行期解耦）
 }

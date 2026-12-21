@@ -53,6 +53,18 @@ test('parseReportDocument：modelStats 有值则进 meta，缺省为 null', () =
   assert.equal(legacy.meta.modelStats, null)
 })
 
+test('parseReportDocument：多个 group 合并时总时长与模型总账跨组累加，组执行挂各自 run 时长', () => {
+  const r = parseReportDocument(makeDoc({
+    dumps: [
+      { groupId: 'g1', json: JSON.stringify({ groupName: 'A', durationMs: 1000, modelStats: { turns: 2, totalMs: 300, maxMs: 200 }, executions: [{ tasks: [] }] }) },
+      { groupId: 'g2', json: JSON.stringify({ groupName: 'B', durationMs: 2500, modelStats: { turns: 3, totalMs: 900, maxMs: 500 }, executions: [{ tasks: [] }] }) },
+    ],
+  }))
+  assert.equal(r.meta.durationMs, 3500, '多组总时长应累加，环图总量与标题口径一致')
+  assert.deepEqual(r.meta.modelStats, { turns: 5, totalMs: 1200, maxMs: 500 })
+  assert.deepEqual(r.executions.map((e) => e.durationMs), [1000, 2500], '每个 execution 携带自己所属 run 的时长')
+})
+
 test('parseReportDocument：同 group 去重保最新', () => {
   const doc = makeDoc({
     dumps: [
