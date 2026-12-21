@@ -18,7 +18,7 @@
 
 ## 输入与变化判定
 
-- `input` 通过原生 input/textarea 注入后回读 value；回读不一致即失败。密码框只比较长度并显示掩码，不读取或复述明文。
+- `input` 通过原生 input/textarea 注入后回读 value；回读不一致即失败。默认先清空再输入（`clear:false` 时追加）；密码框只比较长度并显示掩码，不读取或复述明文。
 - `assert_no_crash` 的 expectedPackage 只在明确知道目标页面路径（用例已写明或刚才 launch 过）时传；不确定就省略，只检查页面栈非空。不要根据页面名称猜路径（例如把个人中心猜成 pages/user/user）。
 - 同构 DOM 树重复 dump 的 hash 应稳定；画面变化判定使用 `screen_diff` 的树 hash，不使用截图字节 hash。
 - DOM 转场或 target 重建期间取树可能失败；先 `wait_idle` 或 `wait_element`，不要重复盲点。

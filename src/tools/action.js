@@ -6,6 +6,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { textResult } from './perception.js';
 import { assertSafePackage, assertSafeActivity } from '../device/android/package-guard.js';
 import { resolvePlatform } from '../platform/index.js';
+import { parseMiniprogramPagePath } from '../device/miniprogram/page-path.js';
 
 // —— 命名常量（原散落在各 execute 闭包里的魔法数字/字符串） ——
 
@@ -29,8 +30,6 @@ const LAUNCH_CLEAN_POPUP_MAX_ROUNDS = 3;
 const ANSWER_ROW_TITLE_MAX_LENGTH = 24;
 /** swipe from/to 可直接透传给设备层的屏幕区域名（无需语义定位） */
 const SWIPE_REGION_NAMES = ['bottom', 'top', 'left', 'right'];
-// 主包与分包页面路径都接受（分包形如 packageA/pages/foo/bar）。
-const MINIPROGRAM_PAGE_PATH_PATTERN = /^\/?(?:[A-Za-z0-9_-]+\/)*pages\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+(?:\?[A-Za-z0-9_%.=&+\/-]+)?$/;
 /** key 工具支持的系统按键名白名单 */
 const SUPPORTED_KEY_NAMES = ['back', 'home', 'enter', 'recent'];
 // web 门面键集（device/web/action.js key 实现）：back/enter + EDIT_KEYS 扩展键；
@@ -376,9 +375,7 @@ async function runSelectorAnswerMode(ctx, params) {
 function validateLaunchAppId(appId, platform = null) {
   const trimmedId = String(appId ?? '').trim();
   if (platform?.name === 'miniprogram') {
-    return MINIPROGRAM_PAGE_PATH_PATTERN.test(trimmedId)
-      ? null
-      : `非法小程序页面路径: ${trimmedId}（应为 pages/<目录>/<页面>，可带安全查询串）`;
+    return parseMiniprogramPagePath(trimmedId).error ?? null;
   }
   const [packageName, activityName] = trimmedId.split('/');
   try {
@@ -429,6 +426,7 @@ export function buildActionTools(ctx) {
   // 平台包（缺省 android，与 createRunContext 同口径）：launch/terminate 目标校验按平台分支
   const platform = ctx.platform ?? resolvePlatform('android');
   const isWeb = platform.name === 'web';
+  const isMiniprogram = platform.name === 'miniprogram';
   // 带缓存的定位（§1.5）：由 buildTools 注入共享实例；动作工具不再直连 device.locate（绕过缓存）
   const locateWithCache = ctx.locateWithCache ?? ((target) => device.locate(target));
 
@@ -655,9 +653,11 @@ export function buildActionTools(ctx) {
     label: 'key',
     description: isWeb
       ? '按键：back（历史后退）/ enter / tab / delete / menu。home/recent 无对应物（ok=false 附原因，属预期）。'
-      : '按系统键：back / home / enter / recent。',
+      : isMiniprogram
+        ? '按键：back（返回上一页）/ enter（输入框回车确认）。home/recent 不支持（ok=false 附原因，属预期）。'
+        : '按系统键：back / home / enter / recent。',
     parameters: Type.Object({
-      name: Type.String({ description: isWeb ? 'back|enter|tab|delete|menu（home/recent 不支持）' : 'back|home|enter|recent' }),
+      name: Type.String({ description: isWeb ? 'back|enter|tab|delete|menu（home/recent 不支持）' : isMiniprogram ? 'back|enter（home/recent 不支持）' : 'back|home|enter|recent' }),
     }),
     execute: async (_id, params) => {
       // web 门面扩展键（EDIT_KEYS：tab/delete/menu 等）放行；android 保持原白名单。
@@ -679,10 +679,12 @@ export function buildActionTools(ctx) {
     label: 'launch',
     description: isWeb
       ? '打开 URL（http/https）。clean=true 时启动后自动清掉系统弹窗（web 无系统弹窗概念，此参数无效）。'
-      : '冷启动应用（包名或 包名/activity）。clean=true 时启动后自动清掉系统弹窗（权限/安装器）。',
+      : isMiniprogram
+        ? '打开或重置小程序页面。appId 为页面路径（例如 pages/home/home，可带安全查询串）；clean 参数在小程序无效。'
+        : '冷启动应用（包名或 包名/activity）。clean=true 时启动后自动清掉系统弹窗（权限/安装器）。',
     parameters: Type.Object({
       appId: Type.String(),
-      clean: Type.Optional(Type.Boolean({ description: '启动后自动清弹窗（detectDialog + dismissDialog 最多 3 轮）' })),
+      clean: Type.Optional(Type.Boolean({ description: isMiniprogram ? '小程序无系统弹窗，此参数无效' : '启动后自动清弹窗（detectDialog + dismissDialog 最多 3 轮）' })),
     }),
     execute: async (_id, params) => {
       // 目标白名单（第一道防线）：web URL 协议 / 小程序页面路径 / android 包名

@@ -291,6 +291,22 @@ describe('action tools', () => {
     const result = await launch.execute('id1', { appId: 'pages/home/home', clean: true }, undefined, undefined, {});
     assert.equal(getContent(result).ok, true);
     assert.deepEqual(calls, [['launch', 'pages/home/home']]);
+    const nested = await launch.execute('id1', { appId: 'packageA/foo/index' }, undefined, undefined, {});
+    assert.equal(getContent(nested).ok, true, '不含字面 pages/ 的分包路径应允许');
+    assert.deepEqual(calls.at(-1), ['launch', 'packageA/foo/index']);
+  });
+
+  test('小程序 key/launch 工具描述按平台对齐，不误导为 Android 语义', () => {
+    const ctx = makeCtx({ device: makeFakeDevice() });
+    ctx.platform = { name: 'miniprogram', systemDialogPackagePattern: null };
+    const tools = buildTools(ctx);
+    const key = tools.find((tool) => tool.name === 'key');
+    const launch = tools.find((tool) => tool.name === 'launch');
+    assert.match(key.description, /返回上一页/);
+    assert.match(key.description, /home\/recent 不支持/);
+    assert.doesNotMatch(key.description, /按系统键/);
+    assert.match(launch.description, /页面路径/);
+    assert.doesNotMatch(launch.description, /冷启动应用/);
   });
 
   test('小程序 launch：Android 包名和非法路径在触达设备前拦截', async () => {
