@@ -105,10 +105,11 @@ function hasCoordinateObject(value) {
 
 function hasAllowCoords(text) {
   for (const line of String(text ?? '').split('\n')) {
-    const trimmed = line.trim().toLowerCase();
-    if (!trimmed.startsWith('allowcoords')) continue;
+    const trimmed = line.trim();
     const colon = colonIndex(trimmed);
-    if (colon < 0) continue;
+    if (colon <= 0) continue;
+    // 键名必须精确为 allowCoords：allowCoordsX: true / allowCoordsExtra: true 不得误放行
+    if (trimmed.slice(0, colon).trim().toLowerCase() !== 'allowcoords') continue;
     const value = trimmed.slice(colon + 1).trim().replace(/^["']|["']$/g, '');
     if (value === 'true' || value === 'yes' || value === 'on' || value === '1') return true;
   }
@@ -131,7 +132,7 @@ function hasAdbInputCoords(line) {
   return false;
 }
 
-// 文本裸坐标对：两个 3 位以上整数，逗号/空格分隔，两侧不得紧邻数字或小数点
+// 文本裸坐标对：两个 3 位以上整数，逗号分隔（半角/全角，两侧可带空白），两侧不得紧邻数字或小数点
 function hasBarePixelPair(text) {
   const source = String(text);
   let i = 0;
@@ -149,7 +150,10 @@ function hasBarePixelPair(text) {
     if (end - i < 3 || source.charAt(end) === '.') { i = end; continue; }
     let k = end;
     while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
-    if (source.charAt(k) === ',' || source.charAt(k) === '，') k += 1;
+    // 必须显式逗号分隔：纯空格隔开的两个数字（如「订单 12345 67890」）不是坐标对
+    const sep = source.charAt(k);
+    if (sep !== ',' && sep !== '，') { i = end; continue; }
+    k += 1;
     while (k < source.length && (source.charAt(k) === ' ' || source.charAt(k) === '\t')) k += 1;
     if (source.charAt(k) === '-') k += 1;
     const secondStart = k;

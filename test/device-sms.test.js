@@ -15,3 +15,11 @@ test('parseSmsContent：空输出/错误输出 → 空数组', () => {
   assert.deepEqual(parseSmsContent(''), []);
   assert.deepEqual(parseSmsContent('SecurityException'), []);
 });
+
+test('parseSmsContent：Row 编号后是 Tab 也能正确解析', () => {
+  const msgs = parseSmsContent('Row: 0\taddress=10690000, body=验证码 654321, date=1750000000000');
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].address, '10690000');
+  assert.equal(msgs[0].body, '验证码 654321');
+  assert.equal(msgs[0].date, 1750000000000);
+});

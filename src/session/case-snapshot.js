@@ -6,7 +6,7 @@
 // 指纹口径：
 // - 只哈希解析后的 steps[]（不含 name/source/warnings）——用例改名、挪位置不该被判为内容变更，
 //   而注释/空行/缩进本就影响不了 steps[]，自然稳定。
-// - 用 stableJson 序列化后再 sha1 取前 10 位（与 plan-cache.js 的 planKey 同算法同长度），
+// - 用 stableJson 序列化后再 sha256 取前 10 位（长度与 plan-cache.js 的 planKey 一致），
 //   避免默认 JSON.stringify 因键插入顺序不同算出不同摘要。
 // - do/纯文本形态（caseFromText）没有文件原文，哈希解析后的 steps 让两种形态口径统一。
 
@@ -23,7 +23,7 @@ const SHA_LENGTH = 10;
  */
 export function caseSha(steps) {
   if (!Array.isArray(steps)) return '';
-  return createHash('sha1').update(stableJson(steps)).digest('hex').slice(0, SHA_LENGTH);
+  return createHash('sha256').update(stableJson(steps)).digest('hex').slice(0, SHA_LENGTH);
 }
 
 /**

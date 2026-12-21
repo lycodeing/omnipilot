@@ -12,18 +12,41 @@
 // 键序必须跨环境稳定：按 code unit 排序，不用 localeCompare。
 export const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+function isJsonOmitted(value) {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+}
+
+function toJsonValue(value) {
+  if (value && typeof value === 'object' && typeof value.toJSON === 'function') {
+    return value.toJSON();
+  }
+  return value;
+}
+
 /**
  * 键序稳定的序列化，保证同内容同哈希。
- * undefined 与函数值按 JSON.stringify 口径处理（对象内省略、数组内转 null）。
+ * undefined / 函数 / symbol 按 JSON.stringify 口径处理：对象内省略、数组内转 null；
+ * 序列化结果始终是合法 JSON。
  * @param {*} value 任意可序列化值
- * @returns {string} 稳定 JSON 串
+ * @returns {string|undefined} 稳定 JSON 串（顶层为 undefined/函数/symbol 时与 JSON.stringify 一样返回 undefined）
  */
 export function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort(compareCodeUnits)
-      .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
-      .join(',')}}`;
+  const normalized = toJsonValue(value);
+  if (isJsonOmitted(normalized)) return undefined;
+  if (Array.isArray(normalized)) {
+    return `[${normalized.map((item) => {
+      const inner = toJsonValue(item);
+      return isJsonOmitted(inner) ? 'null' : stableJson(inner);
+    }).join(',')}]`;
   }
-  return JSON.stringify(value);
+  if (normalized && typeof normalized === 'object') {
+    const parts = [];
+    for (const key of Object.keys(normalized).sort(compareCodeUnits)) {
+      const inner = toJsonValue(normalized[key]);
+      if (isJsonOmitted(inner)) continue;
+      parts.push(`${JSON.stringify(key)}:${stableJson(inner)}`);
+    }
+    return `{${parts.join(',')}}`;
+  }
+  return JSON.stringify(normalized);
 }

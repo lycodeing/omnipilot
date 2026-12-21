@@ -14,7 +14,7 @@ export function parseSmsContent(out) {
     while (digits < rest.length && rest.charAt(digits) >= '0' && rest.charAt(digits) <= '9') digits += 1;
     if (digits === 0) continue;
     let start = digits;
-    while (start < rest.length && (rest.charAt(start) === ' ' || rest.charAt(start) === '\\t')) start += 1;
+    while (start < rest.length && (rest.charAt(start) === ' ' || rest.charAt(start) === '\t')) start += 1;
     const payload = rest.slice(start);
     if (!payload) continue;
     const fields = {};

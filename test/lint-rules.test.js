@@ -37,6 +37,20 @@ describe('lint rules', () => {
     assert.ok(still.some((i) => i.rule === 'pixel-coords' && i.level === 'error'), '裸 adb 命令不受逃生口豁免');
   });
 
+  test('E1d pixel-coords：allowCoords 键名精确匹配，前缀相似的键不得放行', () => {
+    for (const key of ['allowCoordsX: true', 'allowCoordsExtra: true', 'allowCoords2: true']) {
+      const r = lintCaseText(`${key}\nsteps:\n  - tap: { x: 135, y: 2115 }`);
+      assert.ok(r.some((i) => i.rule === 'pixel-coords' && i.level === 'error'), `${key} 不得放行坐标步`);
+    }
+  });
+
+  test('E1e pixel-coords：空格分隔的数字不误报，逗号分隔的坐标对仍拦', () => {
+    const ok = lintCaseText('steps:\n  - ai: 订单 12345 67890 合计');
+    assert.equal(ok.filter((i) => i.rule === 'pixel-coords').length, 0, '空格分隔不是裸坐标对');
+    assert.ok(lintCaseText('steps:\n  - ai: 点击坐标 608, 820').some((i) => i.rule === 'pixel-coords'), '半角逗号带空格仍拦');
+    assert.ok(lintCaseText('steps:\n  - ai: 点击坐标 608，820').some((i) => i.rule === 'pixel-coords'), '全角逗号仍拦');
+  });
+
   // —— error 2：平台片段模式 ——
   test('E2 platform-fragment：顶层 android: / tasks:', () => {
     const r = lintCaseText('steps:\n  - ai: x\nandroid: 1\ntasks: []');

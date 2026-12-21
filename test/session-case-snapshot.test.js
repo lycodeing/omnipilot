@@ -3,7 +3,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { buildCaseSnapshot, caseSha } from '../src/session/case-snapshot.js';
+import { stableJson } from '../src/store/stable-json.js';
 import { parseCaseText, caseFromText } from '../src/session/case.js';
 
 const YAML = [
@@ -52,6 +54,12 @@ test('指纹敏感：步骤文本/参数/顺序变化则 sha 变', () => {
 
 test('指纹与键插入顺序无关（stableJson 保证）', () => {
   assert.equal(caseSha([{ type: 'aiTap', text: 'x' }]), caseSha([{ text: 'x', type: 'aiTap' }]));
+});
+
+test('指纹算法：stableJson + sha256 前 10 位', () => {
+  const steps = [{ type: 'aiTap', text: 'x' }];
+  const expected = createHash('sha256').update(stableJson(steps)).digest('hex').slice(0, 10);
+  assert.equal(caseSha(steps), expected);
 });
 
 test('用例改名不改变 sha（name/source 不参与指纹）', () => {
