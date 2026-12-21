@@ -65,18 +65,17 @@ export async function createDevice({
   });
 
   let closed = false;
-  let viewportCache = null;
   const vlmCache = new Map();
 
   const traversalScript = buildDomTraversalScript(maxNodes === undefined ? {} : { maxNodes });
 
+  // 视口每次从当前渲染 target 读取；页面切换或重连后视口可能变化，不能把旧页尺寸带入新页
+  // （与 miniprogram screenSize 同口径）。
   async function screenSize() {
-    if (viewportCache) return viewportCache;
     const raw = await session.evaluate(buildViewportExpression());
     const size = raw ? JSON.parse(raw) : null;
     if (!(size && size.w > 0 && size.h > 0)) throw new Error(`渲染层视口无效: ${raw}`);
-    viewportCache = { w: Math.round(size.w), h: Math.round(size.h) };
-    return viewportCache;
+    return { w: Math.round(size.w), h: Math.round(size.h) };
   }
 
   async function screencap() {
@@ -112,7 +111,7 @@ export async function createDevice({
   }
 
   function markDirty() { cache.markDirty(); }
-  function invalidateCache() { cache.invalidate(); }
+  function invalidateCache() { cache.invalidate(); vlmCache.clear(); }
   function cacheStats() { return cache.stats(); }
   function cachePeek() { return cache.peek(); }
 
@@ -304,6 +303,7 @@ export async function createDevice({
     serial: `${endpoint.host}:${endpoint.port}`,
     appId: appIdOf(session.target.url),
     targetId: session.targetId,
+    vlmCache, // 暴露 VLM 接地缓存：批量预取接地写入此 Map（键 tree.hash::target）
     screencap,
     screenSize,
     dumpTree,
