@@ -131,8 +131,9 @@ test('uia2：adb forward 必须走 host 侧通道（走 shell 会 exit 127 使�
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
+  let uia2 = null;
   try {
-    const uia2 = createUia2({ adb, serial, port: null, log: () => {}, readyPoll: { tries: 2, intervalMs: 1 } });
+    uia2 = createUia2({ adb, serial, port: null, log: () => {}, readyPoll: { tries: 2, intervalMs: 1 } });
     assert.equal(uia2.port, port, '派生端口应与内联公式一致（usedPorts 未被本用例污染）');
     assert.equal(await uia2.ensure(), true);
     assert.ok(
@@ -144,6 +145,7 @@ test('uia2：adb forward 必须走 host 侧通道（走 shell 会 exit 127 使�
       `forward 不得走设备 shell（会 exit 127），实际 shell 调用: ${JSON.stringify(shellCalls)}`,
     );
   } finally {
+    await uia2?.dispose();
     server.closeAllConnections?.();
     server.close();
   }
@@ -234,24 +236,25 @@ test('uia2：pidof 确认进程不存在 → 正常 startServer', async () => {
 // bind 失败 → 换下一端口重试；换端口也失败则 ensure false（绝不探测不明归属端口）。
 test('uia2：forward bind 失败 → 换端口重试并成功（不吞错防串台）', async () => {
   const serial = 'rebind-' + Date.now();
-  let h = 0;
-  for (const ch of serial) h = (h * 31 + ch.charCodeAt(0)) % 997;
-  const firstPort = 6790 + (h % 200);
-  const secondPort = firstPort >= 6989 ? 6790 : firstPort + 1;
   let hostCalls = 0;
   const adb = {
     shell: async () => '',
     host: async () => { hostCalls++; if (hostCalls === 1) throw new Error('bind: cannot rebind'); return ''; },
   };
   const server = http.createServer((req, res) => { res.writeHead(200); res.end('{"value":{"ready":true}}'); });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(secondPort, '127.0.0.1', resolve); });
+  // 先建实例拿到实际派生的首端口（同文件其它用例若占用槽位会线性探测），再按重绑规则在下一端口起 stub
+  let uia2 = null;
   try {
-    const uia2 = createUia2({ adb, serial, port: null, log: () => {}, readyPoll: { tries: 1, intervalMs: 1 } });
+    uia2 = createUia2({ adb, serial, port: null, log: () => {}, readyPoll: { tries: 1, intervalMs: 1 } });
+    const firstPort = uia2.port;
+    const secondPort = firstPort >= 6989 ? 6790 : firstPort + 1;
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(secondPort, '127.0.0.1', resolve); });
     const ok = await uia2.ensure();
     assert.equal(ok, true, '首端口 bind 失败换端口后应成功');
     assert.equal(hostCalls, 2, '应恰好尝试两个端口');
     assert.equal(uia2.port, secondPort, '应切换到重绑端口');
   } finally {
+    await uia2?.dispose();
     server.closeAllConnections?.();
     server.close();
   }
@@ -261,7 +264,11 @@ test('uia2：forward bind 失败 → 换端口重试并成功（不吞错防串�
 test('uia2：forward 全部失败 → ensure false（不探测不明归属端口）', async () => {
   const adb = { shell: async () => '', host: async () => { throw new Error('bind: fail'); } };
   const uia2 = createUia2({ adb, serial: 'rebind-fail-' + Date.now(), port: null, log: () => {}, readyPoll: { tries: 1, intervalMs: 1 } });
-  assert.equal(await uia2.ensure(), false);
+  try {
+    assert.equal(await uia2.ensure(), false);
+  } finally {
+    await uia2.dispose();
+  }
 });
 
 // 守护（Appium/openatx 同款）：waitForIdleTimeout=0 跳过 a11y
