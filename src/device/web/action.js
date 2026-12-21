@@ -5,6 +5,7 @@
 // 下一次读树（locate/read/assert）同时完成「确认上一步」与「定位当前元素」。
 
 import { resolvePoint } from '../point.js';
+import { realpathSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve as resolvePath } from 'node:path';
 
 /** 长按默认时长（毫秒），与 Android 门面同值 */
@@ -298,9 +299,10 @@ export function fileNameOf(filePath) {
 
 /**
  * 路径约束：filePath 来自模型/外部胶水层，等于「外部输入 → 本地文件读取」直连通道。
- * 未配置 allowRoots 时（默认）拒绝绝对路径，只允许相对当前工作目录（上传目录）；
- * 配置 allowRoots（数组，绝对目录）时，文件必须落在其中某个根内（resolve 后比较，
- * 阻断 .. 逃逸与符号链接外的路径拼接式穿越）。
+ * 未配置 allowRoots 时（默认）拒绝绝对路径，只允许相对当前工作目录（上传目录）的路径；
+ * 配置 allowRoots（数组，绝对目录）时，文件必须落在其中某个根内（字面 resolve 后比较，
+ * 阻断 .. 逃逸）。符号链接的真实路径由 upload.apply 的 realpath 校验兜底。
+ * 相对路径的基准：无 allowRoots 时为 cwd，有 allowRoots 时为 roots[0]。
  * @param {string} filePath 待上传路径
  * @param {string[]|null} allowRoots 允许的根目录列表（绝对路径）；null=只允许工作区内相对路径
  * @returns {{ok:boolean, resolved:string|null, error:string|null}}
@@ -333,6 +335,41 @@ export function constrainFilePath(filePath, allowRoots = null) {
 }
 
 /**
+ * 真实路径校验：constrainFilePath 只做字面 resolve，符号链接可以指向允许根之外。
+ * 上传前必须解析真实路径（realpath）并重新校验仍在允许根内（按真实根比较），
+ * 防止「根内符号链接 → 根外敏感文件」绕过 allowRoots。
+ * 目标必须已存在：不存在/不可读在此显式报错，不把失败拖到 setInputFiles 的内部文案。
+ * @param {{resolved:string}} constrained constrainFilePath 的结果
+ * @param {string[]|null} allowRoots 允许的根目录列表（原始配置）
+ * @returns {{ok:boolean, resolved:string|null, error:string|null}}
+ */
+function resolveRealUploadPath(constrained, allowRoots) {
+  const roots = Array.isArray(allowRoots) && allowRoots.length
+    ? allowRoots.map((r) => resolvePath(String(r)))
+    : [process.cwd()];
+  let realTarget;
+  try {
+    realTarget = realpathSync(constrained.resolved);
+  } catch (error) {
+    return { ok: false, resolved: null, error: `上传文件不存在或不可读（${constrained.resolved}）：${error?.code ?? error?.message ?? error}` };
+  }
+  let realRoots;
+  try {
+    realRoots = roots.map((root) => realpathSync(root));
+  } catch (error) {
+    return { ok: false, resolved: null, error: `上传允许目录不可读：${error?.message ?? error}` };
+  }
+  const inside = realRoots.some((root) => {
+    const rel = relative(root, realTarget);
+    return rel === '' ? false : !rel.startsWith('..') && !isAbsolute(rel);
+  });
+  if (!inside) {
+    return { ok: false, resolved: null, error: `上传路径不在允许目录内（符号链接解析后为 ${realTarget}）：${constrained.resolved}` };
+  }
+  return { ok: true, resolved: realTarget, error: null };
+}
+
+/**
  * upload.apply：把本地文件塞进页面的 input[type=file]（Playwright setInputFiles）。
  * 原生文件选择框是系统对话框，VLM 点不到，只能走 DOM 层。
  * 定位策略按顺序尝试：spec.css → spec.label（按可见标签文本找最近的含 file-input 容器）
@@ -352,7 +389,9 @@ export const upload = {
     // 路径约束先行：不合规直接拒绝，不发任何网络/文件读请求。
     const constrained = constrainFilePath(filePath, opts.allowRoots ?? null);
     if (!constrained.ok) return { ok: false, error: constrained.error, fileName: null };
-    const resolvedPath = constrained.resolved;
+    const real = resolveRealUploadPath(constrained, opts.allowRoots ?? null);
+    if (!real.ok) return { ok: false, error: real.error, fileName: null };
+    const resolvedPath = real.resolved;
     const fileName = fileNameOf(resolvedPath);
 
     // 1) 显式 CSS 选择器：命中多个控件时报歧义（strict），不静默取首个。

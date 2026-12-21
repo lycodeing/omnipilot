@@ -185,15 +185,21 @@ async function executeLocatedAction({ ctx, device, locateWithCache, toolName, ta
       : locate.error;
     return locateMiss(target, error, { ...missOptions, loc: locate });
   }
+  // 动作前先取基线树 hash：verifyEffect 比较的是「动作前 → 动作后」是否变化。
+  // 若在 performAction 之后才取基线，动作已生效时比较的是「动作后 → 等待后」，
+  // 画面静止会被误判成没生效而重定位再点一次（展开按钮二次点击反而收起）。
+  let effectBaselineHash = null;
+  if (verifyEffect) {
+    effectBaselineHash = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
+  }
   let deviceResult = await performAction(locate);
-  // 点击后效果校验（展开/收起类按钮）：树 hash 无变化说明点了没生效，重定位再点一次。
+  // 点击后效果校验（展开/收起类按钮）：树 hash 相对动作前无变化说明点了没生效，重定位再点一次。
   // 折叠侧边栏展开是后续所有菜单定位的前提，点了没反应会让后续步骤落到折叠态的拼接容器。
   if (verifyEffect && deviceResult?.ok !== false) {
     try {
-      const beforeHash = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
       await new Promise((resolve) => setTimeout(resolve, Number(verifyEffect.waitMs) || 1500));
       const afterHash = await device.dumpTree({ fresh: true }).then((t) => t.hash).catch(() => null);
-      if (beforeHash && afterHash && beforeHash === afterHash) {
+      if (effectBaselineHash && afterHash && effectBaselineHash === afterHash) {
         // 树没变：重定位（强制 fresh）再点一次
         device.invalidateCache?.();
         const again = await locateWithCache(target, { vlm: null });

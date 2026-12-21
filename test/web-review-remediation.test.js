@@ -5,6 +5,9 @@
 // 全部无浏览器（假 page / 假 device）；覆盖评审指出的每一条阻塞项。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { mapAriaNode } from '../src/device/web/tree.js';
 import { matchNodeSelector, findByExactText, findByContains } from '../src/device/locate.js';
@@ -83,6 +86,14 @@ test('upload：路径约束——默认拒绝绝对路径，allowRoots 内放行
   assert.equal(allow.ok, false, '根目录本身不算文件（relative=""）');
 });
 
+/** 真实临时上传目录与文件（upload.apply 会做 realpath 校验，文件必须真实存在） */
+function makeUploadFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'omnipilot-upload-'));
+  const file = join(dir, 'a.png');
+  writeFileSync(file, 'fake-png');
+  return { dir, file };
+}
+
 /** 记录 setInputFiles 调用的假 page：locator 按 selector 返回计数与行为 */
 function makeUploadPage({ cssCount = 0, fileInputTotal = 1, labelMatches = 0 } = {}) {
   const calls = [];
@@ -103,36 +114,74 @@ function makeUploadPage({ cssCount = 0, fileInputTotal = 1, labelMatches = 0 } =
   return { page, calls };
 }
 
-test('upload：CSS 命中多个控件 → 报歧义，不静默取首个', async () => {
+test('upload：CSS 命中多个控件 → 报歧义，不静默取首个', async (t) => {
+  const { dir, file } = makeUploadFixture();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { page, calls } = makeUploadPage({ cssCount: 3, fileInputTotal: 3 });
-  const r = await upload.apply({ css: '.files' }, 'tmp/a.png', page, { allowRoots: [process.cwd()] });
+  const r = await upload.apply({ css: '.files' }, file, page, { allowRoots: [dir] });
   assert.equal(r.ok, false);
   assert.match(r.error, /命中 3 个文件控件/);
   assert.equal(calls.length, 0, '歧义时不得调用 setInputFiles');
 });
 
-test('upload：label 命中多个控件 → 报歧义', async () => {
+test('upload：label 命中多个控件 → 报歧义', async (t) => {
+  const { dir, file } = makeUploadFixture();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { page, calls } = makeUploadPage({ labelMatches: 2, fileInputTotal: 2 });
-  const r = await upload.apply({ label: '身份证' }, 'tmp/a.png', page, { allowRoots: [process.cwd()] });
+  const r = await upload.apply({ label: '身份证' }, file, page, { allowRoots: [dir] });
   assert.equal(r.ok, false);
   assert.match(r.error, /标签 "身份证" 命中 2 个/);
   assert.equal(calls.length, 0);
 });
 
-test('upload：兜底路径页面有多个 file input → 报歧义而非盲传第一个', async () => {
+test('upload：兜底路径页面有多个 file input → 报歧义而非盲传第一个', async (t) => {
+  const { dir, file } = makeUploadFixture();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { page, calls } = makeUploadPage({ fileInputTotal: 2 });
-  const r = await upload.apply({}, 'tmp/a.png', page, { allowRoots: [process.cwd()] });
+  const r = await upload.apply({}, file, page, { allowRoots: [dir] });
   assert.equal(r.ok, false);
   assert.match(r.error, /页面有 2 个文件控件/);
   assert.equal(calls.length, 0);
 });
 
-test('upload：兜底路径恰有 1 个 file input → 正常上传、fileName 正确', async () => {
+test('upload：兜底路径恰有 1 个 file input → 正常上传、fileName 正确', async (t) => {
+  const { dir, file } = makeUploadFixture();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { page, calls } = makeUploadPage({ fileInputTotal: 1 });
-  const r = await upload.apply({}, 'tmp/a.png', page, { allowRoots: [process.cwd()] });
+  // 相对路径按 allowRoots[0] 解析
+  const r = await upload.apply({}, 'a.png', page, { allowRoots: [dir] });
   assert.equal(r.ok, true);
   assert.equal(r.fileName, 'a.png');
   assert.equal(calls.at(-1)[0], 'setInputFiles');
+  assert.equal(calls.at(-1)[2], realpathSync(file));
+});
+
+test('upload：根内符号链接指向根外文件 → realpath 校验拒绝（不调 setInputFiles）', async (t) => {
+  const { dir } = makeUploadFixture();
+  const outsideDir = mkdtempSync(join(tmpdir(), 'omnipilot-outside-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  });
+  const outsideFile = join(outsideDir, 'secret.txt');
+  writeFileSync(outsideFile, 'secret');
+  const link = join(dir, 'escape.png');
+  symlinkSync(outsideFile, link);
+  const { page, calls } = makeUploadPage({ fileInputTotal: 1 });
+  const r = await upload.apply({}, 'escape.png', page, { allowRoots: [dir] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /不在允许目录内/);
+  assert.equal(calls.length, 0, '逃逸路径不得触碰页面控件');
+});
+
+test('upload：文件不存在 → 显式报错（不拖到 setInputFiles）', async (t) => {
+  const { dir } = makeUploadFixture();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { page, calls } = makeUploadPage({ fileInputTotal: 1 });
+  const r = await upload.apply({}, 'missing.png', page, { allowRoots: [dir] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /上传文件不存在或不可读/);
+  assert.equal(calls.length, 0);
 });
 
 // ─── MISS 定位：center-only（VLM point）不得误判为 MISS ────────────────────
@@ -200,6 +249,34 @@ test('input：动作失败不自动重试（避免文本被二次追加）', asy
   const tool = new Map(buildTools(ctx).map((t) => [t.name, t])).get('input');
   await tool.execute('c1', { target: '用户名', value: 'alice', clear: true });
   assert.equal(inputCalls, 1, 'input 非幂等，失败也只执行一次');
+});
+
+// ─── verifyEffect：基线必须在动作前取，生效后不得重定位二次点击 ─────────────
+
+test('tap（展开类目标）：动作已改变树 → 以动作前树为基线，不二次点击', async () => {
+  let tapCalls = 0;
+  let hash = 'H1';
+  const device = makeCenterOnlyDevice();
+  device.dumpTree = async () => ({ nodes: [], hash });
+  device.tap = async () => { tapCalls++; hash = 'H2'; return { ok: true, latencyMs: 1, error: null }; };
+  const ctx = webPlatformCtx(device);
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const tool = new Map(buildTools(ctx).map((t) => [t.name, t])).get('tap');
+  const res = await tool.execute('c1', { target: '展开筛选' });
+  assert.equal(JSON.parse(res.content[0].text).ok, true);
+  assert.equal(tapCalls, 1, '树 hash 相对动作前已变化，不得重定位再点一次（会收起刚展开的区域）');
+});
+
+test('tap（展开类目标）：动作后树仍无变化 → 重定位再点一次', async () => {
+  let tapCalls = 0;
+  const device = makeCenterOnlyDevice();
+  device.dumpTree = async () => ({ nodes: [], hash: 'H1' });
+  device.tap = async () => { tapCalls++; return { ok: true, latencyMs: 1, error: null }; };
+  const ctx = webPlatformCtx(device);
+  ctx.platform = { name: 'web', systemDialogPackagePattern: null };
+  const tool = new Map(buildTools(ctx).map((t) => [t.name, t])).get('tap');
+  await tool.execute('c1', { target: '展开筛选' });
+  assert.equal(tapCalls, 2, '树 hash 相对动作前未变化时应重试一次');
 });
 
 // ─── 注入会话生命周期：close 不误关共享浏览器 ───────────────────────────────
