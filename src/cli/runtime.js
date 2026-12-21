@@ -10,12 +10,26 @@ function parseCdpEndpoint(serial) {
   return { host: matched[1].toLowerCase(), port };
 }
 
+function parseWmpfEndpoint(serial) {
+  const source = String(serial ?? '').trim();
+  const matched = /^(?:cdp:|wmpf:)?([^:/\s?#]+):(\d+)$/i.exec(source);
+  if (!matched) throw new Error('WMPF serial 必须是 host:port、cdp:host:port 或 wmpf:host:port（serial 已脱敏）');
+  const port = Number(matched[2]);
+  if (port < 1 || port > 65535) throw new Error(`CDP 端口超出范围: ${matched[2]}`);
+  return { host: matched[1].toLowerCase(), port };
+}
+
 export function describeRuntime(platform = 'android', serial) {
   const platformName = String(platform ?? 'android').toLowerCase();
   if (platformName === 'miniprogram') {
     const { host, port } = parseCdpEndpoint(serial);
     const endpoint = `cdp:${host}:${port}`;
     return { platform: platformName, host, port, serial: endpoint, runtimeKey: `miniprogram:${endpoint}` };
+  }
+  if (platformName === 'wmpf') {
+    const { host, port } = parseWmpfEndpoint(serial);
+    const endpoint = `${host}:${port}`;
+    return { platform: platformName, host, port, serial: endpoint, runtimeKey: `wmpf:${endpoint}` };
   }
   const normalizedSerial = String(serial ?? '').trim();
   if (!normalizedSerial) throw new Error(`${platformName} 平台需要非空 serial`);

@@ -3,6 +3,9 @@
 
 const DEFAULT_MP_HOST = '127.0.0.1';
 const DEFAULT_MP_PORT = 9333;
+// WMPFDebugger 代理没有 /json/list 探测端，缺省端点与门面 parseWmpfSerial 的缺省保持一致。
+const DEFAULT_WMPF_HOST = '127.0.0.1';
+const DEFAULT_WMPF_PORT = 62000;
 const CDP_DISCOVERY_TIMEOUT_MS = 3000;
 const REDACTED = '<已脱敏>';
 const SENSITIVE_QUERY_PATTERN = /([?&](?:token|secret|password|key|credential|api[-_]?key)=)[^&#\s]*/gi;
@@ -36,8 +39,10 @@ export async function resolveSerials(flags = {}, {
   if (flags.device && flags.device !== true) return [flags.device];
   const platformName = typeof platform === 'string' ? platform : platform?.name;
   if (platformName === 'miniprogram' && env.ASK_MP_DEVICE) return [env.ASK_MP_DEVICE];
+  if (platformName === 'wmpf' && env.ASK_WMPF_DEVICE) return [env.ASK_WMPF_DEVICE];
   if (platformName !== 'miniprogram' && env.ASK_DEVICE) return [env.ASK_DEVICE];
   if (platformName === 'miniprogram') return discoverMiniprogramSerial({ env, fetchImpl });
+  if (platformName === 'wmpf') return [`${DEFAULT_WMPF_HOST}:${DEFAULT_WMPF_PORT}`];
   // web 由浏览器适配器自起，无 adb serial 语义；虚拟 serial 复用锁/分组/recorder 链路。
   if (platformName === 'web') return ['web'];
   const onlineSerial = await firstOnlineSerial?.();
@@ -70,7 +75,7 @@ export async function discoverMiniprogramSerial({ env = process.env, fetchImpl =
 
 export function noSerialMessage(platform = 'android') {
   const name = typeof platform === 'string' ? platform : platform?.name;
-  return name === 'miniprogram'
-    ? '未找到微信小程序 CDP 端点，请配置 ASK_MP_HOST/ASK_MP_PORT，或用 --device cdp:host:port 指定'
-    : '未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定';
+  if (name === 'miniprogram') return '未找到微信小程序 CDP 端点，请配置 ASK_MP_HOST/ASK_MP_PORT，或用 --device cdp:host:port 指定';
+  if (name === 'wmpf') return '未找到 WMPF CDP 端点，请配置 ASK_WMPF_DEVICE，或用 --device host:port 指定（默认 127.0.0.1:62000）';
+  return '未找到在线设备（adb devices），请用 --device <serial> 或 --devices 指定';
 }

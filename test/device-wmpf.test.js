@@ -42,9 +42,11 @@ function fakeCdp() {
     offset: { x: 0, y: 0 },
   };
   const evaluations = [];
+  const viewport = { w: 408, h: 774 };
   return {
     closed: false,
     evaluations,
+    viewport,
     targets: async () => [{ type: 'page', url: PAGE_URL, targetId: 'A' }],
     attach: async () => 'SESSION',
     send: async (method, params) => {
@@ -57,7 +59,7 @@ function fakeCdp() {
         if (expr.includes('wx.reLaunch')) return { result: { value: JSON.stringify({ ok: true, url: '/pages/home/index' }) } };
         if (expr.includes('wx.navigateBack')) return { result: { value: JSON.stringify({ ok: true }) } };
         if (expr.includes('#page_stack')) return { result: { value: JSON.stringify(snapshot) } };
-        if (expr.includes('innerWidth')) return { result: { value: JSON.stringify({ w: 408, h: 774 }) } };
+        if (expr.includes('innerWidth')) return { result: { value: JSON.stringify({ w: viewport.w, h: viewport.h }) } };
         return { result: { value: 'null' } };
       }
       if (method === 'Page.captureScreenshot') return { data: Buffer.from('fake-png').toString('base64') };
@@ -83,6 +85,26 @@ test('createDevice：树/定位/点击/截图走门面契约', async () => {
   const shot = await device.screencap();
   assert.equal(shot.buffer.toString(), 'fake-png');
   assert.deepEqual(shot.size, { w: 408, h: 774 });
+  await device.close();
+});
+
+test('screenSize：每次从当前渲染 target 读取，页面切换后不复用旧视口', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  assert.deepEqual(await device.screenSize(), { w: 408, h: 774 });
+  cdp.viewport.w = 600;
+  cdp.viewport.h = 900;
+  assert.deepEqual(await device.screenSize(), { w: 600, h: 900 }, '视口变化后必须读到新尺寸');
+  await device.close();
+});
+
+test('门面暴露 vlmCache，invalidateCache 同步清空', async () => {
+  const cdp = fakeCdp();
+  const device = await createDevice({ serial: '127.0.0.1:62000', appId: 'wx201f04ef8f8d6b7c', connect: async () => cdp });
+  assert.ok(device.vlmCache instanceof Map, '门面须暴露 vlmCache（批量视觉接地预取依赖）');
+  device.vlmCache.set('hash::目标', { bounds: [0, 0, 1, 1], center: [0, 0], identity: {} });
+  device.invalidateCache();
+  assert.equal(device.vlmCache.size, 0, 'invalidateCache 应清空 VLM 接地缓存');
   await device.close();
 });
 
@@ -472,4 +494,27 @@ test('input：回读不一致 → ok:false（不假成功）', async () => {
   const result = await input.inputText([0, 0, 10, 10], '目标值');
   assert.equal(result.ok, false);
   assert.match(result.error, /回读不一致/);
+});
+
+test('input：默认 clear=true 先全选 + Backspace 清空再插入；clear=false 不清空', async () => {
+  const sends = [];
+  const session = {
+    send: async (method, params) => { sends.push({ method, params }); return {}; },
+    evaluate: async () => JSON.stringify({ tag: 'INPUT', value: '目标值' }),
+  };
+  const input = createInput({ session, touch: { cdpTouchTap: async () => ({ ok: true }) }, markDirty: () => {} });
+
+  const cleared = await input.inputText([0, 0, 10, 10], '目标值');
+  assert.equal(cleared.ok, true);
+  const keyEvents = sends.filter((call) => call.method === 'Input.dispatchKeyEvent').map((call) => call.params);
+  assert.deepEqual(keyEvents.map((params) => `${params.type}:${params.key}`), [
+    'keyDown:a', 'keyUp:a', 'keyDown:Backspace', 'keyUp:Backspace',
+  ], 'clear=true 应先全选 a 再 Backspace');
+  assert.equal(keyEvents[0].modifiers, process.platform === 'darwin' ? 4 : 2, '全选修饰键按宿主平台二选一');
+  assert.equal(sends.at(-1).method, 'Input.insertText', '清空后再插入文本');
+
+  sends.length = 0;
+  const appended = await input.inputText([0, 0, 10, 10], '目标值', { clear: false });
+  assert.equal(appended.ok, true);
+  assert.deepEqual(sends.map((call) => call.method), ['Input.insertText'], 'clear=false 不得发送清空键盘事件');
 });

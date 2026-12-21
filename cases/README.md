@@ -53,7 +53,7 @@ flow:
 **目标平台**（顶层 `platform:` 键）：当前注册 `android` / `web` / `miniprogram` / `wmpf`；iOS/桌面仍按同一缝扩展。
 缺省 android（向后兼容）；CLI `--platform <name>` 优先。未知平台在连接设备前响亮报错（退出码 2），单次 run 不支持混合平台 case。
 Web 用 `--platform web`（本机 Chrome/chromium，无需 adb）；小程序使用 `ASK_MP_HOST/ASK_MP_PORT` 或 `--device cdp:host:port` 指向已手动开放远程调试的端点，不自动启动开发者工具。
-WMPF（PC 微信小程序）使用 `--platform wmpf --device host:port` 指向 WMPFDebugger 的 CDP 代理（默认 `127.0.0.1:62000`），小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID` 消歧，`key(home)` 回首页需 `ASK_WMPF_HOME`。
+WMPF（PC 微信小程序）使用 `--platform wmpf` 连接 WMPFDebugger 的 CDP 代理（默认 `127.0.0.1:62000`，可用 `--device host:port` 或 `ASK_WMPF_DEVICE` 指定），小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID` 消歧，`key(home)` 回首页需 `ASK_WMPF_HOME`。
 平台决定三件事：设备实现工厂（`src/device/<平台>/`）、L2 系统提示词（`prompts/system.<平台>.md`）、平台知识包（`src/platform/<平台>.js`）。
 
 **混合执行的意义**：`aiTap` 这类显式命令由引擎直接调用对应工具（不经 agent 选工具），更快、更省 token、
