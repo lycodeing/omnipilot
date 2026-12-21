@@ -32,10 +32,16 @@
 | **Web** | 页面截图 + a11y / DOM 树（Playwright，Chromium） | `mouse.click/wheel`、`keyboard.insertText` | 可用 |
 | **微信小程序** | CDP 渲染层 DOM 树 + 逻辑层页面状态 + CSS 视口截图 | 渲染层合成触摸（tap / swipe）+ 输入桥、页面路径导航 | 开发中 |
 | **WMPF**（PC 微信小程序） | CDP 渲染层 DOM 树（iframe 内）+ CSS 视口截图 | 渲染层合成 TouchEvent（tap / swipe）+ `Input.insertText` | 可用 |
-| **iOS** | XCUITest 截图 + 元素树（WDA / Appium） | W3C Actions | 规划中 |
-| **桌面** | 屏幕截图 + 控件树（UIA / AXAPI / AT-SPI） | 键鼠事件注入 | 规划中 |
 
-> 状态说明：**可用** 表示核心链路已实现并完成端到端验证；**开发中** 表示核心链路已接入，端到端稳定性尚待验证；**规划中** 表示仅有设计。各平台的依赖与能力边界见[能力边界](#能力边界)。
+> 状态说明：**可用** 表示核心链路已实现并完成端到端验证；**开发中** 表示核心链路已接入，端到端稳定性尚待验证。
+
+**前置条件**
+
+- **Android**：adb 可达的设备或模拟器；`uia2` 快通道依赖设备预装 Appium uiautomator2 server，缺失时自动降级 legacy dump。
+- **Web**：本机 Chrome（缺失时回退 Playwright Chromium）。
+- **微信小程序**：已开放远程调试的微信开发者工具端点——`--device cdp:host:port`，或 `ASK_MP_HOST` / `ASK_MP_PORT`（默认 `127.0.0.1:9333`）；只 attach，不自动启停开发者工具。
+- **WMPF**：PC 微信 Linux + [WMPFDebugger](https://github.com/evi0s/WMPFDebugger) 代理端点——`--device host:port`（如 `127.0.0.1:62000`，需显式指定）；小程序由外部 `wmpfctl launch <AppID>` 拉起；多页面 target 需 `ASK_WMPF_APPID`，`key(home)` 回首页需 `ASK_WMPF_HOME`。
+- **尚未实现**：iOS 与桌面平台，仅预留平台扩展位（`src/platform/index.js`、`src/device/index.js`）。
 
 ## 安装
 
@@ -44,7 +50,8 @@
 - Node.js 22 及以上（ESM）
 - Android：adb 可达的设备或模拟器
 - Web：本机 Chrome（缺失时回退 Playwright Chromium）
-- 小程序 / WMPF：已开放远程调试的端点
+- 微信小程序：已开放远程调试的微信开发者工具端点
+- WMPF：PC 微信 Linux + WMPFDebugger 代理端点
 
 ```bash
 git clone https://github.com/lycodeing/omnipilot.git
@@ -186,7 +193,7 @@ scripts/                文档预览与校验等构建脚本
 - **Android 多机并发（--parallel）**：已实现，尚未在多机环境完整验证，设备农场接入前建议小规模验证。
 - **小程序**：只 attach 已手动开放调试的开发者工具，不自动启动或关闭 IDE；单项目严格串行，不同 CDP 端点才形成独立 runtime。
 - **Web**：以 Chromium 为主，viewport 固定 1280×800。暂不支持 `tapEachRow` Web 版、弱网档位、Firefox / WebKit、`--cdp` 接管既有 Chrome 与多 context 并发（`--cdp` 入口已保留）。
-- **WMPF**：依赖第三方调试器注入 PC 微信进程并代理 CDP；小程序由外部 `wmpfctl launch <AppID>` 拉起，用例内不写 `launch` / `terminate`；不支持横向滚动与弱网档位；`read` 的 `data=` 不接 appservice 逻辑层；`key` 仅支持 back / enter / home。
+- **WMPF**：用例内不写 `launch` / `terminate`（由外部 `wmpfctl launch` 拉起）；不支持横向滚动与弱网档位；`read` 的 `data=` 不接 appservice 逻辑层；`key` 仅支持 back / enter / home。
 
 ## 文档
 
