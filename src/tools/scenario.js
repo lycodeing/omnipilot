@@ -68,7 +68,7 @@ function makeScenarioActionRecorder(ctx) {
   if (!ctx?.recorder) return null;
   return async (info) => {
     // 标题只含目标文本，不含 value（密码等凭据值不入报告——R3 口径）
-    const handle = ctx.recorder.startStep('answer_row', String(info.target ?? '').slice(0, 24));
+    const handle = ctx.recorder.startStep('answer_row', String(info.target ?? '').slice(0, 24), ctx.currentStepIndex);
     try {
       const shot = await ctx.device.screencap();
       ctx.recorder.attachScreenshot(handle.index, await redactScenarioShot(ctx, shot.buffer));
@@ -83,7 +83,7 @@ function makeScenarioActionRecorder(ctx) {
 function makeScenarioQuestionRecorder(ctx) {
   if (!ctx?.recorder) return null;
   return async (info) => {
-    const handle = ctx.recorder.startStep('answer_row', `${String(info.row ?? '').slice(0, 24)} → ${info.option ?? ''}`);
+    const handle = ctx.recorder.startStep('answer_row', `${String(info.row ?? '').slice(0, 24)} → ${info.option ?? ''}`, ctx.currentStepIndex);
     const succeeded = info.verified === true || info.ok === true;
     try {
       let buffer = info.buffer;

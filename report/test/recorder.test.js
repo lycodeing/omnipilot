@@ -578,3 +578,69 @@ test('buildDump：modelMs / modelStats 缺省时不落键（旧 run.json 兼容�
   assert.equal('modelStats' in dump, false);
   assert.equal('modelStats' in buildDump({ steps: [], modelStats: null }), false);
 });
+
+// —— caseStepIndex 透传 + caseStepResults（报告契约 §2.1/§2.2 扩展） ——
+
+test('buildDump：task 透传 caseStepIndex（无则缺省，旧形状不变）', () => {
+  const dump = buildDump({
+    steps: [
+      { index: 0, type: 'tap', target: '热榜', startedAt: 0, durationMs: 10, result: 'ok', caseStepIndex: 2 },
+      { index: 1, type: 'key', target: 'back', startedAt: 10, durationMs: 5, result: 'ok' },
+    ],
+  });
+  const tasks = dump.executions[0].tasks;
+  assert.equal(tasks[0].caseStepIndex, 2);
+  assert.equal('caseStepIndex' in tasks[1], false);
+});
+
+test('buildDump：caseStepResults 透传；缺省时不落键（旧 run.json 兼容）', () => {
+  const results = [
+    { index: 0, status: 'finished', durationMs: 130, answer: null, error: null },
+    { index: 1, status: 'failed', durationMs: 950, answer: '未看到详情', error: '未看到文章详情' },
+  ];
+  const dump = buildDump({ steps: [], caseStepResults: results });
+  assert.deepEqual(dump.caseStepResults, results);
+  assert.equal('caseStepResults' in buildDump({ steps: [] }), false);
+  assert.equal('caseStepResults' in buildDump({ steps: [], caseStepResults: null }), false);
+  assert.equal('caseStepResults' in buildDump({ steps: [], caseStepResults: 'bad' }), false);
+});
+
+test('redactDump：caseStepResults 的 answer/error 按值脱敏（保留解释上下文）', () => {
+  const dump = buildDump({
+    steps: [
+      { index: 0, type: 'secret_get', target: 'demo', startedAt: 0, durationMs: 10, result: 'ok', thought: 'p@ssw0rd-very-long' },
+    ],
+    caseStepResults: [
+      { index: 1, status: 'finished', durationMs: 10, answer: '已用密码 p@ssw0rd-very-long 登录成功', error: null },
+      { index: 2, status: 'failed', durationMs: 10, answer: null, error: '凭据 p@ssw0rd-very-long 无效' },
+    ],
+  });
+  redactDump(dump);
+  assert.equal(dump.caseStepResults[0].answer, '已用密码 [REDACTED:secret_get:secret] 登录成功');
+  assert.equal(dump.caseStepResults[1].error, '凭据 [REDACTED:secret_get:secret] 无效');
+});
+
+test('buildDump：caseStepResults 透传 datasets；缺省不落键', () => {
+  const results = [
+    { index: 0, status: 'finished', durationMs: 10, answer: '3 条', error: null, datasets: [{ name: 'hotlist', count: 3, total: 3, rows: [{ title: 'A' }] }] },
+  ];
+  const dump = buildDump({ steps: [], caseStepResults: results });
+  assert.deepEqual(dump.caseStepResults, results);
+});
+
+test('redactDump：caseStepResults 的 datasets.rows 深遍历按值脱敏', () => {
+  const dump = buildDump({
+    steps: [
+      { index: 0, type: 'secret_get', target: 'demo', startedAt: 0, durationMs: 10, result: 'ok', thought: 'S3cret-V4lue-Super' },
+    ],
+    caseStepResults: [
+      { index: 1, status: 'finished', durationMs: 10, answer: null, error: null,
+        datasets: [{ name: 'ds', count: 1, total: 1, rows: [{ title: 'A', note: '包含 S3cret-V4lue-Super', nested: { v: 'S3cret-V4lue-Super' } }] }] },
+    ],
+  });
+  redactDump(dump);
+  const row = dump.caseStepResults[0].datasets[0].rows[0];
+  assert.equal(row.title, 'A');
+  assert.equal(row.note, '包含 [REDACTED:secret_get:secret]');
+  assert.equal(row.nested.v, '[REDACTED:secret_get:secret]');
+});

@@ -197,6 +197,11 @@ export function filterEngineLog(engineLog, taskId, tasks = []) {
     // 无 tasks 上下文（旧调用/单步视图）：退回直接匹配（纯引擎用例两者对齐）
     return log.filter((e) => e && Number(e.step) === id)
   }
+  // 新报告：task 自带 caseStepIndex（所属 YAML 步索引），直接精确匹配，不再启发式猜算。
+  const exactIndex = list[taskIdx] && list[taskIdx].caseStepIndex
+  if (exactIndex != null && Number.isInteger(Number(exactIndex))) {
+    return log.filter((e) => e && Number(e.step) === Number(exactIndex))
+  }
   const candidates = buildYamlIndexMaps(list)
   if (!candidates.length) return []
   // 消歧：每条引擎日志给「其 YAML 位上确实有对应工具步」的候选解释投一票。

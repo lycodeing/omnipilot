@@ -197,3 +197,18 @@ test('V2 空日志/非法输入不抛错', () => {
   assert.deepEqual(filterEngineLog(null, 0, mixedTasks), [])
   assert.deepEqual(filterEngineLog(mixedLog, null, mixedTasks), [])
 })
+// —— caseStepIndex 精确匹配（报告契约 §2.1：新报告不再启发式猜 YAML 步归属） ——
+test('filterEngineLog：task 带 caseStepIndex 时精确匹配 YAML 步（不走启发式）', () => {
+  const tasks = [
+    { taskId: '0', type: 'tap', caseStepIndex: 0 },
+    { taskId: '1', type: 'uitree', caseStepIndex: 1 },
+    { taskId: '2', type: 'tap', caseStepIndex: 1 },
+  ]
+  const log = [
+    { step: 0, type: 'aiTap', tool: 'tap', ok: true },
+    { step: 1, type: 'aiTap', tool: 'tap', ok: false, error: 'x' },
+  ]
+  assert.deepEqual(filterEngineLog(log, '0', tasks).map((e) => e.ok), [true], 'task 0 → YAML 步 0')
+  assert.deepEqual(filterEngineLog(log, '1', tasks).map((e) => e.error), ['x'], 'task 1 → YAML 步 1')
+  assert.deepEqual(filterEngineLog(log, '2', tasks).map((e) => e.error), ['x'], 'task 2 同属 YAML 步 1（agent 步的两个子调用共享）')
+})

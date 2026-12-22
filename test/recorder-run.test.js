@@ -358,3 +358,60 @@ test('caseSnapshot 与运行期步骤解耦：finish 后改快照不影响已落
   const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
   assert.equal(onDisk.caseSnapshot.steps[0].text, '原文本');
 });
+
+// —— YAML 步级结果（caseStepResults，报告契约 §2.2）：可选字段，缺省不落键 ——
+
+test('caseStepResults 落 run.json 顶层：recordCaseStep 记账齐全；缺省不落键', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'yaml.yaml' });
+  rec.recordCaseStep({ index: 0, status: 'finished', durationMs: 120, answer: null, error: null });
+  rec.recordCaseStep({ index: 1, status: 'failed', durationMs: 950, answer: '未看到文章详情', error: '断言失败' });
+  const doc = await rec.finish('fail', { exitCode: 1 });
+  assert.deepEqual(doc.caseStepResults, [
+    { index: 0, status: 'finished', durationMs: 120, answer: null, error: null },
+    { index: 1, status: 'failed', durationMs: 950, answer: '未看到文章详情', error: '断言失败' },
+  ]);
+  const onDisk = JSON.parse(fs.readFileSync(rec.jsonPath, 'utf8'));
+  assert.deepEqual(onDisk.caseStepResults, doc.caseStepResults);
+});
+
+test('caseStepResults 缺省：run.json 不落该键（旧形状不变）', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'legacy.yaml' });
+  const doc = await rec.finish('pass');
+  assert.equal('caseStepResults' in doc, false);
+});
+
+test('recordCaseStep 入参校验：index 非负整数、status 合法词表', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'bad.yaml' });
+  assert.throws(() => rec.recordCaseStep({ index: -1, status: 'finished' }), /index/);
+  assert.throws(() => rec.recordCaseStep({ index: 0, status: 'ok' }), /status/);
+  await rec.finish('pass');
+});
+
+test('recordCaseStep 落盘脱敏：answer/error 里的凭据值在 finish 时被全文替换', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'secret.yaml' });
+  rec.registerSecret({ provider: 'demo', key: 'pwd', value: 'S3cret-V4lue' });
+  rec.recordCaseStep({ index: 0, status: 'finished', durationMs: 10, answer: '已用 S3cret-V4lue 登录', error: null });
+  const doc = await rec.finish('pass');
+  assert.equal(doc.caseStepResults[0].answer, '已用 [REDACTED:demo:pwd] 登录');
+});
+
+// —— 提取结果（datasets）落 run.json：可选字段，缺省不落键 ——
+
+test('recordCaseStep：datasets 有值则落键，空数组/缺省不落', async (t) => {
+  const runsDir = tmpRuns(t);
+  const rec = new RunRecorder({ runsDir, caseName: 'extract.yaml' });
+  rec.recordCaseStep({ index: 0, status: 'finished', durationMs: 10, datasets: [{ name: 'hotlist', count: 2, total: 2, rows: [{ title: 'A' }, { title: 'B' }] }] });
+  rec.recordCaseStep({ index: 1, status: 'finished', durationMs: 5, datasets: [] });
+  rec.recordCaseStep({ index: 2, status: 'finished', durationMs: 5 });
+  const doc = await rec.finish('pass');
+  assert.equal(doc.caseStepResults[0].datasets.length, 1);
+  assert.equal(doc.caseStepResults[0].datasets[0].name, 'hotlist');
+  assert.equal(doc.caseStepResults[0].datasets[0].count, 2);
+  assert.deepEqual(doc.caseStepResults[0].datasets[0].rows, [{ title: 'A' }, { title: 'B' }]);
+  assert.equal('datasets' in doc.caseStepResults[1], false, '空数组不落键');
+  assert.equal('datasets' in doc.caseStepResults[2], false);
+});

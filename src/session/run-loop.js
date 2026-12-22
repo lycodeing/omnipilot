@@ -32,7 +32,7 @@ import { interpolate } from './case.js';
 import { LOCATE_DEGRADE_POLICY } from '../device/locate-policy.js';
 import { screenSignature } from '../device/png.js';
 import { flattenNodes } from '../device/uitree.js';
-import { lastAssistantText, makeAttachStepShot, makeFoldForGateway, assertModelOk } from './run-loop-helpers.js';
+import { lastAssistantText, finalAssistantText, makeAttachStepShot, makeFoldForGateway, assertModelOk } from './run-loop-helpers.js';
 import { EXPECTED_TOOLS } from '../tools/index.js';
 // 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
@@ -42,6 +42,15 @@ import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 
 // —— 命名常量 ——
+
+// 产出「AI 回答」的 YAML 步类型（报告契约 §2.2）：只有 agent/断言步有模型最终回答，
+// 引擎直执行步（aiTap/aiWaitFor/…）的 answer 恒为 null。
+const ANSWER_STEP_TYPES = new Set(['ai', 'aiAct', 'aiQuery', 'aiAssert']);
+// 写数据集的工具（报告「提取结果」的数据源）：data_extract / data_store 落库后
+// 按 _run+_step 回读归属本 YAML 步；data_query 只读不记。
+const DATASET_WRITE_TOOLS = new Set(['data_extract', 'data_store']);
+// 每个数据集在报告里保留的最大行数（防大表撑大报告；超出截断并记 total）
+const EXTRACT_ROWS_MAX = 50;
 
 // 非幂等/敏感工具：其调用被整段回放会在错误时机重复副作用或拿不到当次数据，
 // 故含这些调用的步骤不写计划缓存。
@@ -263,8 +272,8 @@ function makeMessagesReader(session) {
 /**
  * sleep 步：纯等待指定秒数，记 ok 步并补终态取证截图。
  */
-async function executeSleepStep({ step, recorder, attachStepShot, runDeadline }) {
-  const handle = recorder.startStep('sleep', `${step.seconds}s`);
+async function executeSleepStep({ step, ctx, recorder, attachStepShot, runDeadline }) {
+  const handle = recorder.startStep('sleep', `${step.seconds}s`, ctx.currentStepIndex);
   const { interruptibleSleep } = await import('../device/poll.js');
   const durationMs = (step.seconds || 0) * 1000;
   const completed = await interruptibleSleep(durationMs, () => runDeadline && Date.now() > runDeadline);
@@ -278,7 +287,7 @@ async function executeSleepStep({ step, recorder, attachStepShot, runDeadline })
  * @returns {Promise<boolean>} 本步是否失败（切网 ok:false；失败必须反映到终态）
  */
 async function executeNetStep({ step, ctx, device, recorder }) {
-  const handle = recorder.startStep('net', step.profile);
+  const handle = recorder.startStep('net', step.profile, ctx.currentStepIndex);
   try {
     const { recordNetMutation } = await import('../state-mutations.js');
     await recordNetMutation(ctx, device, step.profile);
@@ -442,7 +451,7 @@ async function executeEngineStep({ ctx, device, session, recorder, toolMap, step
   if (COORD_TYPES.has(step.type) && !(caseObj.allowCoords || flags['allow-coords'])) {
     const message = `坐标步骤 ${step.type}: { x: ${step.x}, y: ${step.y} } 被拒绝执行：未开启 allowCoords（用例顶层加 allowCoords: true，或传 --allow-coords）`;
     console.warn(`[warn] ${message}`);
-    const handle = recorder.startStep(step.type, `(${step.x},${step.y})`);
+    const handle = recorder.startStep(step.type, `(${step.x},${step.y})`, ctx.currentStepIndex);
     handle.end({ result: 'failed', error: message });
     // 报告取证截图由调用方补（attachStepShot 属主循环装配）。
     // 被拒绝执行 = 本步未完成，与 aiWaitFor/net 失败同口径置 engineFailed——
@@ -561,8 +570,8 @@ async function waitForElementWithVisualConfirm({ device, session, selector, time
  * - 无 selector → 先短等树稳定(3s)，再截图+VLM 轮询判定目标是否可见（替代盲等 waitIdle 90s）
  * @returns {Promise<boolean>} 本步是否失败（等待失败必须反映到终态，不能只写记账）
  */
-async function handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform = null }) {
-  const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '');
+async function handleAiWaitFor({ step, stepText, ctx, device, session, recorder, flags, attachStepShot, foldForGateway, platform = null }) {
+  const handle = recorder.startStep('aiWaitFor', stepText ? stepText.slice(0, STEP_TITLE_MAX_CHARS) : '', ctx.currentStepIndex);
   try {
     const timeoutMs = Number(step.timeout) || DEFAULT_WAIT_TIMEOUT_MS;
     const quietLevel = step.quiet != null ? Number(step.quiet) : DEFAULT_WAIT_QUIET;
@@ -1146,7 +1155,7 @@ async function applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flag
 async function dispatchDirectStep({ step, stepIndex, state, engineFailed }) {
   const { ctx, device, session, recorder, toolMap, steps, caseObj, flags, modelCfg, runDeadline, attachStepShot, foldForGateway } = state;
   if (step.type === 'sleep') {
-    await executeSleepStep({ step, recorder, attachStepShot, runDeadline });
+    await executeSleepStep({ step, ctx, recorder, attachStepShot, runDeadline });
     return { handled: true, engineFailed };
   }
   if (step.type === 'net') {
@@ -1164,7 +1173,7 @@ async function dispatchDirectStep({ step, stepIndex, state, engineFailed }) {
   }
   if (step.type === 'aiWaitFor') {
     const stepText = interpolate(step.text, ctx.vars);
-    const waitFailed = await handleAiWaitFor({ step, stepText, device, session, recorder, flags, attachStepShot, foldForGateway, platform: ctx.platform });
+    const waitFailed = await handleAiWaitFor({ step, stepText, ctx, device, session, recorder, flags, attachStepShot, foldForGateway, platform: ctx.platform });
     // aiWaitFor 无降级链（失败即最终失败），不存在「初始 MISS 但降级命中」需撤销标记的场景
     return { handled: true, engineFailed: waitFailed ? true : engineFailed };
   }
@@ -1297,7 +1306,7 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
   // 文本解析，耗时恒为 0～1ms——实测 6 个断言在报告里合计显示 2ms。
   // 正常路径在 recordAssertVerdict 收口；判定过程抛错时在 catch 里以 error 收口后原样抛出。
   const assertHandle = step.type === 'aiAssert'
-    ? recorder.startStep('aiAssert', stepText.slice(0, STEP_TITLE_MAX_CHARS))
+    ? recorder.startStep('aiAssert', stepText.slice(0, STEP_TITLE_MAX_CHARS), ctx.currentStepIndex)
     : null;
   try {
     const { promptText, promptImages, assertShotBuffer, datasetFacts } = await buildStepInputs({ step, stepText, device, ctx });
@@ -1330,6 +1339,10 @@ async function runAgentStep({ step, stepIndex, stepText, state, engineFailed }) 
     }
     writePlanCache({ planCache, cacheKey: curPlanKey, marathonRan: settled.marathonRan, lastTool });
     ctx.lastThought = settled.answer;
+    // 只有「最后一条 assistant 消息含文本且与本步回答一致」才算最终 AI 回答；
+    // data_store 等纯工具调用收尾（无收尾文本）不把中间推理写进报告。
+    const finalText = finalAssistantText(session);
+    ctx.lastThoughtIsFinal = !!settled.answer && (step.type === 'aiAssert' || (finalText != null && finalText === settled.answer));
     if (assertHandle) {
       await recordAssertVerdict({ step, stepText, answer: settled.answer, assertShotBuffer, datasetFacts, assertNudges: settled.assertNudges, ctx, recorder, attachStepShot, handle: assertHandle });
     }
@@ -1401,8 +1414,16 @@ function beginStep({ step, stepIndex, state, engineFailed, getMessages }) {
   const { ctx, recorder, steps, caseObj, flags } = state;
   ctx.currentStepIndex = stepIndex;
   ctx.stepFinalHit = null; // 上一步「final 提前结束」的命中标记不带进新步骤
+  // 上一步的模型回答不带进新步骤：工具步记账读 ctx.lastThought 作 thought，若不清理，
+  // 引擎步/本步工具调用会带上一步的旧回答（报告 thought 错位）。本步回答只由 runAgentStep 写入。
+  ctx.lastThought = null;
+  // 本步最终回答是否来自真正的收尾文本（纯工具调用收尾时 lastThought 可能是中间推理，
+  // 报告「AI 回答」（caseStepResults.answer）只认 true，避免把中间推理当结果）。
+  ctx.lastThoughtIsFinal = false;
   const stepCountBefore = recorder.stepCount;
   const engineFailedBefore = engineFailed;
+  const engineLogBefore = ctx.engineLog.length;
+  const assertCountBefore = ctx.assertions.length;
   // 逐步状态日志：每步开始时输出序号/类型/目标，便于实时观察执行进度
   if (!flags.quiet) {
     const target = step.text || step.target || step.type;
@@ -1412,7 +1433,7 @@ function beginStep({ step, stepIndex, state, engineFailed, getMessages }) {
   ctx.currentStepKey = { caseId: caseObj.source || caseObj.name || 'case', stepIndex };
   ctx.locateOrdinal = 0;
   ctx._msgStart = getMessages()?.length ?? 0;
-  return { stepCountBefore, engineFailedBefore };
+  return { stepCountBefore, engineFailedBefore, engineLogBefore, assertCountBefore };
 }
 
 /**
@@ -1427,6 +1448,78 @@ function resolveFinalStatus(status, { ctx, engineFailed }) {
   if (ctx.assertions.some((assertion) => !assertion.passed)) return 'fail';
   if (engineFailed && status === 'pass') return 'fail';
   return status;
+}
+
+/**
+ * 落一条 YAML 步级结果（报告契约 §2.2）：侧边栏按 YAML 步展示与详情「AI 回答」的数据源。
+ * 状态口径：步骤异常 → error；本步引擎失败或断言失败 → failed；仅发生用户拒绝（cancelled）
+ * 且本步无成功工具步 → cancelled；其余 finished。
+ * 错误摘要优先级：步骤异常 → 本步 engineLog 首个 !ok 的 error → 断言判词 reason → 本步失败工具步的 error。
+ * 记账失败不阻断 run（与 recorder 其它旁路同口径）。
+ */
+async function recordCaseStepOutcome({ ctx, recorder, step, stepIndex, stepStartedAt, stepCountBefore, engineLogBefore, assertCountBefore, engineFailed, engineFailedBefore, stepError }) {
+  if (typeof recorder?.recordCaseStep !== 'function') return;
+  const durationMs = Math.max(0, Date.now() - stepStartedAt);
+  const engineFailedThisStep = engineFailed && !engineFailedBefore;
+  const assertionsThisStep = (ctx.assertions ?? []).slice(assertCountBefore);
+  const lastAssertion = assertionsThisStep.length ? assertionsThisStep[assertionsThisStep.length - 1] : null;
+  const assertionFailed = !!lastAssertion && !lastAssertion.passed;
+  const recorded = typeof recorder.stepsSince === 'function' ? recorder.stepsSince(stepCountBefore) : [];
+  const stepLogs = (ctx.engineLog ?? []).slice(engineLogBefore);
+  const badLog = stepLogs.find((e) => e && e.ok === false && e.error);
+  const badRecorded = recorded.find((s) => s && s.error);
+  const lastRecorded = recorded.length ? recorded[recorded.length - 1] : null;
+  let status = 'finished';
+  if (stepError) status = 'error';
+  else if (engineFailedThisStep || assertionFailed) status = 'failed';
+  else if (lastRecorded && lastRecorded.result === 'cancelled' && !recorded.some((s) => s.result === 'ok')) status = 'cancelled';
+  const error = status === 'finished' ? null : (
+    stepError
+    ?? (badLog && badLog.error)
+    ?? (assertionFailed ? lastAssertion.reason : null)
+    ?? (badRecorded && badRecorded.error)
+    ?? null
+  );
+  const answer = ANSWER_STEP_TYPES.has(step.type) && ctx.lastThoughtIsFinal ? (ctx.lastThought ?? null) : null;
+  const datasets = await collectStepDatasets({ ctx, recorder, step, stepIndex, recorded });
+  try {
+    recorder.recordCaseStep({ index: stepIndex, status, durationMs, answer, error, datasets });
+  } catch { /* 记账失败不阻断 run */ }
+}
+
+/**
+ * 收集本 YAML 步写入的数据集（报告「提取结果」，契约 §2.2）：
+ * 候选数据集名来自本步成功记账的 data_extract / data_store 工具步（target=数据集名）
+ * 与 aiQuery 的 name 声明；按 _run+_step 从 store 回读归属本步的行（口径与断言样本一致：
+ * 只算本 run 本步写入的，不混旧 run / 旧步骤数据）。
+ * @returns {Array<{name:string, count:number, total:number, rows:object[]}>}
+ */
+async function collectStepDatasets({ ctx, recorder, step, stepIndex, recorded }) {
+  const store = ctx.store;
+  if (!store || typeof store.read !== 'function') return [];
+  const names = new Set();
+  for (const r of recorded ?? []) {
+    if (r && DATASET_WRITE_TOOLS.has(r.type) && typeof r.target === 'string' && r.target
+      && r.result !== 'failed' && r.result !== 'error' && r.result !== 'cancelled') {
+      names.add(r.target);
+    }
+  }
+  if (typeof step.name === 'string' && step.name) names.add(step.name);
+  if (!names.size) return [];
+  const runId = recorder.runId ?? null;
+  const out = [];
+  for (const name of names) {
+    let rows;
+    try { rows = await store.read(name); } catch { continue; }
+    if (!Array.isArray(rows)) continue;
+    const stepRows = rows.filter((row) => row && row._step === stepIndex && (runId == null || row._run === runId));
+    const content = stepRows.slice(0, EXTRACT_ROWS_MAX).map((row) => {
+      const { _id, _ts, _run, _step, ...rest } = row;
+      try { return structuredClone(rest); } catch { return rest; }
+    });
+    out.push({ name, count: stepRows.length, total: rows.length, rows: content });
+  }
+  return out;
 }
 
 export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, gov, flags, caseObj, runDeadline, modelCfg } = {}) {
@@ -1465,8 +1558,9 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
     status = guardStepBudget(status, { stepIndex, steps, ctx, runDeadline });
     if (status !== 'pass') break;
     const step = steps[stepIndex];
-    const { stepCountBefore, engineFailedBefore } = beginStep({ step, stepIndex, state, engineFailed, getMessages });
+    const { stepCountBefore, engineFailedBefore, engineLogBefore, assertCountBefore } = beginStep({ step, stepIndex, state, engineFailed, getMessages });
     const stepStartedAt = Date.now();
+    let stepError = null;
     try {
       const direct = await dispatchDirectStep({ step, stepIndex, state, engineFailed });
       engineFailed = direct.engineFailed;
@@ -1476,11 +1570,17 @@ export async function runCaseLoop({ ctx, session, recorder, toolMap, planCache, 
       engineFailed = await runAgentStep({ step, stepIndex, stepText, state, engineFailed });
     } catch (error) {
       // 步骤级异常不能静默吞掉（否则 run 会静默判 error 无任何线索）
+      stepError = String(error?.message ?? error);
       console.error(`[step ${stepIndex}] ${step?.type ?? '?'} 异常: ${error?.stack || error?.message || error}`);
       status = 'error';
       break;
     } finally {
       pushStepMsgDelta();
+      await recordCaseStepOutcome({
+        ctx, recorder, step, stepIndex, stepStartedAt,
+        stepCountBefore, engineLogBefore, assertCountBefore,
+        engineFailed, engineFailedBefore, stepError,
+      });
       status = applyFailFast(status, { stepIndex, engineFailed, engineFailedBefore, ctx, caseObj, steps });
       logStepResult({ step, stepIndex, steps, flags, stepStartedAt, stepFailed: status !== 'pass' });
       await applyContextGovernance({ ctx, gov, recorder, steps, caseObj, flags, contextKeep });

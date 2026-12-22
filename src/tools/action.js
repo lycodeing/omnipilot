@@ -295,7 +295,7 @@ function structuredFailure(error) {
 function makeAnswerRecorder(ctx) {
   if (!ctx.recorder) return null;
   return async (info) => {
-    const handle = ctx.recorder.startStep('answer_row', `${String(info.row).slice(0, ANSWER_ROW_TITLE_MAX_LENGTH)} → ${info.option}`);
+    const handle = ctx.recorder.startStep('answer_row', `${String(info.row).slice(0, ANSWER_ROW_TITLE_MAX_LENGTH)} → ${info.option}`, ctx.currentStepIndex);
     try {
       let screenshotBuffer = info.buffer;
       if (!screenshotBuffer) { const shot = await ctx.device.screencap(); screenshotBuffer = shot.buffer; }

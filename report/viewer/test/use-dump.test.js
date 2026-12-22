@@ -163,3 +163,27 @@ test('parseReportDocument：空文档返回空形状而非抛错', () => {
   assert.deepEqual(r.screenshots, {})
   assert.equal(r.meta.sdkVersion, '')
 })
+
+test('parseReportDocument：caseSnapshot / caseStepResults 挂到所属 execution（YAML 步视图消费）', () => {
+  const snapshot = { source: 'cases/demo.yaml', sha: 'abcdef0123', stepCount: 1, steps: [{ type: 'aiTap', text: '热榜' }] }
+  const results = [{ index: 0, status: 'finished', durationMs: 120, answer: null, error: null }]
+  const r = parseReportDocument(makeDoc({
+    dumps: [{
+      groupId: 'g1',
+      json: JSON.stringify({
+        groupName: '巡检',
+        caseSnapshot: snapshot,
+        caseStepResults: results,
+        executions: [{ tasks: [{ taskId: '0', type: 'tap', status: 'finished', caseStepIndex: 0 }] }],
+      }),
+    }],
+  }))
+  assert.deepEqual(r.executions[0].caseSnapshot, snapshot)
+  assert.deepEqual(r.executions[0].caseStepResults, results)
+  // 旧 dump 无这两个键：execution 不挂（viewer 按旧工具步视图展示）
+  const legacy = parseReportDocument(makeDoc({
+    dumps: [{ groupId: 'g2', json: JSON.stringify({ groupName: '旧', executions: [{ tasks: [] }] }) }],
+  }))
+  assert.equal('caseSnapshot' in legacy.executions[0], false)
+  assert.equal('caseStepResults' in legacy.executions[0], false)
+})
