@@ -1,20 +1,26 @@
 <script setup>
 // 步骤时间线：多任务分组折叠，单任务常开无折叠钮（契约 §4 / §19.6）
-// 视觉：分组头 + 纵向轨道时间线（状态圆点连线），参考 Midscene 侧栏步骤列表
-import { computed, reactive } from 'vue'
+// 新报告（带 caseSnapshot + caseStepIndex/caseStepResults）按 YAML 步展示（YamlStepItem），
+// 旧报告退回工具步列表（StepItem）。视觉：分组头 + 纵向轨道时间线，参考 Midscene 侧栏步骤列表
+import { computed, reactive, watch } from 'vue'
 import StepItem from './StepItem.vue'
+import YamlStepItem from './YamlStepItem.vue'
+import { buildYamlSteps, hasYamlView } from '../utils/yaml-steps.js'
 
 const props = defineProps({
   executions: { type: Array, default: () => [] },
   currentExecutionIndex: { type: Number, default: 0 },
   currentTaskId: { type: [String, Number], default: null },
+  currentYamlIndex: { type: Number, default: null },
   singleMode: { type: Boolean, default: false },
   rolledBackIds: { type: Set, default: () => new Set() },
 })
-const emit = defineEmits(['select-task'])
+const emit = defineEmits(['select-task', 'select-yaml'])
 
 // 多任务时默认只展开第一组
 const expanded = reactive({ 0: true })
+// YAML 子步展开状态：key = `${execIndex}:${yamlIndex}`
+const yamlExpanded = reactive({})
 
 const groups = computed(() =>
   props.executions.map((exec, index) => {
@@ -31,13 +37,44 @@ const groups = computed(() =>
     // 缺省才退回步骤耗时之和——与顶部导航/总览标题口径一致。
     const runDurationMs = Number(exec && exec.durationMs)
     const durationMs = Number.isFinite(runDurationMs) && runDurationMs > 0 ? runDurationMs : stepDurationMs
-    return { index, exec, tasks, finished, failed: tasks.length - finished, durationMs }
+    const yamlMode = hasYamlView(exec)
+    const yamlSteps = yamlMode ? buildYamlSteps(exec) : []
+    const statTotal = yamlMode ? yamlSteps.length : tasks.length
+    const statFinished = yamlMode
+      ? yamlSteps.filter((s) => s.status === 'finished').length
+      : finished
+    return {
+      index,
+      exec,
+      tasks,
+      yamlMode,
+      yamlSteps,
+      statTotal,
+      finished: statFinished,
+      failed: statTotal - statFinished,
+      durationMs,
+    }
   })
+)
+
+// 选中 YAML 步时自动展开其子步；切走不主动折叠（保留用户手动展开的状态）
+watch(
+  () => [props.currentExecutionIndex, props.currentYamlIndex],
+  ([execIndex, yamlIndex]) => {
+    if (yamlIndex == null) return
+    yamlExpanded[`${execIndex}:${yamlIndex}`] = true
+  },
+  { immediate: true }
 )
 
 function toggle(index) {
   if (props.singleMode) return
   expanded[index] = !expanded[index]
+}
+
+function toggleYaml(execIndex, yamlIndex) {
+  const key = `${execIndex}:${yamlIndex}`
+  yamlExpanded[key] = !yamlExpanded[key]
 }
 
 function fmtDuration(ms) {
@@ -49,6 +86,10 @@ function fmtDuration(ms) {
 
 function onSelect(execIndex, taskId) {
   emit('select-task', execIndex, taskId)
+}
+
+function onSelectYaml(execIndex, yamlIndex) {
+  emit('select-yaml', execIndex, yamlIndex)
 }
 </script>
 
@@ -76,20 +117,36 @@ function onSelect(execIndex, taskId) {
           (g.exec && g.exec.name) || '未命名执行'
         }}</span>
         <span class="group-stat" :class="{ 'stat-bad': g.failed > 0 }"
-          >{{ g.finished }}/{{ g.tasks.length }}</span
+          >{{ g.finished }}/{{ g.statTotal }}</span
         >
         <span class="group-duration mono">{{ fmtDuration(g.durationMs) }}</span>
       </header>
       <div v-if="singleMode || expanded[g.index]" class="task-list">
-        <StepItem
-          v-for="(task, ti) in g.tasks"
-          :key="ti"
-          :task="task"
-          :active="g.index === currentExecutionIndex && !!task && task.taskId === currentTaskId"
-          :rolled-back="!!task && props.rolledBackIds.has(String(task.taskId))"
-          @select="onSelect(g.index, $event)"
-        />
-        <p v-if="!g.tasks.length" class="side-empty">（无步骤）</p>
+        <template v-if="g.yamlMode">
+          <YamlStepItem
+            v-for="item in g.yamlSteps"
+            :key="item.index"
+            :item="item"
+            :active="g.index === currentExecutionIndex && item.index === currentYamlIndex"
+            :current-task-id="g.index === currentExecutionIndex ? currentTaskId : null"
+            :expanded="!!yamlExpanded[`${g.index}:${item.index}`]"
+            :rolled-back="props.rolledBackIds.has(String(item.index))"
+            @select="onSelectYaml(g.index, $event)"
+            @toggle="toggleYaml(g.index, $event)"
+            @select-task="onSelect(g.index, $event)"
+          />
+        </template>
+        <template v-else>
+          <StepItem
+            v-for="(task, ti) in g.tasks"
+            :key="ti"
+            :task="task"
+            :active="g.index === currentExecutionIndex && !!task && task.taskId === currentTaskId"
+            :rolled-back="!!task && props.rolledBackIds.has(String(task.taskId))"
+            @select="onSelect(g.index, $event)"
+          />
+        </template>
+        <p v-if="!g.tasks.length && !g.yamlMode" class="side-empty">（无步骤）</p>
       </div>
     </section>
   </div>

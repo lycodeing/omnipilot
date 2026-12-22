@@ -95,6 +95,8 @@ report/
       "thought": "模型思考原文，可为空串",
       "param": { "target": "电子相册" },      // 动作参数；assert 步为 { "text": "..." }
       "errorMessage": null,                  // failed 时非空
+      "caseStepIndex": 0,                    // 可选：所属 YAML 用例步索引（caseSnapshot.steps 下标）；
+                                             // 缺省 = 循环外记账的兜底步（报告侧不归入任何 YAML 步）
       "timing": { "start": 4210, "end": 4522, "durationMs": 312,
                   "modelMs": 2223, "modelOutsideMs": 2223 },
                                              // 后两项可选：归属到本步的模型往返耗时合计 / 其中发生在本步计时窗口之外的部分
@@ -160,7 +162,62 @@ assertions 项的 `screenshotId/evidenceSource/nudges` 为**可选扩展字段**
 
 **缺省规则**：`caseSnapshot` 为可选字段。`RunRecorder` 未传 `caseSnapshot` 时不落键；
 `buildDump` 遇缺省/`null`/`undefined` 同样不落键——旧 run.json 与旧 fixture 形状不变。
-**当前 viewer 不消费该字段**（B 端零改动即可兼容）；若后续要展示「用例版本」需另行提案。
+**viewer 消费**：`useDump.parseReportDocument` 把 dump 顶层 `caseSnapshot` 挂到所属 execution，
+侧栏按 `caseSnapshot.steps` 展示 YAML 步（配合 §2 `caseStepIndex` 与 §2.2 `caseStepResults`）；
+缺省时退回工具步视图（旧报告兼容）。
+
+### 2.2 `caseStepResults`（可选，run.json 与 dump 同名透传）
+
+YAML 步级结果：侧边栏按 YAML 步展示与详情面板「AI 回答」的数据源。与 `caseSnapshot.steps`
+按下标对应；**未出现在数组里的 YAML 步 = 未执行**（fail-fast / timeout 跳过），viewer 按
+`caseSnapshot.steps` 补灰显，不落多余条目。
+
+```jsonc
+"caseStepResults": [
+  {
+    "index": 0,                  // YAML 步索引（caseSnapshot.steps 下标）
+    "status": "finished",        // finished|failed|error|cancelled（与 task 状态同词表）
+    "durationMs": 312,           // 该 YAML 步墙钟耗时（beginStep → finally）
+    "answer": null,              // ai/aiAct/aiQuery/aiAssert 的**最终**收尾文本；纯工具调用收尾
+                                 // （无收尾文本，如 data_store 带 final）时为 null——不记中间推理；
+                                 // 引擎步恒 null
+    "error": null,               // 失败摘要：步骤异常 → engineLog 首个 !ok 的 error →
+                                 // 断言判词 reason → 失败工具步的 error；成功为 null
+    "datasets": [                // 可选：本 YAML 步写入/提取到的数据集（提取结果，缺省不落键）
+      {
+        "name": "web_hn_ask",    // 数据集名
+        "count": 3,              // 本 run 本步写入且仍在库的行数
+        "total": 12,             // 该数据集当前总行数（含旧 run / 其它步骤）
+        "rows": [ { "title": "…" } ]  // 本步写入行内容（最多 50 行；不含 _id/_ts/_run/_step 元信息）
+      }
+    ]
+  }
+]
+```
+
+**提取结果口径**（`run-loop.js` 的 `collectStepDatasets`）：
+- 数据来源＝`store` 数据集行（工具调用时已写 `_run`/`_step`），按「本 run + 本 YAML 步索引」
+  过滤——只归属本步写入的行，不混旧 run/旧步骤数据（与断言样本同口径）。
+- 候选数据集名：本步成功记账的 `data_extract` / `data_store` 工具步的 target，以及
+  `aiQuery` 的 `name` 声明（`data_query` 只读，不记）。
+- `rows` 最多 50 行（超出以 `count` 报全量）；无写入/无 store 时不落 `datasets` 键
+  （旧形状不变）。脱敏：dump 端 `redactDump` 对 `rows` 深遍历按值替换敏感值。
+
+**写入方**：`RunRecorder.recordCaseStep()`（`src/recorder/index.js`），run-loop 每步
+`finally` 调一次（`src/session/run-loop.js` 的 `recordCaseStepOutcome`）。
+**脱敏**：`answer`/`error` 为模型自由文本，run.json 写盘走 recorder 全文兜底扫描；
+dump 端 `redactDump` 按值替换已登记的敏感值（保留解释上下文，同 `assertions.reason` 口径）。
+**缺省规则**：可选字段；`RunRecorder` 从未记账不落键，`buildDump` 遇缺省/`null`/非数组不落键
+——旧 run.json 与旧 fixture 形状不变。
+
+**viewer 消费口径**（B 端）：
+- `useDump.parseReportDocument` 把 dump 顶层 `caseSnapshot` / `caseStepResults` 挂到所属
+  execution（多组 dump 各挂各的）。
+- `hasYamlView(execution)`：有 `caseSnapshot.steps` 且（任一 task 带 `caseStepIndex` 或
+  `caseStepResults` 非空）→ 侧栏/详情走 YAML 步视图；否则退回既有工具步视图（旧报告兼容）。
+- `filterEngineLog` 优先用 `task.caseStepIndex` 精确匹配引擎日志的 YAML 步索引，不再启发式猜算。
+- 回放仍以工具步为帧单位（`buildReplayScripts` 不变）：侧栏高亮「当前工具步所属的 YAML 步」，
+  详情面板按 YAML 步展示并标出当前子步。
 
 ---
 
@@ -449,6 +506,8 @@ C 自建 `test/fixtures/run.sample.json`（§14.1 形状：≥5 步覆盖 tap+lo
 | 2026-12-16 插件集成面 | §2 新增可选 `caseSnapshot`（用例身份快照，run.json 与 dump 同名透传）；新增 §8 进度事件流协议 | 平台侧需自证「报告对应哪版用例」并实时跟踪执行进度。两者均为**向后兼容的加法**：`caseSnapshot` 缺省不落键（viewer 零改动）；事件流仅在 `--events` 显式开启时存在，不影响 run.json/dump 形状与既有 stdout 契约。回归：test/session-case-snapshot.test.js、test/recorder-run.test.js、report/test/recorder.test.js、test/recorder-events.test.js |
 | 2026-12-18 证据接线修复 | run.json 删除 `extracts` 键（`RunRecorder.setExtracts` 方法一并删除；本仓 `report/test/fixtures/run.sample.json` 同步移除） | 该键自诞生起无生产调用方（全仓唯一调用点在测试自身）也无消费方（`buildDump`/viewer 均不读取），恒为 `null`，属死字段清理。dump 形状不受影响——`buildDump` 从未透传该键，§2 缺省规则原本也未收录它。回归：test/recorder-run.test.js、report/test/recorder.test.js |
 | 2026-12-19 模型耗时修复 | §2 新增可选 `timing.modelMs`、`timing.modelOutsideMs` 与顶层 `modelStats`；§4.1 `meta.modelStats`；§5.1 `buildDump` 透传；§8.4 补步骤嵌套说明；`aiAssert` 记账步改为从步骤开头开记（`durationMs` 覆盖判定输入截图、模型判定与催答兜底） | 报告「模型往返」几乎恒为 0 的两层原因：(1) `aiAssert` 在模型判定完成后才 `startStep`，耗时恒 0～1ms；(2) agent 每轮调工具前的模型耗时不落在任何步骤上（实测一次 117 秒的运行模型调用合计 68.2 秒，报告显示 2ms）。均为**向后兼容的加法**：新键缺省不落，旧 run.json/dump 形状不变，viewer 对旧报告沿用按步骤类型归类的口径；事件流 v1 载荷不变。回归：test/recorder-model-turns.test.js、test/session-run-loop.test.js、report/viewer/test/donut-data.test.js |
+| 2026-12-22 报告提取结果 | §2.2 `caseStepResults[]` 新增可选 `datasets`（提取结果：数据集名/行数/行数据）；`/tmp` 实测暴露 `aiQuery` 提取结果只写数据集不报告 | 报告侧原先看不到 `aiQuery`/`data_extract`/`data_store` 写进数据集的真实内容（run.json 无数据行，`store` 在报告之外）。行数据按 `_run`+`_step` 从 store 回读归属本 YAML 步，最多 50 行，缺省不落键——**向后兼容的加法**，旧 run.json/dump 形状不变。回归：test/session-run-loop.test.js、test/recorder-run.test.js、report/test/recorder.test.js、report/viewer/test/yaml-steps.test.js |
+| 2026-12-22 报告 YAML 步视图 | §2 task 新增可选 `caseStepIndex`；新增 §2.2 `caseStepResults`（run.json/dump 同名透传）；§2.1 的「viewer 不消费 caseSnapshot」更正为 viewer 已消费；§4.1 `parseReportDocument` 把 `caseSnapshot`/`caseStepResults` 挂到所属 execution；`filterEngineLog` 优先 `caseStepIndex` 精确匹配 | 报告侧边栏原按工具步（tap/input/…）展示，与用户对照 YAML 看流程的诉求不符；「AI 对步骤的理解」（ai/aiQuery 最终回答）此前未落盘（`ctx.lastThought` 在步骤结束才赋值，工具步 `thought` 实为上一步残留，已改为步首清空）。`caseStepIndex` 为跑侧新增归属字段，`caseStepResults` 为 YAML 步级结果，均为**向后兼容的加法**：缺省不落键，旧报告退回工具步视图（不猜映射、不补假数据）。回归：test/session-run-loop.test.js、test/recorder-run.test.js、report/test/recorder.test.js、report/viewer/test/yaml-steps.test.js、report/viewer/test/use-dump.test.js、report/viewer/test/step-detail.test.js |
 
 ---
 

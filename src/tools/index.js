@@ -227,7 +227,7 @@ export function withRecording(tool, ctx) {
   return {
     ...tool,
     execute: async (id, params, signal, onUpdate, execCtx) => {
-      const handle = recorder.startStep(tool.name, targetOf(params));
+      const handle = recorder.startStep(tool.name, targetOf(params), ctx.currentStepIndex);
       const secretsBefore = ctx.secretCalls?.length ?? 0;
       try {
         const res = await execute(id, params, signal, onUpdate, execCtx);

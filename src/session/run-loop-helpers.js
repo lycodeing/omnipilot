@@ -24,6 +24,31 @@ export function lastAssistantText(session) {
   return null;
 }
 
+/**
+ * 本步**最终** assistant 响应的文本：只认当前轮最后一条 assistant 消息且必须含文本。
+ * 与 lastAssistantText 的区别：后者为 thought 归因会继续向前扫到更早的文本，
+ * 纯工具调用收尾时会把**中间推理**当成最终回答（报告「AI 回答」错位）。
+ * 本函数在最后一条 assistant 是纯 toolCall 时返回 null——没有收尾文本就是没有 AI 回答。
+ * @param {object} session
+ * @returns {string|null}
+ */
+export function finalAssistantText(session) {
+  try {
+    const msgs = session?.agent?.state?.messages ?? session?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m?.role === 'user') break;
+      if (m?.role !== 'assistant') continue;
+      const parts = Array.isArray(m.content)
+        ? m.content.filter((c) => c?.type === 'text').map((c) => c.text ?? '')
+        : (typeof m.content === 'string' ? [m.content] : []);
+      const text = parts.join('\n').trim();
+      return text || null;
+    }
+  } catch { /* 会话不可读则无最终回答 */ }
+  return null;
+}
+
 // 非 tool 路径（aiWaitFor 等直记账的步）的报告取证截图：fire-and-forget，
 // 与工具层同款模式（serial 队列保证时序、失败不阻断、finish 前统一排空）。
 // R3：入档前与工具步 withRecording → redactShot 同口径遮罩——用最近一次 dumpTree

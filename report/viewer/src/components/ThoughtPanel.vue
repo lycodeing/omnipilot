@@ -20,6 +20,8 @@ const props = defineProps({
   assertions: { type: Array, default: () => [] },
   engineLog: { type: Array, default: () => [] },
   screenshots: { type: Object, default: () => ({}) },
+  // 嵌入 YAML 步详情时由父级（YamlStepDetail）展示类型/状态头，隐藏本组件头部避免重复
+  embedded: { type: Boolean, default: false },
 })
 
 // ---- 基础状态 ----
@@ -98,8 +100,8 @@ const rawEngineLog = computed(() => stepEngineLog.value.length ? safeJsonStringi
 
 <template>
   <div class="step-detail" v-if="task">
-    <!-- 头部：类型 + 目标 + 状态徽章 -->
-    <div class="sd-header">
+    <!-- 头部：类型 + 目标 + 状态徽章（嵌入 YAML 步详情时由父级展示，隐藏避免重复） -->
+    <div v-if="!embedded" class="sd-header">
       <div class="sd-title-row">
         <span class="sd-type">{{ task.type }}</span>
         <span class="sd-id mono">#{{ task.taskId }}</span>
@@ -264,8 +266,8 @@ const rawEngineLog = computed(() => stepEngineLog.value.length ? safeJsonStringi
       </details>
     </div>
 
-    <!-- 底部元信息栏 -->
-    <div class="sd-footer">
+    <!-- 底部元信息栏（嵌入 YAML 步详情时由 YamlStepDetail 统一展示） -->
+    <div v-if="!embedded" class="sd-footer">
       <span class="sd-meta-item">耗时 <b class="mono">{{ fmtDuration(durationMs) }}</b></span>
       <span v-if="modelMs" class="sd-meta-item">模型往返 <b class="mono">{{ fmtDuration(modelMs) }}</b></span>
       <span v-if="locateDumpMs != null" class="sd-meta-item">dump <b class="mono">{{ locateDumpMs }}ms</b></span>

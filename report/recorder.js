@@ -142,15 +142,31 @@ export function redactDump(dump) {
       if (typeof task.errorMessage === 'string') task.errorMessage = token;
     }
   }
-  if (byValue.size && Array.isArray(dump.assertions)) {
+  if (byValue.size) {
     // 长值优先：短值是长值子串时（p@ss / p@ssw0rd），先匹配长值避免留下半截明文。
     // 与 src/recorder/index.js buildRedactor 同口径：K 个值合成单个交替正则一次扫描。
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const values = [...byValue.keys()].sort((a, b) => b.length - a.length);
     const re = new RegExp(values.map(esc).join('|'), 'g');
-    for (const a of dump.assertions) {
-      if (a && typeof a.reason === 'string') {
-        a.reason = a.reason.replace(re, (m) => byValue.get(m)?.token ?? m);
+    const scrub = (v) => (typeof v === 'string' ? v.replace(re, (m) => byValue.get(m)?.token ?? m) : v);
+    for (const a of dump.assertions ?? []) {
+      if (a && typeof a.reason === 'string') a.reason = scrub(a.reason);
+    }
+    // YAML 步结果（契约 §2.2）：answer/error 是模型自由文本，按值脱敏保留解释上下文；
+    // datasets 行数据来自页面提取，任何字符串值（含嵌套对象）同样按值替换敏感值。
+    const scrubDeep = (v) => (Array.isArray(v)
+      ? v.map(scrubDeep)
+      : (v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubDeep(x)]))
+        : scrub(v)));
+    for (const r of dump.caseStepResults ?? []) {
+      if (!r || typeof r !== 'object') continue;
+      if (typeof r.answer === 'string') r.answer = scrub(r.answer);
+      if (typeof r.error === 'string') r.error = scrub(r.error);
+      if (Array.isArray(r.datasets)) {
+        for (const d of r.datasets) {
+          if (d && Array.isArray(d.rows)) d.rows = d.rows.map((row) => scrubDeep(row));
+        }
       }
     }
   }
@@ -211,6 +227,8 @@ function mapStepToTask(step, { preset, screenshots }) {
     task.param = param;
     secretParamFromRedacted(rawResult, param);
   }
+  // 所属 YAML 用例步索引（可选，契约 §2）：报告侧按此把工具步归回 YAML 步。
+  if (step.caseStepIndex != null) task.caseStepIndex = step.caseStepIndex;
   if (step.locate) task.locate = { ...step.locate };
   if (step.screenshot) {
     const id = (preset && (preset[step.index] ?? preset[String(step.index)])) || crypto.randomUUID();
@@ -254,6 +272,8 @@ export function buildDump(runJson, opts = {}) {
   if (Array.isArray(run.engineLog)) dump.engineLog = run.engineLog;
   // 用例身份快照：可选字段，旧 run.json 无该键时不落（viewer 不消费即天然兼容）。
   if (run.caseSnapshot != null) dump.caseSnapshot = run.caseSnapshot;
+  // YAML 步级结果：可选字段，旧 run.json 无该键时不落（报告契约 §2.2）。
+  if (Array.isArray(run.caseStepResults)) dump.caseStepResults = run.caseStepResults;
   // 模型往返总账：可选字段，旧 run.json 无该键时不落（viewer 耗时分析消费）。
   if (run.modelStats != null) dump.modelStats = run.modelStats;
   return dump;

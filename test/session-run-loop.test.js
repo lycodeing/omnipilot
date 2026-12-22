@@ -1540,3 +1540,209 @@ test('控制台逐步日志：标记按步骤最终结果——最后一个工�
   assert.ok(line.includes('✓ ai'), `步骤已恢复应标 ✓，实际：${line}`);
   assert.ok(!line.includes('✗'), '旧实现取最后一个工具步（failed）会误标 ✗');
 });
+
+// —— YAML 步级结果（caseStepResults，报告契约 §2.2）与 ctx.lastThought 清理 ——
+
+test('caseStepResults：引擎步/agent 步/断言步各落一条；未执行步（timeout 跳过）不落', async (t) => {
+  const caseObj = { name: 'yaml-steps', steps: [
+    { type: 'aiTap', text: '热榜' },
+    { type: 'ai', text: '点开第一篇文章' },
+    { type: 'aiAssert', text: '能看到详情' },
+    { type: 'aiTap', text: '不会执行' },
+  ] };
+  const device = fakeDevice({
+    locate: (() => { let n = 0; return async () => (++n <= 2
+      ? { ok: true, bounds: [0, 0, 10, 10], center: [5, 5], strategy: 'exact_text', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: null }
+      : { ok: false, bounds: null, center: null, strategy: 'none', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: 'LOCATE_MISS', code: 'LOCATE_MISS' }); })(),
+  });
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj });
+  // ai 步必须真实调工具（零工具的动作步会判失败）：第 1 轮调 tap 并带文本收尾
+  session.prompt = async (text, opts) => {
+    session.prompts.push(text);
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (text.includes('点开第一篇文章')) {
+      await toolMap.get('tap').execute('c1', { target: '第一篇' });
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点开第一篇文章' }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '{"passed": false, "reason": "未看到详情"}' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  const doc = await recorder.finish(status);
+  const results = doc.caseStepResults;
+  assert.ok(Array.isArray(results), '应落 caseStepResults');
+  assert.deepEqual(results.map((r) => r.index), [0, 1, 2], '未执行的步骤 3 不落条目（缺省=未执行）');
+  assert.equal(results[0].status, 'finished');
+  assert.equal(results[0].answer, null, '引擎步没有 AI 回答');
+  assert.ok(results[0].durationMs >= 0);
+  assert.equal(results[1].status, 'finished');
+  assert.equal(results[1].answer, '已点开第一篇文章', 'ai 步记最终回答');
+  assert.equal(results[2].status, 'failed', '断言失败 → failed');
+  assert.equal(results[2].answer, '{"passed": false, "reason": "未看到详情"}');
+  assert.equal(results[2].error, '未看到详情', 'error 取断言判词 reason');
+});
+
+test('ctx.lastThought 在步首清理：上一步回答不串进下一步的工具步 thought', async (t) => {
+  const caseObj = { name: 'thought-clean', steps: [
+    { type: 'ai', text: '点开第一篇文章' },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  session.prompt = async (text) => {
+    session.prompts.push(text);
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    await toolMap.get('tap').execute('c1', { target: '第一篇' });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '已点开第一篇文章' }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  const tapSteps = doc.steps.filter((s) => s.type === 'tap');
+  assert.equal(tapSteps.length, 2, 'agent 步一次 + 引擎步一次');
+  assert.notEqual(tapSteps[1].thought, '已点开第一篇文章', '上一步的 AI 回答不得串进引擎步 thought');
+  assert.equal(tapSteps[1].caseStepIndex, 1, '引擎步带所属 YAML 步索引');
+});
+
+test('caseStepResults：引擎步失败 error 取 engineLog 首个 !ok 的原因', async (t) => {
+  const device = fakeDevice({ locate: async () => ({ ok: false, bounds: null, center: null, strategy: 'none', treeCacheHit: false, vlmCacheHit: false, dumpMs: 1, identity: null, error: 'LOCATE_MISS', code: 'LOCATE_MISS' }) });
+  const caseObj = { name: 'engine-fail-result', steps: [{ type: 'aiTap', text: '不存在' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { device, caseObj, answers: ['未找到'] });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'fail');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.caseStepResults.length, 1);
+  assert.equal(doc.caseStepResults[0].status, 'failed');
+  assert.ok(String(doc.caseStepResults[0].error).length > 0, '失败步 error 非空');
+});
+
+test('caseStepResults：步骤异常 → error 状态并带异常信息', async (t) => {
+  const caseObj = { name: 'step-error', steps: [{ type: 'aiTap', text: '热榜' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  // 让工具记账包装的 recorder.startStep 抛异常（在 withRecording 的 try 之外 → 穿透到步骤级 catch）
+  recorder.startStep = () => { throw new Error('boom'); };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'error');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.caseStepResults.length, 1);
+  assert.equal(doc.caseStepResults[0].status, 'error');
+  assert.equal(doc.caseStepResults[0].error, 'boom');
+});
+
+test('caseStepResults：recorder 未实现 recordCaseStep（旧假 recorder）不阻断 run', async (t) => {
+  const caseObj = { name: 'no-record-method', steps: [{ type: 'aiTap', text: '热榜' }] };
+  const { ctx, session, gov, toolMap, recorder } = setup(t, { caseObj });
+  const fakeRecorder = {
+    stepCount: 0, stepsSince: () => [], startStep: () => ({ index: 0, end() {} }),
+    addRollback() {}, attachScreenshot() {}, addAssertion() {}, addNetworkEvent() {}, recordModelTurn() {},
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder: fakeRecorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  await recorder.finish(status);
+});
+
+// —— AI 回答只记最终收尾文本（实测回归：aiQuery 以 data_store 纯工具调用收尾，
+//    中间推理「I need to scroll to the top…」曾被 lastAssistantText 误当最终回答） ——
+test('caseStepResults.answer：纯工具调用收尾的 aiQuery 不把中间推理记为 AI 回答', async (t) => {
+  const caseObj = { name: 'query-tool-end', steps: [{ type: 'aiQuery', text: '提取榜单前3条标题', name: 'hotlist' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  ctx.store = { clear: async () => {}, append: async () => ({ written: 3 }), upsert: async () => ({ written: 3 }), read: async () => [] };
+  for (const tool of buildTools(ctx)) toolMap.set(tool.name, tool);
+  session.prompt = async (text) => {
+    session.prompts.push(text);
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    // 中间推理轮：带文本但下一轮还有工具调用
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'I need to scroll to the top first.' }] });
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text: '继续' }] });
+    // 收尾轮：只调工具（data_store），无文本
+    await toolMap.get('data_store').execute('c1', { name: 'hotlist', action: 'append', rows: [{ title: 'A' }], final: true });
+    session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'data_store', arguments: {} }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.caseStepResults.length, 1);
+  assert.equal(doc.caseStepResults[0].answer, null, '纯工具调用收尾 → 没有最终 AI 回答（不得记中间推理）');
+});
+
+test('caseStepResults.answer：模型有收尾文本时正常记录最终回答', async (t) => {
+  const caseObj = { name: 'query-text-end', steps: [{ type: 'aiQuery', text: '查询当前档位' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  const session2 = session;
+  session2.prompt = async (text) => {
+    session2.prompts.push(text);
+    session2.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    session2.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '中间推理' }] });
+    session2.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: '当前档位 off' }] });
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  assert.equal(doc.caseStepResults[0].answer, '当前档位 off', '记最后一条含文本的 assistant 消息');
+});
+
+// —— 提取结果（datasets）：写到数据集里的行按 _run+_step 归属 YAML 步 ——
+
+test('caseStepResults.datasets：本步写入的数据集行被收集（只含本 run 本步写入）', async (t) => {
+  const caseObj = { name: 'extract-ds', steps: [
+    { type: 'aiQuery', text: '提取榜单前2条标题', name: 'hotlist' },
+    { type: 'aiTap', text: '热榜' },
+  ] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  // 内存假 store（支持 read/append/clear，行带 _run/_step 元信息，与真实 store 口径一致）
+  const data = new Map();
+  data.set('hotlist', [
+    { _id: 'old1', _run: 'run-old', _step: 5, title: '旧 run 的行' },
+    { _id: 'old2', _run: 'run-old', _step: 0, title: '旧 run 的行2' },
+  ]);
+  ctx.store = {
+    append: async (name, rows, meta = {}) => {
+      const list = data.get(name) || [];
+      let written = 0;
+      for (const r of rows) { list.push({ ...r, _run: meta.run ?? null, _step: meta.step ?? null }); written++; }
+      data.set(name, list);
+      return { written };
+    },
+    upsert: async () => ({ written: 0, merged: 0 }),
+    read: async (name) => (data.get(name) || []).map((r) => ({ ...r })),
+    clear: async (name) => { data.delete(name); },
+  };
+  for (const tool of buildTools(ctx)) toolMap.set(tool.name, tool);
+  session.prompt = async (text) => {
+    session.prompts.push(text);
+    session.agent.state.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+    if (text.includes('提取榜单')) {
+      await toolMap.get('data_store').execute('c1', {
+        name: 'hotlist', action: 'clear', final: true,
+        rows: [{ title: 'Claude won\'t finish' }, { title: 'DeepSeek prices' }],
+      });
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'data_store', arguments: {} }] });
+    } else {
+      session.agent.state.messages.push({ role: 'assistant', content: [{ type: 'text', text: 'ok' }] });
+    }
+  };
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  const r0 = doc.caseStepResults.find((r) => r.index === 0);
+  assert.ok(Array.isArray(r0.datasets), 'aiQuery 步应带 datasets');
+  assert.equal(r0.datasets.length, 1);
+  assert.equal(r0.datasets[0].name, 'hotlist');
+  assert.equal(r0.datasets[0].count, 2, '只计本 run 本步写入的 2 行（不混旧 run 2 行）');
+  assert.equal(r0.datasets[0].total, 2, 'clear 后数据集总行数为 2');
+  assert.deepEqual(r0.datasets[0].rows.map((x) => x.title), ["Claude won't finish", 'DeepSeek prices']);
+  assert.equal('_id' in r0.datasets[0].rows[0], false, '不带内部元信息字段');
+  assert.equal('_run' in r0.datasets[0].rows[0], false);
+  // 未写入数据集的 aiTap 步不落 datasets
+  const r1 = doc.caseStepResults.find((r) => r.index === 1);
+  assert.equal('datasets' in r1, false);
+});
+
+test('caseStepResults.datasets：无 store 或无写入时不落键（旧形状兼容）', async (t) => {
+  const caseObj = { name: 'no-extract', steps: [{ type: 'aiTap', text: '热榜' }] };
+  const { ctx, recorder, session, gov, toolMap } = setup(t, { caseObj });
+  const { status } = await runCaseLoop({ ctx, session, recorder, toolMap, gov, flags: { yes: true, quiet: true }, caseObj, runDeadline: 0, modelCfg: {}, planCache: { get: () => null, put() {}, delete() {} } });
+  assert.equal(status, 'pass');
+  const doc = await recorder.finish(status);
+  assert.equal('datasets' in doc.caseStepResults[0], false);
+});

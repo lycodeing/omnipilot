@@ -10,7 +10,9 @@ import { formatDuration } from './utils/donut-data.js'
 import Sidebar from './components/Sidebar.vue'
 import Player from './components/Player.vue'
 import ThoughtPanel from './components/ThoughtPanel.vue'
+import YamlStepDetail from './components/YamlStepDetail.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
+import { buildYamlSteps, hasYamlView } from './utils/yaml-steps.js'
 
 // P1-2：数据由 main.js 解析一次并 provide('reportData')；这里 inject 复用，避免二次全量解析
 // （inject 缺失时才回退自行解析，保证组件在独立挂载场景仍可用）
@@ -26,7 +28,8 @@ const rolledBackIds = new Set(
 )
 
 const currentExecutionIndex = ref(0)
-const currentTaskId = ref(null) // null = 总览视图（未选步骤）
+const currentTaskId = ref(null) // 当前工具步（回放帧联动 / 旧报告侧栏）
+const currentYamlIndex = ref(null) // 当前 YAML 步索引（新报告侧栏/详情；null = 未选）
 const playerRef = ref(null)
 
 // 响应式状态：平板抽屉开关 / 手机 Tab（replay=播放器+详情，steps=步骤时间线）
@@ -43,6 +46,14 @@ const currentTask = computed(
   () => currentExecutionTasks.value.find((t) => t && t.taskId === currentTaskId.value) || null
 )
 
+// YAML 步视图（新报告）：caseSnapshot.steps + caseStepIndex/caseStepResults
+const yamlMode = computed(() => hasYamlView(currentExecution.value))
+const yamlSteps = computed(() => (yamlMode.value ? buildYamlSteps(currentExecution.value) : []))
+const currentYamlItem = computed(() => {
+  if (!yamlMode.value || currentYamlIndex.value == null) return null
+  return yamlSteps.value.find((item) => item.index === currentYamlIndex.value) || null
+})
+
 const modelBriefs = computed(() =>
   Array.isArray(meta.modelBriefs) ? meta.modelBriefs.filter((b) => b && typeof b === 'object') : []
 )
@@ -56,18 +67,18 @@ const stageAspectStyle = computed(() => stageStyleVars(stageProfile.value))
 // 纯函数 computePassRate 负责统计与文案，组件只负责展示。
 const passRate = computed(() => computePassRate({ executions, assertions: data.assertions }))
 
-// 全部步骤数（侧栏标题计数）
+// 全部步骤数（侧栏标题计数）：YAML 视图按 YAML 步计，旧报告按工具步计
 const totalSteps = computed(() =>
-  executions.reduce(
-    (n, exec) => n + (exec && Array.isArray(exec.tasks) ? exec.tasks.length : 0),
-    0
-  )
+  executions.reduce((n, exec) => {
+    if (hasYamlView(exec)) return n + buildYamlSteps(exec).length
+    return n + (exec && Array.isArray(exec.tasks) ? exec.tasks.length : 0)
+  }, 0)
 )
 
 const engineLog = computed(() => (Array.isArray(data.engineLog) ? data.engineLog : []))
 
-// 详情面板视图模式：null taskId → 总览；有 taskId → 步骤详情
-const showOverview = computed(() => currentTaskId.value == null)
+// 详情面板视图模式：YAML 步或工具步均未选 → 总览；否则步骤详情
+const showOverview = computed(() => currentTaskId.value == null && currentYamlIndex.value == null)
 
 const statusText = computed(() => {
   const s = meta.status || 'unknown'
@@ -92,10 +103,29 @@ function isStr(v) {
   return typeof v === 'string'
 }
 
+// 工具步 taskId → 所属 YAML 步索引（新报告；旧报告 task 无 caseStepIndex 返回 null）
+function yamlIndexOfTask(taskId) {
+  const t = currentExecutionTasks.value.find((x) => x && x.taskId === taskId)
+  if (!t || t.caseStepIndex == null) return null
+  const idx = Number(t.caseStepIndex)
+  return Number.isInteger(idx) ? idx : null
+}
+
 // Player 逐帧回报当前 taskId（End 段不发）→ 侧边栏高亮 + 详情面板跟随
 function onTaskChange(taskId) {
   if (taskId == null) return
   currentTaskId.value = taskId
+  // 旧报告保持原有行为：播放逐帧不主动把总览切成步骤详情
+  if (!yamlMode.value) return
+  // task 无 caseStepIndex（循环外记账的兜底步）→ 详情退回该工具步的 ThoughtPanel
+  currentYamlIndex.value = yamlIndexOfTask(taskId)
+}
+
+function seekAfterTick(taskId) {
+  void nextTick(() => {
+    const player = playerRef.value
+    if (player) void Promise.resolve(player.seekToTask(taskId)).catch(() => {})
+  })
 }
 
 // 侧边栏选步 → 切 execution（如需）→ 等 Player 重建完成 → seekToTask
@@ -103,18 +133,33 @@ function onTaskChange(taskId) {
 function onSelectTask(executionIndex, taskId) {
   currentExecutionIndex.value = executionIndex
   currentTaskId.value = taskId
+  if (yamlMode.value) {
+    const idx = yamlIndexOfTask(taskId)
+    if (idx != null) currentYamlIndex.value = idx
+  }
   sidebarOpen.value = false
   viewTab.value = 'replay'
-  void nextTick(() => {
-    const player = playerRef.value
-    if (player) void Promise.resolve(player.seekToTask(taskId)).catch(() => {})
-  })
+  seekAfterTick(taskId)
+}
+
+// 侧边栏选 YAML 步：切 execution → 选中该 YAML 步 → seek 到其第一个工具步首帧
+// （未执行的 YAML 步没有工具步：只展示详情，不 seek）
+function onSelectYaml(executionIndex, yamlIndex) {
+  currentExecutionIndex.value = executionIndex
+  currentYamlIndex.value = yamlIndex
+  const item = yamlSteps.value.find((x) => x.index === yamlIndex) || null
+  const firstTask = item && item.tasks && item.tasks.length ? item.tasks[0] : null
+  currentTaskId.value = firstTask ? firstTask.taskId : null
+  sidebarOpen.value = false
+  viewTab.value = 'replay'
+  if (firstTask) seekAfterTick(firstTask.taskId)
 }
 
 // 返回总览：暂停播放器 + 清空选中步骤（P1-9：防止 task-change 立即重设 taskId）
 function backToOverview() {
   if (playerRef.value) playerRef.value.pause()
   currentTaskId.value = null
+  currentYamlIndex.value = null
 }
 </script>
 
@@ -233,9 +278,11 @@ function backToOverview() {
             :executions="executions"
             :current-execution-index="currentExecutionIndex"
             :current-task-id="currentTaskId"
+            :current-yaml-index="currentYamlIndex"
             :single-mode="singleMode"
             :rolled-back-ids="rolledBackIds"
             @select-task="onSelectTask"
+            @select-yaml="onSelectYaml"
           />
         </div>
       </aside>
@@ -264,7 +311,18 @@ function backToOverview() {
             <div class="step-detail-nav">
               <button class="back-overview-btn" type="button" @click="backToOverview">← 总览</button>
             </div>
+            <YamlStepDetail
+              v-if="yamlMode && currentYamlItem"
+              :item="currentYamlItem"
+              :tasks="currentExecutionTasks"
+              :assertions="data.assertions || []"
+              :engine-log="engineLog"
+              :screenshots="screenshots"
+              :current-task-id="currentTaskId"
+              @select-task="onSelectTask(currentExecutionIndex, $event)"
+            />
             <ThoughtPanel
+              v-else
               :task="currentTask"
               :tasks="currentExecutionTasks"
               :assertions="data.assertions || []"

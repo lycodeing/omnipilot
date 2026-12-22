@@ -98,6 +98,13 @@ export function parseReportDocument(doc = document) {
         if (!exec || typeof exec !== 'object') continue
         // 把本组 run 总时长挂到 execution 上：OverviewPanel 合计与侧栏分组耗时都以此为准。
         if (dumpDurationMs != null && !Number.isFinite(exec.durationMs)) exec.durationMs = dumpDurationMs
+        // 用例快照与 YAML 步级结果：dump 顶层字段挂到所属 execution（侧栏按 YAML 步展示消费）。
+        if (dump.caseSnapshot && typeof dump.caseSnapshot === 'object' && !exec.caseSnapshot) {
+          exec.caseSnapshot = dump.caseSnapshot
+        }
+        if (Array.isArray(dump.caseStepResults) && !Array.isArray(exec.caseStepResults)) {
+          exec.caseStepResults = dump.caseStepResults
+        }
         executions.push(exec)
       }
     }

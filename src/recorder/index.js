@@ -14,6 +14,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 const STATUSES = ['pass', 'fail', 'error', 'timeout', 'cancelled'];
+// YAML 步结果状态（报告契约 §2.2）：与 task 状态同词表，缺省（未出现在数组）= 未执行
+const CASE_STEP_STATUSES = ['finished', 'failed', 'error', 'cancelled'];
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -106,6 +108,7 @@ export class RunRecorder {
     this._network = [];
     this._rollbacks = [];
     this._engineLog = [];
+    this._caseStepResults = [];
     this._contextLayers = [];
     this._uiDumps = [];
     // 模型往返耗时（报告「模型往返」的数据源）：_modelStats 是 run 级总账，首次记账才建——
@@ -265,7 +268,9 @@ export class RunRecorder {
     }
   }
 
-  startStep(type, target = null) {
+  // caseStepIndex：本步所属 YAML 用例步索引（可选；跑侧装配期传入，报告侧据此把
+  // 引擎记账步归回 YAML 步，侧边栏可按 YAML 步分组对照，不再读时启发式猜算）。
+  startStep(type, target = null, caseStepIndex = null) {
     if (this._finished) throw new Error('run 已收尾，不能再 startStep');
     const absStart = Date.now();
     const index = this._steps.length;
@@ -280,6 +285,7 @@ export class RunRecorder {
       screenshot: null,
       error: null,
     };
+    if (caseStepIndex != null) step.caseStepIndex = caseStepIndex;
     this._steps.push(step);
     this._stepStarts.push(absStart);
     // 步骤外带工具调用的模型轮次（模型决定本次动作的时间）由本步认领，只认领一次。
@@ -416,6 +422,36 @@ export class RunRecorder {
     this._schedulePartial();
   }
 
+  // YAML 步级结果（报告契约 §2.2）：侧边栏按 YAML 步展示与详情面板「AI 回答」的数据源。
+  // 未执行的 YAML 步（fail-fast / timeout 跳过）不落条目——缺省即未执行。
+  recordCaseStep({ index, status, durationMs = 0, answer = null, error = null, datasets = null } = {}) {
+    if (!Number.isInteger(index) || index < 0) throw new Error('recordCaseStep.index 必须是非负整数');
+    if (!CASE_STEP_STATUSES.includes(status)) {
+      throw new Error(`recordCaseStep.status 必须是 ${CASE_STEP_STATUSES.join('|')}，收到 "${status}"`);
+    }
+    const item = {
+      index,
+      status,
+      durationMs: Number.isFinite(Number(durationMs)) ? Math.max(0, Number(durationMs)) : 0,
+      answer: answer == null ? null : String(answer),
+      error: error == null ? null : String(error),
+    };
+    // 提取结果（可选）：本步写入的数据集名与行数据；空数组/缺省不落键（旧形状不变）
+    if (Array.isArray(datasets) && datasets.length) {
+      item.datasets = datasets
+        .filter((d) => d && typeof d === 'object' && typeof d.name === 'string' && d.name)
+        .map((d) => ({
+          name: d.name,
+          count: Number.isFinite(Number(d.count)) ? Math.max(0, Number(d.count)) : 0,
+          total: Number.isFinite(Number(d.total)) ? Math.max(0, Number(d.total)) : 0,
+          rows: Array.isArray(d.rows) ? structuredClone(d.rows) : [],
+        }));
+      if (!item.datasets.length) delete item.datasets;
+    }
+    this._caseStepResults.push(item);
+    this._schedulePartial();
+  }
+
   setContextLayers(layers) {
     if (!Array.isArray(layers)) throw new Error('setContextLayers 需要数组');
     this._contextLayers = layers;
@@ -451,6 +487,8 @@ export class RunRecorder {
     // 用例身份快照：可选字段，缺省不落键——旧调用点与旧 run.json 形状不变。
     // 深拷贝：快照须与运行期可能被改写的步骤对象解耦（报告端 redactDump 会原地改写）。
     if (this._caseSnapshot) doc.caseSnapshot = structuredClone(this._caseSnapshot);
+    // YAML 步级结果：可选字段，从未记账不落键——旧 run.json 形状不变（报告契约 §2.2）。
+    if (this._caseStepResults.length) doc.caseStepResults = this._caseStepResults.map((r) => ({ ...r }));
     // 模型往返总账：可选字段，从未记账不落键——旧 run.json 形状不变
     if (this._modelStats) doc.modelStats = { ...this._modelStats };
     return doc;
