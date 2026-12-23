@@ -1040,8 +1040,8 @@ async function runOne(caseObj, { flags, serial, bridge: sharedBridge = null, run
 }
 
 // ask "<question>" — 只读问答：只放行感知/等待/数据查询类工具
-/** ask 只读工具白名单：感知/等待/数据查询类，绝不点击或输入 */
-const ASK_READ_ONLY_TOOLS = new Set(['screen', 'uitree', 'locate', 'screen_diff', 'read', 'wait_idle', 'wait_element', 'net_status', 'ui_dump', 'data_query']);
+/** ask 只读工具白名单：感知/等待/数据查询/基础本地工具类，绝不点击或输入 */
+const ASK_READ_ONLY_TOOLS = new Set(['screen', 'uitree', 'locate', 'screen_diff', 'read', 'wait_idle', 'wait_element', 'net_status', 'ui_dump', 'data_query', 'get_time', 'random', 'uuid', 'calc']);
 
 /**
  * 装配 ask 的模型与视觉兜底：缺配置直接 fail（ask 必须有模型才能回答）。

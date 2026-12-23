@@ -13,7 +13,7 @@
 // MCP 桥放行的工具名是动态的（来自 mcp.json），不进本表——消费端对未知 type 一律
 // 回退显示原始名（typeLabel 的 fallback），图标落 default 圆点。
 
-// 工具名 → 中文标签（§10 契约工具 26 个 + 引擎专用 point_tap）
+// 工具名 → 中文标签（§10 契约工具 32 个 + 引擎专用 point_tap）
 export const STEP_LABELS = {
   // —— 感知（5） ——
   screen: '截图',
@@ -49,6 +49,11 @@ export const STEP_LABELS = {
   // —— 场景循环工具层（设计 §7，src/tools/scenario.js） ——
   auto_flow: '自主流程',
   web_form_flow: '表单作答',
+  // —— 基础本地工具（src/tools/basic.js，不依赖设备） ——
+  get_time: '取时间',
+  random: '随机值',
+  uuid: '唯一ID',
+  calc: '计算',
   // —— ask.js 直记账步（非工具）：bin/ask.js sleep/net 分支、aiWaitFor 分支与 aiAssert 判定段 ——
   sleep: '等待',
   net: '切网',
