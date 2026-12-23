@@ -8,6 +8,7 @@
 import { buildPerceptionTools } from './perception.js';
 import { buildActionTools, ENGINE_ONLY_TOOLS } from './action.js';
 import { buildEnvTools } from './env.js';
+import { buildBasicTools } from './basic.js';
 import { buildDataTools } from './data.js';
 import { buildMcpTools } from './mcp.js';
 import { buildScenarioTools } from './scenario.js';
@@ -103,6 +104,10 @@ export function withObservation(tool, ctx) {
 // 必须由能确认达成的调用（wait_element / wait_idle / 落库类 / 场景引擎）收尾。
 export const FINAL_CAPABLE_TOOLS = new Set(['wait_element', 'wait_idle', 'data_store', 'data_extract', 'data_query', 'auto_flow', 'tap_each_row', 'web_form_flow']);
 
+// 纯本地工具（不依赖设备、不改变画面）：照常记 step，但跳过取证截图——
+// 无设备动作可取证，避免每次白跑一次 adb screencap（Android 0.5~1.5s）。
+export const LOCAL_ONLY_TOOLS = new Set(['get_time', 'random', 'uuid', 'calc']);
+
 // 「成功」判据（final 提前结束用）：ok 且非拒绝，且工具结果没自报未达成——
 // - done === false（tap_each_row 轮数耗尽 / auto_flow / web_form_flow 未完成）不算达成；
 // - data_extract 提取 0 行或剔除了全空行（warning / droppedNullRows：selector 未命中）不算达成，
@@ -162,7 +167,7 @@ export function visibleToolsForPlatform(tools, platformName) {
   return tools.filter((tool) => !excluded.has(tool.name));
 }
 
-// 契约工具（28 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow）：模型工具面 = 契约工具面。
+// 契约工具（32 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow + 基础本地工具 4 个）：模型工具面 = 契约工具面。
 // 引擎专用工具（point_tap，坐标点击）**不在此列**——它只服务 allowCoords 用例的引擎直执行步，
 // 注册给模型等于在模型侧放行像素坐标（DESIGN.md:978 禁止裸坐标）。见 buildEngineTools。
 export function buildTools(ctx) {
@@ -171,6 +176,7 @@ export function buildTools(ctx) {
     ...buildPerceptionTools(ctx),
     ...buildActionTools(ctx),
     ...buildEnvTools(ctx),
+    ...buildBasicTools(ctx),
     ...buildDataTools(ctx),
     ...buildMcpTools(ctx),
     ...buildScenarioTools(ctx),
@@ -190,7 +196,7 @@ export function buildEngineTools(ctx) {
     .map((t) => withRecording(t, ctx));
 }
 
-// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6）+ 场景循环工具层（设计 §7）auto_flow/web_form_flow
+// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6）+ 场景循环工具层（设计 §7）auto_flow/web_form_flow + 基础工具 4 个 = 32
 export const EXPECTED_TOOLS = [
   // 感知
   'screen', 'uitree', 'locate', 'screen_diff', 'read',
@@ -202,12 +208,15 @@ export const EXPECTED_TOOLS = [
   'data_extract', 'data_query', 'data_store', 'secret_get', 'sms_read', 'test_account',
   // 场景循环（设计 §7：auto_flow 通用引擎 + web_form_flow Web 快路径）
   'auto_flow', 'web_form_flow',
+  // 基础（本地纯计算/信息，不依赖设备）
+  'get_time', 'random', 'uuid', 'calc',
 ];
 
 function targetOf(params = {}) {
   return params.target ?? params.appId ?? params.packageName ?? params.provider ?? params.name
     ?? params.profile ?? params.direction ?? params.label ?? params.question
-    ?? params.selector ?? (Array.isArray(params.selectors) ? params.selectors.join('|') : null) ?? null;
+    ?? params.selector ?? (Array.isArray(params.selectors) ? params.selectors.join('|') : null)
+    ?? params.expression ?? params.timezone ?? params.offset ?? params.kind ?? null;
 }
 
 // 截图入档前遮罩：用最近一次 dumpTree 的缓存树（cache.peek()）找 password 节点 bounds，
@@ -263,12 +272,12 @@ export function withRecording(tool, ctx) {
                 ?? Buffer.from(res.content[0].data, 'base64');
               recorder.attachScreenshot(handle.index, await redactShot(raw, ctx));
             } catch { /* 取证失败不影响动作 */ }
-          } else if (!denied) {
+          } else if (!denied && !LOCAL_ONLY_TOOLS.has(tool.name)) {
             if (observedRaw) {
               // 观察包装已截好（动作后附图）：直接入档，不再二次截屏
               recorder.attachScreenshot(handle.index, observedRaw);
             } else {
-              // 报告截图**全覆盖**：每个工具步都留终态截图——失败步的截图
+              // 报告截图**全覆盖**（纯本地工具 LOCAL_ONLY_TOOLS 除外）：每个设备工具步都留终态截图——失败步的截图
               // 恰是诊断依据，只读工具（read/uitree/wait_element）的截图则是"决策当时画面"的证据。取证截图移出关键路径
               // （性能）：不 await（adb 回传 0.5~1.5s），serial 队列保证"截图排在下一动作
               // 之前"的画面时序；Promise 挂 recorder 待写队列，finish 前统一排空不丢图。

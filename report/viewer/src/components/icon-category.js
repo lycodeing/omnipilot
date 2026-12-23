@@ -33,6 +33,11 @@ export const ICON_CATEGORY = {
   wait_element: 'clock',
   // 断言判定（ask.js 直记账步）：与历史 assert 同款图标
   aiAssert: 'assert',
+  // 基础本地工具（src/tools/basic.js）：时间用时钟，随机/ID/计算归数据类
+  get_time: 'clock',
+  random: 'extract',
+  uuid: 'extract',
+  calc: 'extract',
   // 数据/状态
   read: 'extract',
   data_extract: 'extract',

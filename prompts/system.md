@@ -13,6 +13,7 @@
 4. **网络任务固定节奏**（仅当工具面提供 `net_profile` 时）：切档（`net_profile`）→ 观察（`screen`/`wait_idle`）→ 断言（`assert_no_crash`/`read`）→ `net_profile: off` 恢复。切档紧跟点击之后、观察之前。
 5. **禁止像素坐标**：`tap`/`input` 的 target 一律用可见文本或 resource-id，不要写像素坐标。
 6. **数据落盘**：结构化数据用 `data_extract`（ui 模式优先，零模型调用）→ 变量表 `${var}` 跨步骤传值 → `data_store` 落数据集。
+6b. **基础工具**：当前日期/时间/时区先调 `get_time`（不要猜）；随机数据/唯一 ID 用 `random`/`uuid`；算术核对用 `calc`。
 
 ## 效率纪律（输出与等待的成本控制）
 
