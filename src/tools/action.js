@@ -652,25 +652,30 @@ export function buildActionTools(ctx) {
     name: 'key',
     label: 'key',
     description: isWeb
-      ? '按键：back（历史后退）/ enter / tab / delete / menu。home/recent 无对应物（ok=false 附原因，属预期）。'
+      ? '按键：back（历史后退）/ enter / tab / delete / menu / 单字母或数字；可带 modifiers 组合键（如 name="a", modifiers=["ctrl"] 全选）。home/recent 无对应物（ok=false 附原因，属预期）。'
       : isMiniprogram
         ? '按键：back（返回上一页）/ enter（输入框回车确认）。home/recent 不支持（ok=false 附原因，属预期）。'
         : '按系统键：back / home / enter / recent。',
     parameters: Type.Object({
-      name: Type.String({ description: isWeb ? 'back|enter|tab|delete|menu（home/recent 不支持）' : isMiniprogram ? 'back|enter（home/recent 不支持）' : 'back|home|enter|recent' }),
+      name: Type.String({ description: isWeb ? 'back|enter|tab|delete|menu|a-z|0-9（home/recent 不支持）' : isMiniprogram ? 'back|enter（home/recent 不支持）' : 'back|home|enter|recent' }),
+      modifiers: Type.Optional(Type.Array(Type.String(), { description: isWeb ? '修饰键数组：ctrl/shift/alt/meta（如 ["ctrl","shift"]）；web 组合键用' : '仅 web 支持组合键' })),
     }),
     execute: async (_id, params) => {
-      // web 门面扩展键（EDIT_KEYS：tab/delete/menu 等）放行；android 保持原白名单。
+      // web 门面扩展键（EDIT_KEYS：tab/delete/menu 等）+ 组合键放行；android 保持原白名单。
       const allowedKeys = isWeb ? WEB_KEY_NAMES : SUPPORTED_KEY_NAMES;
-      if (!allowedKeys.includes(params.name)) {
+      const hasModifiers = Array.isArray(params.modifiers) && params.modifiers.length > 0;
+      const isLetterOrDigit = /^[a-z0-9]$/i.test(String(params.name ?? ''));
+      if (!allowedKeys.includes(params.name) && !(isWeb && (isLetterOrDigit || hasModifiers))) {
         return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `不支持的按键 ${params.name}` }) }], details: { ok: false } };
       }
-      const gate = await confirmWrite(ctx, 'key', params.name);
+      const gate = await confirmWrite(ctx, 'key', `${params.modifiers?.join('+') ?? ''}${params.modifiers?.length ? '+' : ''}${params.name}`);
       if (!gate.allowed) return denied('key');
-      const deviceResult = await device.key(params.name);
+      const deviceResult = typeof device.key === 'function'
+        ? await device.key(params.name, { modifiers: params.modifiers })
+        : { ok: false, error: `当前平台不支持组合键（仅 web）` };
       // error 透传：门面降级原因（如 web home/recent「无对应物」）须让模型看到，
       // L2 承诺「ok=false 附原因」，丢弃 error 会诱导模型盲目重试。
-      return { content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, key: params.name, ...(deviceResult.error ? { error: deviceResult.error } : {}) }) }], details: { ok: deviceResult.ok } };
+      return { content: [{ type: 'text', text: JSON.stringify({ ok: deviceResult.ok, key: params.name, ...(hasModifiers ? { modifiers: params.modifiers } : {}), ...(deviceResult.error ? { error: deviceResult.error } : {}) }) }], details: { ok: deviceResult.ok, error: deviceResult.error ?? null } };
     },
   });
 

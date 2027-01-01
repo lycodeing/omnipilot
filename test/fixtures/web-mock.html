@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>接口异常态 · 网络 mock</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --green: #16a34a; --red: #dc2626; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.danger { background: var(--red); }
+  .result { font-size: 14px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; margin-top: 12px; background: #f9fafb; white-space: pre-wrap; min-height: 48px; }
+  .result.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .result.err { color: var(--red); border-color: #fecaca; background: #fef2f2; }
+  .spinner { color: var(--gray); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>接口异常态演示</h1>
+    <p class="sub">页面请求 /api/orders 数据。用 route 工具 mock 出 500 / 空数据 / 慢接口等异常，验证页面降级表现。</p>
+    <button class="btn" id="load-btn">加载订单列表</button>
+    <button class="btn ghost" id="load-slow" style="margin-left:10px">加载（慢接口）</button>
+    <div class="spinner" id="spinner" role="status"></div>
+    <div class="result" id="result">尚未加载</div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  async function loadOrders() {
+    $('spinner').textContent = '加载中…';
+    $('result').className = 'result';
+    try {
+      const r = await fetch('/api/orders');
+      if (!r.ok) {
+        $('result').className = 'result err';
+        $('result').textContent = '请求失败：HTTP ' + r.status;
+        return;
+      }
+      const data = await r.json();
+      if (!Array.isArray(data) || !data.length) {
+        $('result').className = 'result';
+        $('result').textContent = '暂无订单数据';
+        return;
+      }
+      $('result').className = 'result ok';
+      $('result').textContent = '订单数量：' + data.length + '\n' + data.map((o) => o.id + ' ¥' + o.amount).join('\n');
+    } catch (e) {
+      $('result').className = 'result err';
+      $('result').textContent = '请求异常：' + e.message;
+    } finally {
+      $('spinner').textContent = '';
+    }
+  }
+  $('load-btn').addEventListener('click', loadOrders);
+  $('load-slow').addEventListener('click', () => {
+    $('spinner').textContent = '慢接口加载中…';
+    setTimeout(loadOrders, 1500);
+  });
+</script>
+</body>
+</html>

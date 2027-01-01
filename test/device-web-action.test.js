@@ -304,3 +304,50 @@ test('key：未知按键 → ok:false 附可用清单', async () => {
   assert.match(r.error, /不支持的按键/);
   assert.match(r.error, /enter\/back\/tab\/delete/);
 });
+
+// —— 组合键（2026-12-31 能力补齐）：ctrl+a / ctrl+shift+z 等 ——
+
+test('key：组合键 ctrl+a → ControlOrMeta+KeyA（跨平台；实测 Control+A 大写不触发全选）', async () => {
+  const { page, calls } = makePage();
+  const r = await key(page, 'a', { modifiers: ['ctrl'] });
+  assert.deepEqual(r, { ok: true, error: null });
+  assert.deepEqual(calls.at(-1), ['press', 'ControlOrMeta+KeyA']);
+});
+
+test('key：组合键 meta+a / shift+tab / alt+enter 的修饰键归一', async () => {
+  const { page, calls } = makePage();
+  await key(page, 'a', { modifiers: ['meta'] });
+  await key(page, 'tab', { modifiers: ['shift'] });
+  await key(page, 'enter', { modifiers: ['alt'] });
+  assert.deepEqual(calls.filter((c) => c[0] === 'press').map((c) => c[1]), [
+    'ControlOrMeta+KeyA', 'Shift+Tab', 'Alt+Enter',
+  ]);
+});
+
+test('key：组合键多修饰键 ctrl+shift+z → ControlOrMeta+Shift+KeyZ', async () => {
+  const { page, calls } = makePage();
+  await key(page, 'z', { modifiers: ['ctrl', 'shift'] });
+  assert.deepEqual(calls.at(-1), ['press', 'ControlOrMeta+Shift+KeyZ']);
+});
+
+test('key：编辑键带修饰键（ctrl+delete → ControlOrMeta+Delete）；未知修饰键报错', async () => {
+  const { page, calls } = makePage();
+  await key(page, 'delete', { modifiers: ['ctrl'] });
+  assert.deepEqual(calls.at(-1), ['press', 'ControlOrMeta+Delete']);
+  const r = await key(page, 'a', { modifiers: ['hyper'] });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /不支持的修饰键/);
+});
+
+test('key：parseKeyComboText 解析 ctrl+a / a+ctrl / 裸 a（顺序无关），与 case-params 共享实现', async () => {
+  const { parseKeyComboText } = await import('../src/session/case-params.js');
+  assert.deepEqual(parseKeyComboText('ctrl+a'), { name: 'a', modifiers: ['ctrl'] });
+  assert.deepEqual(parseKeyComboText('a+ctrl'), { name: 'a', modifiers: ['ctrl'] });
+  assert.deepEqual(parseKeyComboText('ctrl+shift+z'), { name: 'z', modifiers: ['ctrl', 'shift'] });
+  assert.deepEqual(parseKeyComboText('a'), { name: 'a', modifiers: [] });
+  assert.deepEqual(parseKeyComboText('enter'), { name: 'enter', modifiers: [] });
+  assert.deepEqual(parseKeyComboText('ctrl a'), { name: 'a', modifiers: ['ctrl'] });
+  assert.equal(parseKeyComboText(''), null);
+  assert.equal(parseKeyComboText('ctrl'), null);
+  assert.equal(parseKeyComboText('a b'), null, '多个主键形态歧义 → null（不静默取最后一个）');
+});

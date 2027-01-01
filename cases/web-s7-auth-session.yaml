@@ -1,0 +1,141 @@
+# Web S7 复杂用例：登录与会话管理（密码登录校验 → 验证码 → 找回密码 → 短信登录 → 会话过期 → 个人中心 → 改密 → 注销）
+# 页面状态：登录页（密码/短信双 tab）→ 找回密码 → 工作台 → 会话过期 → 个人中心 → 注销确认 → 注销完成（7 个状态）
+# 功能点：launch / aiWaitFor / aiInput(错误态校验/密码框/验证码) / aiTap(tab 切换/按钮/确认弹窗)
+#         / aiQuery(落库) / aiAssert(视觉判定) / 会话过期重登录 / 密码修改
+# 被测页：test/fixtures/web-auth-session.html（公开示例 fixture，入库），scripts/serve-web-scenarios.mjs 伺服。
+# 跑法：node scripts/serve-web-scenarios.mjs 8792，再 omnipilot run cases/web-s7-auth-session.yaml --yes
+# 定位依据：登录账号/密码/图形验证码/手机号/短信验证码均为可见 aria-label；图形验证码固定为 7K3M（演示用，无刷新竞态）；
+#   登录方式切换为 tab（账号密码登录/短信验证码登录）；演示账号 demo/demo123，演示手机号 13800138000、验证码 123456。
+# 断言口径：用户可见语义 + 数据集条数，不依赖刷新后随机验证码（用例内不点「换一张」）。
+name: Web-S7-登录与会话管理
+platform: web
+targetPackage: http://127.0.0.1:8792/auth-session
+steps:
+  - launch: http://127.0.0.1:8792/auth-session
+  - aiWaitFor: 等「云盘工作台」出现 15s
+
+  # ===== 密码登录：错误验证码 → 错误提示 =====
+  - aiInput: 登录账号
+    value: demo
+  - aiInput: 登录密码
+    value: demo123
+  - aiInput: 图形验证码
+    value: AAAA
+  - aiTap: 登录
+  - aiWaitFor: 等「验证码错误」出现 8s
+  - aiAssert: 当前屏幕仍停留在登录页，显示验证码错误提示，未进入工作台
+
+  # ===== 密码登录：正确验证码但错误密码 → 账号或密码错误 =====
+  - aiInput: id=login-captcha
+    value: 7K3M
+  - aiInput: id=login-password
+    value: wrong-password
+  - aiTap: 登录
+  - aiWaitFor: 等「账号或密码错误」出现 8s
+  - aiAssert: 当前屏幕仍停留在登录页，显示「账号或密码错误，请重新输入」提示
+
+  # ===== 密码登录：正确凭据 → 工作台 =====
+  - aiInput: id=login-password
+    value: demo123
+  - aiTap: 登录
+  - aiWaitFor: 等「我的文件」出现 8s
+  - aiAssert: 当前屏幕显示工作台：KPI 区显示文件总数 3 与已用空间 11.7 MB，文件列表含产品需求文档.docx、设计规范.pdf、测试报告.xlsx 三条
+
+  # ===== 数据提取落库：文件列表 =====
+  - aiQuery: 提取当前屏幕文件列表中所有文件的文件名与大小，每条一行（格式：文件名 | 大小）
+    name: cloud_files
+  - aiAssert: 数据集 cloud_files 中至少有3条记录且每条含文件名与大小
+
+  # ===== 个人中心：修改昵称 =====
+  - aiTap: 个人中心
+  - aiWaitFor: 等「基本信息」出现 8s
+  - aiInput: 昵称
+    value: 测试员
+  - aiTap: 保存资料
+  - aiWaitFor: 等「资料已保存」出现 8s
+  - aiAssert: 当前屏幕显示「资料已保存，昵称：测试员」提示
+
+  # ===== 个人中心：修改密码（两次不一致 → 错误提示；一致 → 成功）=====
+  - aiInput: 新密码
+    value: newpass123
+  - aiInput: 确认新密码
+    value: different456
+  - aiTap: 修改密码
+  - aiWaitFor: 等「两次输入的新密码不一致」出现 8s
+  - aiAssert: 当前屏幕显示「两次输入的新密码不一致」错误提示
+
+  - aiInput: 确认新密码
+    value: newpass123
+  - aiTap: 修改密码
+  - aiWaitFor: 等「密码已修改」出现 8s
+  - aiAssert: 当前屏幕显示「密码已修改」提示
+
+  # ===== 返回工作台：会话过期 → 重新登录 =====
+  - aiTap: 返回工作台
+  - aiWaitFor: 等「会话状态」出现 8s
+  - aiAssert: 当前屏幕显示工作台，顶部用户名已更新为「测试员」
+
+  - aiTap: 模拟会话过期
+  - aiWaitFor: 等「会话已过期」出现 8s
+  - aiAssert: 当前屏幕显示「会话已过期」页面与「重新登录」按钮
+
+  - aiTap: 重新登录
+  - aiWaitFor: 等「账号密码登录」出现 8s
+  - aiAssert: 当前屏幕回到登录页，账号、密码、验证码输入框均为空
+
+  # ===== 切换到短信验证码登录 =====
+  - aiTap: 短信验证码登录
+  - aiWaitFor: 等「手机号」出现 8s
+  - aiAssert: 当前屏幕显示短信登录表单，含手机号、短信验证码输入框与获取验证码按钮
+
+  - aiInput: 手机号
+    value: 13800138000
+  - aiTap: 获取验证码
+  - aiWaitFor: 等「已发送（30s）」出现 8s
+  - aiAssert: 获取验证码按钮变为倒计时状态，显示已发送
+
+  - aiInput: 短信验证码
+    value: 123456
+  - aiTap: 登录
+  - aiWaitFor: 等「我的文件」出现 8s
+  - aiAssert: 当前屏幕显示工作台，顶部用户名为测试员（昵称修改生效），说明短信验证码登录成功
+
+  # ===== 退出登录 → 忘记密码 → 找回密码成功 =====
+  - aiTap: 退出登录
+  - aiWaitFor: 等「账号密码登录」出现 8s
+  - aiTap: 账号密码登录
+  - aiWaitFor: 等「忘记密码？」出现 8s
+  - aiTap: 忘记密码？
+  - aiWaitFor: 等「找回密码」出现 8s
+  - aiAssert: 当前屏幕显示找回密码页，含注册邮箱输入框与发送重置链接按钮
+
+  - aiInput: 注册邮箱
+    value: demo@example.com
+  - aiTap: 发送重置链接
+  - aiWaitFor: 等「重置链接已发送」出现 8s
+  - aiAssert: 当前屏幕显示「重置链接已发送，请查收邮件」提示
+
+  # ===== 返回登录 → 密码登录 → 注销账号 =====
+  - aiTap: 返回登录
+  - aiWaitFor: 等「账号密码登录」出现 8s
+  - aiInput: 登录账号
+    value: demo
+  - aiInput: 登录密码
+    value: demo123
+  - aiInput: 图形验证码
+    value: 7K3M
+  - aiTap: 登录
+  - aiWaitFor: 等「我的文件」出现 8s
+  - aiAssert: 当前屏幕显示工作台，文件列表恢复为 3 个文件
+
+  - aiTap: 个人中心
+  - aiWaitFor: 等「账号注销说明」出现 8s
+  - aiScroll: down
+    distancePct: 80
+  - aiTap: 注销账号
+  - aiWaitFor: 等「确认注销账号？」出现 8s
+  - aiAssert: 当前屏幕显示注销确认弹窗，提示「此操作不可撤销，所有文件与资料将被永久删除」
+
+  - aiTap: 确认注销
+  - aiWaitFor: 等「账号已注销」出现 8s
+  - aiAssert: 当前屏幕显示「账号已注销」页面，含返回登录按钮

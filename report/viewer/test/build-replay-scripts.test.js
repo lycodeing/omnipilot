@@ -15,6 +15,8 @@ test('ACTION_TYPES：从引擎词表派生（REPLAY_ACTION_TYPES），覆盖全�
     'key', 'launch', 'terminate', 'tap_each_row',
     // 场景循环工具层（设计 §7）：内部驱动 tap/input/scroll 的设备写动作
     'auto_flow', 'web_form_flow',
+    // Web 能力补齐（2026-12-31）：悬停/上传/对话框策略是设备写动作
+    'hover', 'upload', 'dialog',
   ]);
   // 历史旧名（0 次落盘）不再混入
   assert.ok(!ACTION_TYPES.includes('back'));

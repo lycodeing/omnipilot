@@ -1,0 +1,78 @@
+# Web S9 复杂用例：数据看板（KPI → 柱状图 → Canvas 饼图 → 明细表 → 区域筛选联动 → 刷新 → 导出）
+# 页面状态：看板首页（单页应用，筛选联动刷新 KPI/图表/表格）
+# 功能点：launch / aiWaitFor / aiTap(自定义下拉筛选/查询/重置/刷新/导出) / aiScroll / aiQuery(落库)
+#         / aiAssert(KPI 数值、图表渲染、Canvas 饼图视觉判定、表格数据联动)
+# 被测页：test/fixtures/web-dashboard.html（公开示例 fixture，入库），scripts/serve-web-scenarios.mjs 伺服。
+# 跑法：node scripts/serve-web-scenarios.mjs 8792，再 omnipilot run cases/web-s9-dashboard.yaml --yes
+# 定位依据：区域/时间筛选为自定义下拉（button + listbox，原生 select 选项不进 a11y 树）；
+#   柱状图为 DOM 柱（a11y 可读数值标签）；饼图为 canvas（无 a11y 节点，走 aiAssert 视觉判定）；
+#   明细表为标准 table（a11y 树含 row/cell）。
+# 断言口径：用户可见语义 + 数据集条数；KPI 数值按当前筛选数据精确断言（区域=华东 全部数据：
+#   13 条记录中 华东 5 条，销售额 42.5+45.2+48.9+51.2+53.6=241.4 万，订单数 310+340+360+375+390=1775）。
+name: Web-S9-数据看板与筛选联动
+platform: web
+targetPackage: http://127.0.0.1:8792/dashboard
+steps:
+  - launch: http://127.0.0.1:8792/dashboard
+  - aiWaitFor: 等「销售分析」出现 15s
+  - aiAssert: 当前屏幕显示数据看板顶部：销售分析标题、KPI 区（销售额/订单数/客单价/转化率）、每日销售额柱状图与区域销售占比饼图
+
+  # ===== 默认全量数据：KPI 与柱状图 =====
+  - aiAssert: KPI 区显示销售额 ¥477.7 万、订单数 3595、客单价 ¥1329、转化率 3.0%；柱状图显示 12-25 至 12-31 共 7 根柱，最高柱 86.7 对应 12-31
+  - aiScroll: down
+    distancePct: 70
+  - aiWaitFor: 等「明细数据」出现 8s
+  - aiAssert: 当前屏幕显示明细数据表格，含日期、区域、销售额、订单数、转化率五列
+  - aiScroll: up
+    distancePct: 80
+
+  # ===== 区域筛选：选华东 → 查询 =====
+  - aiTap: 区域筛选
+  - aiWaitFor: 等「区域选项」出现 8s
+  - aiTap: 华东
+  - aiTap: 查询
+  - aiWaitFor: 等「查询完成」出现 8s
+  - aiAssert: 筛选后 KPI 显示销售额 ¥241.4 万、订单数 1775、客单价 ¥1360、转化率 3.6%；柱状图显示 5 根柱（12-25、12-26、12-28、12-29、12-31）
+
+  # ===== 数据提取落库：华东明细 =====
+  - aiScroll: down
+    distancePct: 70
+  - aiWaitFor: 等「共 5 条记录」出现 8s
+  - aiQuery: 提取当前屏幕明细表中所有记录的日期、区域、销售额与订单数，每条一行（格式：日期 | 区域 | 销售额 | 订单数）
+    name: dashboard_east
+  - aiAssert: 数据集 dashboard_east 中至少有5条记录，且每条记录的区域均为华东
+
+  # ===== Canvas 饼图视觉断言（华东筛选态：单扇区整圆）=====
+  - aiScroll: up
+    distancePct: 80
+  - aiAssert: 区域销售占比饼图中只渲染了华东一个扇区（整圆为同一种主色），图表中心有销售占比文字  # ask-lint: allow universal-assert 单色扇区是筛选后数据形态的可见事实
+
+  # ===== 时间筛选联动：切到近 30 天再切回近 7 天 =====
+  - aiTap: 时间范围筛选
+  - aiWaitFor: 等「时间范围选项」出现 8s
+  - aiTap: 近 30 天
+  - aiTap: 查询
+  - aiWaitFor: 等「查询完成」出现 8s
+  - aiAssert: 时间筛选显示近 30 天，KPI 销售额为 ¥241.4 万、订单数 1775
+  - aiScroll: down
+    distancePct: 70
+  - aiAssert: 当前屏幕明细表底部显示共 5 条记录
+
+  # ===== 重置筛选 → 全量恢复 =====
+  - aiScroll: up
+    distancePct: 80
+  - aiTap: 重置筛选
+  - aiWaitFor: 等「已重置筛选」出现 8s
+  - aiAssert: 区域筛选恢复为全部，时间筛选恢复为近 7 天，KPI 销售额回到 ¥477.7 万、订单数 3595
+
+  # ===== 刷新数据：加载 → 恢复 =====
+  - aiScroll: up
+    distancePct: 80
+  - aiTap: 刷新数据
+  - aiWaitFor: 等「数据已刷新」出现 8s
+  - aiAssert: 刷新完成后 KPI 区显示销售额 ¥477.7 万、订单数 3595，并显示「操作结果：数据已刷新」提示
+
+  # ===== 导出报表 =====
+  - aiTap: 导出报表
+  - aiWaitFor: 等「报表已导出」出现 8s
+  - aiAssert: 当前屏幕显示「操作结果：报表已导出（14 条记录）」提示

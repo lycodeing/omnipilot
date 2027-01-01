@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>库存管理系统 · 删除与离开确认</title>
+<style>
+  :root { --blue: #2563eb; --red: #dc2626; --green: #16a34a; --border: #d1d5db; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .table th, .table td { border-bottom: 1px solid #e5e7eb; padding: 10px 8px; text-align: left; }
+  .table th { background: #f9fafb; font-size: 13px; }
+  .table td:first-child { font-weight: 600; font-size: 16px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.danger { background: var(--red); }
+  .link-btn { background: none; border: none; color: var(--red); font-size: 14px; cursor: pointer; padding: 3px 5px; }
+  .link-btn.edit { color: var(--blue); }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin: 10px 0; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>库存管理系统</h1>
+    <p class="sub">原生 confirm / prompt 对话框演示：删除确认、修改数量、离开页面确认</p>
+    <div class="toolbar">
+      <button class="btn ghost" id="prompt-btn">修改数量（prompt）</button>
+    </div>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+    <table class="table" id="stock-table">
+      <thead><tr><th>商品</th><th>库存</th><th>操作</th></tr></thead>
+      <tbody id="stock-body">
+        <tr data-name="显示器"><td>显示器</td><td id="qty-显示器">12</td>
+          <td><button class="link-btn edit edit-btn" data-name="显示器">改数量</button>
+              <button class="link-btn del-btn" data-name="显示器">删除</button></td></tr>
+        <tr data-name="键盘"><td>键盘</td><td id="qty-键盘">40</td>
+          <td><button class="link-btn edit edit-btn" data-name="键盘">改数量</button>
+              <button class="link-btn del-btn" data-name="键盘">删除</button></td></tr>
+        <tr data-name="鼠标"><td>鼠标</td><td id="qty-鼠标">88</td>
+          <td><button class="link-btn edit edit-btn" data-name="鼠标">改数量</button>
+              <button class="link-btn del-btn" data-name="鼠标">删除</button></td></tr>
+      </tbody>
+    </table>
+    <div class="toast" id="last-action">最近操作：无</div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  function toast(text) { $('toast').textContent = '操作结果：' + text; $('toast').classList.add('ok'); }
+  function setLast(text) { $('last-action').textContent = '最近操作：' + text; }
+
+  document.querySelectorAll('.del-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const name = btn.dataset.name;
+      if (confirm('确定删除商品「' + name + '」吗？该操作不可撤销')) {
+        btn.closest('tr').remove();
+        toast('已删除 ' + name);
+        setLast('删除 ' + name + '（confirm 已接受）');
+      } else {
+        toast('已取消删除 ' + name);
+        setLast('删除 ' + name + ' 被取消（confirm 已关闭）');
+      }
+    });
+  });
+
+  document.querySelectorAll('.edit-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const name = btn.dataset.name;
+      const current = $('qty-' + name).textContent;
+      const val = prompt('请输入「' + name + '」的新库存数量：', current);
+      if (val === null) { toast('修改已取消：' + name); setLast('修改 ' + name + ' 被取消（prompt 已关闭）'); return; }
+      if (!/^\d+$/.test(String(val).trim())) { toast('数量必须是数字'); setLast('修改 ' + name + ' 失败：非数字'); return; }
+      $('qty-' + name).textContent = String(Number(val));
+      toast('已修改 ' + name + ' 库存为 ' + Number(val));
+      setLast('修改 ' + name + ' 为 ' + Number(val) + '（prompt 已接受）');
+    });
+  });
+
+  $('prompt-btn').addEventListener('click', () => {
+    const val = prompt('请输入新的预警阈值：', '10');
+    if (val === null) { setLast('设置阈值被取消（prompt 已关闭）'); return; }
+    toast('预警阈值已设为 ' + val);
+    setLast('预警阈值 = ' + val);
+  });
+
+</script>
+</body>
+</html>

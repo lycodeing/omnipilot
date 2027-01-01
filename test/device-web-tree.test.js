@@ -2,7 +2,7 @@
 // fixture 形状取自 tmp/web-probe/probe.mjs 实测产物（playwright 1.65.1 ariaSnapshotJSON ai+boxes）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapAriaTree, mapAriaNode, boxToBounds, indexDomAnchors, WEB_CLASS_PREFIX } from '../src/device/web/tree.js';
+import { mapAriaTree, mapAriaNode, boxToBounds, indexDomAnchors, WEB_CLASS_PREFIX, applyFrameOffsets } from '../src/device/web/tree.js';
 import { treeHash, flattenNodes } from '../src/device/uitree.js';
 
 // —— fixture：仿掘金首页结构（banner/navigation/list/link + 输入框 + 自定义可点区 + 屏外按钮）——
@@ -527,4 +527,97 @@ test('mapAriaNode：DOM 锚点 selected 兜底 checked（自定义控件无 aria
   assert.equal(node.checked, 'true', 'class selected 兜底为已选中');
   const unselected = mapAriaNode({ role: 'option', name: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }, indexDomAnchors([{ ...anchors[0], id: 'q2-opt-每周几次', ariaLabel: '每周几次', selected: false, textContent: '每周几次', box: { x: 298, y: 485, width: 684, height: 41 } }]), 0);
   assert.equal(unselected.checked, 'false');
+});
+
+// —— iframe 坐标换算（2026-12-31 能力补齐）：aria box 相对 iframe 内容框 → 加累加偏移成主文档坐标 ——
+test('applyFrameOffsets：iframe 子节点 box 加内容原点偏移（border+padding+rect）转主文档坐标', () => {
+  // 实测形态（tmp/probe/iframe-box-formula.mjs）：iframe rect(300,200) border 5 padding 7 → 内容原点 (312,212)
+  const aria = [{
+    role: 'generic', box: { x: 0, y: 0, width: 1280, height: 800 },
+    children: [
+      { role: 'button', name: '主文档按钮', box: { x: 10, y: 10, width: 80, height: 30 } },
+      {
+        role: 'iframe', ref: 'e3', box: { x: 300, y: 200, width: 400, height: 300 },
+        children: [
+          { role: 'button', name: '内嵌按钮', box: { x: 20, y: 20, width: 120, height: 44 } },
+          { role: 'textbox', name: '内嵌输入', box: { x: 10, y: 83, width: 208, height: 46 } },
+        ],
+      },
+    ],
+  }];
+  const frames = [{ url: 'http://x/', rect: { x: 300, y: 200 }, border: { left: 5, top: 5 }, padding: { left: 7, top: 7 }, zoom: 1 }];
+  const out = applyFrameOffsets(structuredClone(aria), frames);
+  const flat = flattenNodes(mapAriaTree(out, []));
+  const inner = flat.find((n) => n.text === '内嵌按钮');
+  // 20+312=332, 20+212=232, 宽 120 高 44
+  assert.deepEqual(inner.bounds, [332, 232, 452, 276]);
+  assert.deepEqual(inner.center, [392, 254]);
+  const outer = flat.find((n) => n.text === '主文档按钮');
+  assert.deepEqual(outer.bounds, [10, 10, 90, 40], 'iframe 外节点不动');
+});
+
+test('applyFrameOffsets：嵌套 iframe 逐层累加偏移（f2 在 f1 内）', () => {
+  const aria = [{
+    role: 'generic', box: { x: 0, y: 0, width: 1280, height: 900 },
+    children: [
+      {
+        role: 'iframe', box: { x: 100, y: 100, width: 420, height: 220 },
+        children: [
+          { role: 'button', name: '中层按钮', box: { x: 20, y: 60, width: 100, height: 30 } },
+          {
+            role: 'iframe', box: { x: 150, y: 20, width: 204, height: 84 },
+            children: [{ role: 'button', name: '深层按钮', box: { x: 10, y: 10, width: 80, height: 30 } }],
+          },
+        ],
+      },
+    ],
+  }];
+  // 帧表按 DOM 顺序：main→[f1]（rect 100,100 border 4 padding 6）、f1→[f2]（相对 f1：150,20 border 3 padding 4）
+  const frames = [
+    { url: 'http://x/one', rect: { x: 100, y: 100 }, border: { left: 4, top: 4 }, padding: { left: 6, top: 6 }, zoom: 1 },
+    { url: 'http://x/two', rect: { x: 150, y: 20 }, border: { left: 3, top: 3 }, padding: { left: 4, top: 4 }, zoom: 1 },
+  ];
+  const out = applyFrameOffsets(structuredClone(aria), frames);
+  const flat = flattenNodes(mapAriaTree(out, []));
+  const mid = flat.find((n) => n.text === '中层按钮');
+  assert.deepEqual(mid.bounds, [110 + 20, 110 + 60, 110 + 120, 110 + 90], 'f1 内容原点 (110,110)');
+  const deep = flat.find((n) => n.text === '深层按钮');
+  // f2 内容原点 = f1原点(110,110)+ (150+3+4, 20+3+4) = 267,137；深层按钮 +10,+10
+  assert.deepEqual(deep.bounds, [277, 147, 357, 177]);
+});
+
+test('applyFrameOffsets：无 iframe 的树原样返回（零成本）', () => {
+  const out = applyFrameOffsets(structuredClone(ARIA_FIXTURE), []);
+  assert.deepEqual(out, ARIA_FIXTURE);
+});
+
+test('applyFrameOffsets：隐藏 iframe 不参与配对（frames 已跳过它，后续帧不偏移错位）', () => {
+  // 评审发现（tmp/probe/iframe-pair-mismatch.mjs）：display:none 的 iframe 不进 aria 树，
+  // 但 childFrames() 含它 → collectFrameGeoms 跳过它（boundingBox null）后，frames 只剩
+  // 可见的两个。此处验证：frames 列表 = 可见帧（2 项）时，aria 树的 2 个 iframe 各自对齐。
+  const aria = [{
+    role: 'generic', box: { x: 0, y: 0, width: 1280, height: 800 },
+    children: [
+      { role: 'iframe', box: { x: 100, y: 88, width: 200, height: 80 }, children: [{ role: 'button', name: '可见帧一', box: { x: 0, y: 0, width: 80, height: 24 } }] },
+      { role: 'iframe', box: { x: 400, y: 88, width: 200, height: 80 }, children: [{ role: 'button', name: '可见帧二', box: { x: 0, y: 0, width: 80, height: 24 } }] },
+    ],
+  }];
+  const frames = [
+    { url: 'http://x/inner-1', offset: { x: 100, y: 88 } },
+    { url: 'http://x/inner-2', offset: { x: 400, y: 88 } },
+  ];
+  const out = applyFrameOffsets(structuredClone(aria), frames);
+  const flat = flattenNodes(mapAriaTree(out, []));
+  assert.deepEqual(flat.find((n) => n.text === '可见帧一').bounds, [100, 88, 180, 112]);
+  assert.deepEqual(flat.find((n) => n.text === '可见帧二').bounds, [400, 88, 480, 112]);
+});
+
+test('iframe 节点挂非枚举 frameId（不进 hash/序列化）', () => {
+  const aria = [{ role: 'iframe', box: { x: 0, y: 0, width: 100, height: 100 }, children: [{ role: 'button', name: '内嵌按钮', box: { x: 0, y: 0, width: 50, height: 20 } }] }];
+  const frames = [{ url: 'http://x/frame', rect: { x: 0, y: 0 }, border: { left: 0, top: 0 }, padding: { left: 0, top: 0 }, zoom: 1 }];
+  const out = applyFrameOffsets(structuredClone(aria), frames);
+  const flat = flattenNodes(mapAriaTree(out, []));
+  const btn = flat.find((n) => n.text === '内嵌按钮');
+  assert.equal(btn.frameId, 'http://x/frame', 'iframe 子节点带 frameId（非枚举可读）');
+  assert.ok(!Object.keys(btn).includes('frameId'), 'frameId 非枚举，不进序列化/hash');
 });

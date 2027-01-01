@@ -43,3 +43,10 @@
 - 落库前先保证行内容真实：ui 模式字段 selector 未命中会产 null 值——**含 null 字段的行不要落库**，换更精确的 selector（优先可见文本 text=）重提，或改 mode=ai 从截图提取。
 - 列表容器选择：container 必须命中「重复卡片」层级（每个卡片含全部目标字段），不要用页面级大容器（class=web.div#index=0 这类首层 div 会把整页当一行）。
 - 同名数据集跨 run 累积：断言只关心本次提取时，用 data_store action=clear 携 rows 一次性替换（先清后写），不要 append 后指望旧行消失。
+
+## 浏览器能力（工具面）
+
+- 原生 dialog 默认 dismiss；要 accept 先 `dialog` action=accept 再触发。
+- `hover` 悬停、`pages` 多标签（list/activate/close）、`upload` 传文件、`download` 等/存下载、`viewport` 切视口、`route` mock、`storage_state` 登录态、`frames` iframe 诊断。
+- 组合键 `key` 的 modifiers（ctrl/shift/alt/meta），DSL `aiKeyboardPress: ctrl+a`。iframe 内节点 bounds 已换算主文档坐标，直接 tap/input 无需切帧。
+- 用法细节与套路见技能 web-browser-capabilities。

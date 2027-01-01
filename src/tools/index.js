@@ -12,6 +12,7 @@ import { buildBasicTools } from './basic.js';
 import { buildDataTools } from './data.js';
 import { buildMcpTools } from './mcp.js';
 import { buildScenarioTools } from './scenario.js';
+import { buildWebCapabilityTools } from './web-capabilities.js';
 import { createCachedLocate } from './locate-cache.js';
 import { PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY } from '../session/loop-primitives.js';
 
@@ -28,7 +29,8 @@ function ensureLocateCache(ctx) {
 // 动作/等待类工具：执行后附一张动作后的压缩截图，模型一次往返同时拿到「结果 + 画面」。
 // 「先看后动」规则要求每次操作后确认画面，但动作工具的返回原先只有文字——模型只能再调
 // 一次 screen（实测一次运行 10 次 screen：模型 26.1 秒 + 执行 3.8 秒，占总耗时 15%）。
-export const OBSERVED_TOOLS = new Set(['tap', 'long_press', 'input', 'swipe', 'scroll', 'key', 'wait_element', 'wait_idle', 'launch', 'terminate']);
+// hover（2026-12-31 能力补齐）：悬停是鼠标写动作（悬停后可能弹出菜单）→ 与 tap 同款附图。
+export const OBSERVED_TOOLS = new Set(['tap', 'long_press', 'input', 'swipe', 'scroll', 'key', 'wait_element', 'wait_idle', 'launch', 'terminate', 'hover']);
 
 // 平台开关：截图便宜的轻量平台（web / wmpf / miniprogram，平台包 fastUi）默认开；
 // Android 的 adb 截屏 0.5~1.5s，历史运行里模型主动看屏的频率 0.27（动作+等待步），按成本摊算
@@ -151,12 +153,14 @@ export function withStepCompletion(tool, ctx) {
 // 平台工具面裁剪表：只列「该平台上调用必然失败 / 明确不支持」的工具——与其让模型调用了再吃
 // 一个 ok:false（白付一轮往返），不如不放进工具面。依据（设备门面实现）：
 // web/wmpf/miniprogram 的 netSetProfile 恒返回不支持、无 readSms 能力；wmpf 的 launch/terminate
-// 提示走外部 wmpfctl；miniprogram 的 terminate 不支持；web_form_flow 只支持 web（scenario.js）。
+// 提示走外部 wmpfctl；miniprogram 的 terminate 不支持；web_form_flow 只支持 web（scenario.js）；
+// Web 能力补齐的 9 个工具（hover/dialog/pages/upload/download/viewport/route/storage_state/frames）仅 web。
+const WEB_CAPABILITY_TOOLS = ['hover', 'dialog', 'pages', 'upload', 'download', 'viewport', 'route', 'storage_state', 'frames'];
 const PLATFORM_EXCLUDED_TOOLS = {
-  android: new Set(['web_form_flow']),
+  android: new Set(['web_form_flow', ...WEB_CAPABILITY_TOOLS]),
   web: new Set(['net_profile', 'sms_read']),
-  miniprogram: new Set(['web_form_flow', 'terminate', 'net_profile', 'sms_read']),
-  wmpf: new Set(['web_form_flow', 'launch', 'terminate', 'net_profile', 'sms_read']),
+  miniprogram: new Set(['web_form_flow', 'terminate', 'net_profile', 'sms_read', ...WEB_CAPABILITY_TOOLS]),
+  wmpf: new Set(['web_form_flow', 'launch', 'terminate', 'net_profile', 'sms_read', ...WEB_CAPABILITY_TOOLS]),
 };
 
 // 返回该平台模型可见的工具子集（只影响交给会话的工具数组；toolMap 仍保留全部工具，
@@ -167,7 +171,8 @@ export function visibleToolsForPlatform(tools, platformName) {
   return tools.filter((tool) => !excluded.has(tool.name));
 }
 
-// 契约工具（32 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow + 基础本地工具 4 个）：模型工具面 = 契约工具面。
+// 契约工具（41 个，§10 清单 + 场景循环工具层设计 §7 新增 auto_flow/web_form_flow + 基础本地工具 4 个
+// + Web 能力补齐 9 个 hover/dialog/pages/upload/download/viewport/route/storage_state/frames）：模型工具面 = 契约工具面。
 // 引擎专用工具（point_tap，坐标点击）**不在此列**——它只服务 allowCoords 用例的引擎直执行步，
 // 注册给模型等于在模型侧放行像素坐标（DESIGN.md:978 禁止裸坐标）。见 buildEngineTools。
 export function buildTools(ctx) {
@@ -180,6 +185,7 @@ export function buildTools(ctx) {
     ...buildDataTools(ctx),
     ...buildMcpTools(ctx),
     ...buildScenarioTools(ctx),
+    ...buildWebCapabilityTools(ctx),
   ]
     .filter((t) => !ENGINE_ONLY_TOOLS.has(t.name))
     // executionMode:'sequential'：同批多个调用按 assistant 源顺序串行执行（SDK 默认并行；设备本就串行，
@@ -196,7 +202,7 @@ export function buildEngineTools(ctx) {
     .map((t) => withRecording(t, ctx));
 }
 
-// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6）+ 场景循环工具层（设计 §7）auto_flow/web_form_flow + 基础工具 4 个 = 32
+// §10 工具清单（26 个：感知5 + 操作9 + 环境6 + 数据扩展6）+ 场景循环工具层（设计 §7）auto_flow/web_form_flow + 基础工具 4 个 + Web 能力 9 个 = 41
 export const EXPECTED_TOOLS = [
   // 感知
   'screen', 'uitree', 'locate', 'screen_diff', 'read',
@@ -210,6 +216,8 @@ export const EXPECTED_TOOLS = [
   'auto_flow', 'web_form_flow',
   // 基础（本地纯计算/信息，不依赖设备）
   'get_time', 'random', 'uuid', 'calc',
+  // Web 能力补齐（2026-12-31）：hover/dialog/pages/upload/download/viewport/route/storage_state/frames
+  'hover', 'dialog', 'pages', 'upload', 'download', 'viewport', 'route', 'storage_state', 'frames',
 ];
 
 function targetOf(params = {}) {

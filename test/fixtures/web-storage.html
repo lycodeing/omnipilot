@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录态复用 · 免登录会话</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin-top: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .status { font-size: 15px; font-weight: 600; padding: 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; margin-top: 12px; }
+  .status.logged { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>会员后台</h1>
+    <p class="sub">登录态存在 localStorage（token）与 cookie（session）。用 storage_state 保存/载入可免登录。</p>
+    <div class="status" id="login-status">登录状态：未登录</div>
+    <div id="login-form">
+      <input id="username" placeholder="请输入用户名" aria-label="用户名" style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:14px;margin-top:12px">
+      <button class="btn" id="login-btn" style="margin-top:10px">登录</button>
+    </div>
+    <div id="logged-view" class="hidden">
+      <h2 style="font-size:18px;margin-top:16px">欢迎回来，<span id="welcome-name">会员</span></h2>
+      <div class="toast" id="toast" role="status">操作结果：无</div>
+      <button class="btn ghost" id="logout-btn" style="margin-top:12px">退出登录</button>
+    </div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  function render() {
+    const token = localStorage.getItem('token');
+    const logged = Boolean(token);
+    $('login-status').textContent = '登录状态：' + (logged ? '已登录' : '未登录');
+    $('login-status').classList.toggle('logged', logged);
+    $('login-form').classList.toggle('hidden', logged);
+    $('logged-view').classList.toggle('hidden', !logged);
+    if (logged) $('welcome-name').textContent = localStorage.getItem('username') || '会员';
+  }
+  $('login-btn').addEventListener('click', () => {
+    const name = $('username').value.trim() || '会员';
+    localStorage.setItem('token', 'tok-' + Date.now());
+    localStorage.setItem('username', name);
+    document.cookie = 'session=abc123; path=/';
+    $('toast').textContent = '操作结果：登录成功';
+    $('toast').classList.add('ok');
+    render();
+  });
+  $('logout-btn').addEventListener('click', () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('username');
+    document.cookie = 'session=; max-age=0; path=/';
+    $('toast').textContent = '操作结果：已退出登录';
+    render();
+  });
+  render();
+</script>
+</body>
+</html>

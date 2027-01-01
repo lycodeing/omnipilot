@@ -253,10 +253,103 @@ export function mapAriaNode(ariaNode, anchorsByBounds, index = 0) {
   // 有 a11y name 的节点不参与行内文本拼接（name 是规范可访问名，拼接会污染语义）；
   // 非枚举挂载，不入 hash/序列化（与 parent 同约定）。
   if (name) Object.defineProperty(node, '_hasAriaName', { value: true, enumerable: false, configurable: true });
+  // iframe 归属（applyFrameOffsets 在 aria 树上标记，非枚举）：供诊断/报告区分节点来自哪个 frame。
+  if (ariaNode.__frameId) Object.defineProperty(node, 'frameId', { value: ariaNode.__frameId, enumerable: false, configurable: true });
   // 展开态（playwright JSON 只在 expanded===true 时输出）：下拉触发钮的确定性开合信号。
   // 非枚举挂载不入 hash（开合已伴随选项节点增删改 hash；供护栏判定「已展开勿再点」）。
   if (ariaNode.expanded === true) Object.defineProperty(node, 'expanded', { value: true, enumerable: false, configurable: true });
   return node;
+}
+
+/**
+ * iframe 子节点 box 坐标系换算（2026-12-31 能力补齐）：Playwright ariaSnapshotJSON 给的
+ * iframe 子树 box 是**相对 iframe 内容框**（含 border/padding 之前）的坐标，不是主文档坐标。
+ * 直接按它点击会命中主文档同坐标的别的元素，inScreen 也会误判（iframe 滚出视口后子节点仍判在屏内）。
+ * 本函数把 iframe 子树每个节点的 box 加「累加内容原点偏移」转成主文档坐标（实测
+ * tmp/probe/iframe-box-formula.mjs：iframe rect(300,200)+border5+padding7 → 内容原点(312,212)，
+ * 子按钮 box(20,20) → 主文档 (332,232) 与真实 rect 全等；嵌套 iframe 逐层累加）。
+ *
+ * frames 参数：collectFrameGeoms 的产物，每项描述该 iframe 在主文档中的位置：
+ *   { url, offset:{x,y}, box:{x,y,width,height}|null, zoom }
+ * 配对方式（2027-01 评审修复 C2）：**几何匹配优先**——aria 树里的 iframe 节点 box 与
+ * 帧的 boundingBox（主文档坐标）在父内容原点换算后全等，用它匹配，匹配不到才退回
+ * 顺序配对。顺序配对会被「aria 树中不存在的帧」（空 iframe、visibility:hidden 帧）
+ * 挤占位置，导致后续可见帧整体错位（评审实测：空帧在前时可见帧坐标偏到空帧上，
+ * 点击静默命中错误元素）。几何匹配不消费这些帧，天然免疫。
+ * 嵌套帧：aria 内层 iframe 的 box 相对父帧内容框，换算后与主文档 boundingBox 匹配。
+ * 返回新数组（不修改入参）；无 frames 时原样返回（零成本，现有调用方不受影响）。
+ * @param {object[]} ariaNodes - ariaSnapshotJSON 产物（或已处理的子集）
+ * @param {Array<object>} [frames=[]]
+ * @returns {object[]} 换算后的 aria 树（iframe 节点挂非枚举 __frameId）
+ */
+/** 几何匹配容差（像素）：boundingBox 取整与 aria box 有 ±1 级误差，2px 足够且不会被误配 */
+const FRAME_GEOM_TOLERANCE_PX = 2;
+
+/** 给 iframe 子树节点换算坐标：box 先加内容原点偏移，再按帧缩放因子放大（zoom≠1）。
+ * aria box 是 CSS px（缩放前的逻辑尺寸），而帧的 border/padding 是缩放后的物理尺寸，
+ * 内容原点 offset 已乘过 zoom，子节点 box 需同步乘 zoom 才对应主文档像素（评审 I4）。 */
+function applyFrameBox(copy, offset, zoom) {
+  if (!copy.box) return copy;
+  copy.box = {
+    x: copy.box.x * zoom + offset.x,
+    y: copy.box.y * zoom + offset.y,
+    width: copy.box.width * zoom,
+    height: copy.box.height * zoom,
+  };
+  return copy;
+}
+
+export function applyFrameOffsets(ariaNodes, frames = []) {
+  if (!Array.isArray(frames) || frames.length === 0) return ariaNodes;
+  // 帧表副本：几何匹配消费过的帧（box 置 null）不再参与后续匹配，避免同帧重复配对。
+  const pool = frames.map((f) => ({ ...f }));
+  let cursor = 0;
+  const matchGeom = (nodeBox, offset) => {
+    if (!nodeBox) return null;
+    const px = offset.x + nodeBox.x;
+    const py = offset.y + nodeBox.y;
+    return pool.find((f) => f.box && Math.abs(f.box.x - px) <= FRAME_GEOM_TOLERANCE_PX
+      && Math.abs(f.box.y - py) <= FRAME_GEOM_TOLERANCE_PX) ?? null;
+  };
+  const walk = (list, offset, zoom = 1) => list.map((node) => {
+    if (!node || typeof node !== 'object') return node;
+    const copy = { ...node };
+    if (Array.isArray(copy.children)) {
+      if (copy.role === 'iframe') {
+        // 几何匹配（zoom=1 时 aria box 与主文档坐标全等；zoom≠1 时换算失真，退回顺序配对）
+        const nodeZoom = copy.box && Number(copy.box.zoom);
+        const geom = nodeZoom === 1
+          ? matchGeom(copy.box, offset)
+          : (pool[cursor++] ?? null);
+        if (geom && geom.box) geom.box = null; // 消费，避免重复配对
+        const base = geom?.offset ?? {
+          x: offset.x + (Number(geom?.rect?.x) || 0) + (Number(geom?.border?.left) || 0) + (Number(geom?.padding?.left) || 0),
+          y: offset.y + (Number(geom?.rect?.y) || 0) + (Number(geom?.border?.top) || 0) + (Number(geom?.padding?.top) || 0),
+        };
+        const scale = (geom?.zoom ?? 1) || zoom;
+        copy.children = walk(copy.children, base, scale);
+        // 子节点标记 frameId（诊断/报告用；非枚举，不进 hash/序列化）
+        markFrameId(copy.children, geom?.url ?? null);
+      } else {
+        copy.children = walk(copy.children, offset, zoom);
+      }
+    }
+    // 当前 iframe 内的节点（含嵌套 iframe 自身）：box 换算为主文档坐标（缩放+偏移）
+    return applyFrameBox(copy, offset, zoom);
+  });
+  return walk(ariaNodes, { x: 0, y: 0 });
+}
+
+/** 给 iframe 子树的节点挂非枚举 __frameId（mapAriaNode 读取后转挂到 UiNode.frameId）。
+ * 只在未设置时写入：嵌套场景外层先递归标记会覆盖内层已打的 frameId（评审 M1）。 */
+function markFrameId(nodes, frameId) {
+  if (!frameId) return;
+  for (const n of nodes ?? []) {
+    if (n && typeof n === 'object') {
+      if (!n.__frameId) Object.defineProperty(n, '__frameId', { value: frameId, enumerable: false, configurable: true });
+      if (Array.isArray(n.children)) markFrameId(n.children, frameId);
+    }
+  }
 }
 
 /**
@@ -395,12 +488,15 @@ export function collectDomAnchorsInPage() {
       // password 框采集侧即掩码：evaluate 返回值是跨进程边界，明文不出页面；
       // 等长 • 与 android/input.js readTextAt 同口径，长度变化仍驱动树 hash 变化。
       value: isTextInput ? (isPassword ? '•'.repeat(String(el.value ?? '').length) : String(el.value ?? '')) : null,
-      // 元素自身文本（截断防大容器拖慢序列化）。无文本但有语义 class 的图标按钮
+      // 元素自身可见文本（截断防大容器拖慢序列化）。无文本但有语义 class 的图标按钮
       // （侧边栏展开/收起、汉堡菜单）补一个中文语义名，否则模型只能靠视觉猜坐标。
       // 注意：evaluate 只序列化本函数，helper 必须内联。
+      // 用 innerText 而非 textContent：textContent 会把 display:none 的隐藏子树文字也拼进来
+      // （实测：hover 菜单 display:none 时容器 anchor textContent='悬停我编辑删除'，hover 前后
+      // 树无差异）；innerText 只取渲染可见文本（隐藏子树不参与），hover 菜单显示后才进入。
       textContent: (() => {
         const cls = String(el.className ?? '') + ' ' + String(el.querySelector?.('i,[class*="icon"]')?.className ?? '')
-        const raw = String(el.textContent ?? '').trim()
+        const raw = String(el.innerText ?? '').trim()
         if (raw) return raw.slice(0, 120)
         if (/collapse-btn|hamburger|sider-trigger|menu-fold|menu-unfold/i.test(cls)) return '展开侧边栏'
         if (/el-icon-s-unfold|el-icon-s-fold/i.test(cls)) return '展开侧边栏'
@@ -441,7 +537,13 @@ export async function extractTree(page, { timeoutMs = 8_000 } = {}) {
   const ariaNodes = await page.ariaSnapshotJSON({ mode: 'ai', boxes: true, timeout: timeoutMs });
   const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
   const domAnchors = await withDeadline(page.evaluate(collectDomAnchorsInPage), remainingMs, 'DOM 锚点采集');
-  const nodes = mapAriaTree(Array.isArray(ariaNodes) ? ariaNodes : [], domAnchors);
+  // iframe 子节点 box 换算为主文档坐标（2026-12-31 能力补齐）：ariaSnapshotJSON 对 iframe
+  // 子树给的 box 相对 iframe 内容框，不加回偏移会点错位置/inScreen 误判。几何采集失败
+  // 不阻断树构建（退回旧行为：相对坐标）。
+  let frameGeoms = [];
+  try { frameGeoms = await withDeadline(collectFrameGeoms(page), remainingMs, 'iframe 几何采集'); } catch { frameGeoms = []; }
+  const offsetNodes = applyFrameOffsets(Array.isArray(ariaNodes) ? ariaNodes : [], frameGeoms);
+  const nodes = mapAriaTree(offsetNodes, domAnchors);
   // 语义锚点补丁：把「DOM 有明确语义名、但 a11y 树里没有对应文本」的图标按钮补成独立节点。
   // 依赖 mapAriaNode 的对齐在真实嵌套树里并不可靠（父节点先归并文本会吃掉子节点），
   // 所以这里直接按覆盖面积判断树里已无该文本节点时补一条，保证模型能按 text= 定位到
@@ -450,6 +552,67 @@ export async function extractTree(page, { timeoutMs = 8_000 } = {}) {
     appendSemanticAnchorNodes(nodes, domAnchors);
   } catch { /* 补丁失败不阻断树构建 */ }
   return { nodes, hash: treeHash(nodes) };
+}
+
+/**
+ * 采集当前 page 所有**可见** iframe 的几何（主文档视口坐标）。`frameElement().boundingBox()`
+ * 由 Playwright 在浏览器侧换算成主文档坐标（实测 tmp/probe/frame-bbox-probe.mjs：嵌套/跨域
+ * iframe 均可用），加 computedStyle 的 border + padding 即内容框原点。
+ *
+ * **隐藏 iframe 必须跳过**（2026-12-31 评审发现）：`display:none` 的 iframe 的
+ * `boundingBox()` 为 null；2027-01 评审 C2 补充：`visibility:hidden` 的 iframe 有
+ * `boundingBox()` 但**不进入 aria 树**——两种都必须跳过，否则按顺序配对时会让后续可见帧
+ * 整体错位（评审实测：隐藏帧挤占第 1 个位置，可见帧坐标偏到隐藏帧的偏移上，点击静默命中
+ * 错误元素）。判定用 `el.checkVisibility()`（Chrome 105+，headless 可用）。
+ * 某可见帧几何取不到（分离/未加载）时返回 {url, offset:null, box:null}（applyFrameOffsets
+ * 退回不加偏移）。box 为主文档坐标的 boundingBox（几何匹配用），zoom 为该帧的缩放因子
+ * （zoom≠1 时 aria box 与主文档坐标换算失真，几何匹配不适用，见 I4）。
+ * @param {object} page - Playwright Page
+ * @returns {Promise<Array<{url:string, offset:{x:number,y:number}|null, box:{x,y,width,height}|null, zoom:number}>>}
+ */
+async function collectFrameGeoms(page) {
+  const out = [];
+  const walk = async (frame) => {
+    for (const child of frame.childFrames()) {
+      let offset = null;
+      let box = null;
+      let zoom = 1;
+      try {
+        const el = await child.frameElement();
+        // visibility:hidden / display:none 的 iframe 不进 aria 树 → 跳过（几何匹配仍可能被消费）
+        const visible = await el.evaluate((node) => {
+          if (typeof node.checkVisibility === 'function') return node.checkVisibility();
+          const cs = getComputedStyle(node);
+          return cs.visibility !== 'hidden' && cs.display !== 'none';
+        }).catch(() => true);
+        if (!visible) continue;
+        const bb = await el.boundingBox();
+        if (!bb) continue; // 隐藏/零布局 iframe（display:none）不进 aria 树 → 跳过，避免后续按顺序错位
+        box = { x: Math.round(bb.x), y: Math.round(bb.y), width: Math.round(bb.width), height: Math.round(bb.height) };
+        const style = await el.evaluate((node) => {
+          const cs = getComputedStyle(node);
+          return {
+            borderLeft: parseFloat(cs.borderLeftWidth) || 0,
+            borderTop: parseFloat(cs.borderTopWidth) || 0,
+            paddingLeft: parseFloat(cs.paddingLeft) || 0,
+            paddingTop: parseFloat(cs.paddingTop) || 0,
+            zoom: parseFloat(cs.zoom) || 1,
+          };
+        }).catch(() => ({ borderLeft: 0, borderTop: 0, paddingLeft: 0, paddingTop: 0, zoom: 1 }));
+        zoom = style.zoom || 1;
+        offset = {
+          // border/padding 是逻辑 CSS 值，bb 是物理像素 → 内容原点 = bb + (border+padding)×zoom
+          // （评审 I4 实测：zoom=1.5、border=4、padding=6、bb.x=150 → 内容原点 150+10×1.5=165）。
+          x: bb.x + (style.borderLeft + style.paddingLeft) * zoom,
+          y: bb.y + (style.borderTop + style.paddingTop) * zoom,
+        };
+      } catch { /* 几何不可得 → 退回不加偏移 */ }
+      out.push({ url: child.url(), offset, box, zoom });
+      await walk(child);
+    }
+  };
+  await walk(page.mainFrame());
+  return out;
 }
 
 // 把语义锚点（collectDomAnchorsInPage 用 class 推断出的「展开侧边栏」等）补成 clickable 节点。

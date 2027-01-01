@@ -64,6 +64,16 @@ export const STEP_LABELS = {
   // —— 历史兼容：旧版本引擎产生过 assert 步骤类型；现引擎断言结果走 run.assertions，
   // 不再产生该类型。保留标签让旧报告正常渲染。 ——
   assert: '断言',
+  // —— Web 能力补齐（2026-12-31，src/tools/web-capabilities.js） ——
+  hover: '悬停',
+  dialog: '对话框',
+  pages: '标签页',
+  upload: '上传',
+  download: '下载',
+  viewport: '视口',
+  route: '网络mock',
+  storage_state: '登录态',
+  frames: 'iframe诊断',
 };
 
 // 引擎直记账（非工具）的步骤类型——与 ask.js/action.js 的 startStep 字面量对应
@@ -77,4 +87,6 @@ export const REPLAY_ACTION_TYPES = [
   'key', 'launch', 'terminate', 'tap_each_row',
   // 场景循环工具层：内部驱动 tap/input/scroll 的设备写动作（与 tap_each_row 同判据）
   'auto_flow', 'web_form_flow',
+  // Web 能力补齐：悬停/上传/对话框策略是设备写动作（视口/route/storage 属环境配置，只渲染静帧）
+  'hover', 'upload', 'dialog',
 ];

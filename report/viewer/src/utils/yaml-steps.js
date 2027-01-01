@@ -6,6 +6,8 @@
 export const SIMPLE_STEP_TYPES = new Set([
   'aiTap', 'aiInput', 'aiLongPress', 'aiKeyboardPress', 'aiScroll',
   'launch', 'terminate', 'uiDump', 'sleep', 'net', 'aiWaitFor',
+  // Web 能力补齐（2026-12-31）：引擎直执行单步（一个子步即可完整展示）
+  'aiHover', 'aiDialog', 'aiPages', 'aiUpload', 'aiDownload', 'aiViewport', 'aiMock', 'aiStorage',
   // 坐标步（顶层 allowCoords 才可用）同属引擎直执行单步
   'tap',
 ])

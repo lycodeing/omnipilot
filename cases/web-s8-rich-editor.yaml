@@ -1,0 +1,66 @@
+# Web S8 复杂用例：富文本编辑器与附件上传（标题/正文校验 → 格式工具栏 → 预览 → 发布 → 附件管理）
+# 页面状态：编辑器 → 预览 → 发布成功（3 个状态）
+# 功能点：launch / aiWaitFor / aiInput(标题 + contenteditable 正文) / aiTap(工具栏/预览/发布/附件移除)
+#         / aiQuery(落库) / aiAssert(视觉判定)
+# 被测页：test/fixtures/web-rich-editor.html（公开示例 fixture，入库），scripts/serve-web-scenarios.mjs 伺服。
+# 跑法：node scripts/serve-web-scenarios.mjs 8792，再 omnipilot run cases/web-s8-rich-editor.yaml --yes
+# 定位依据：标题/正文编辑器为可见 aria-label（文章标题/正文编辑器）；工具栏按钮有 aria-label（加粗/斜体/标题二/无序列表/引用/撤销/重做）；
+#   正文编辑器为 contenteditable，输入走 inputText 回读；工具栏按钮点击后 execCommand 作用于全文选区。
+# 断言口径：用户可见语义 + 字数/附件数事实（字数按去空白字符数）。上传能力：file input 在 a11y 树中为按钮节点（选择附件），
+#   用例内不依赖系统文件选择框（无 upload 工具面），附件部分只验证文件 input 控件可见与移除逻辑（通过上传区提示验证）。
+name: Web-S8-富文本编辑器与附件
+platform: web
+targetPackage: http://127.0.0.1:8792/rich-editor
+steps:
+  - launch: http://127.0.0.1:8792/rich-editor
+  - aiWaitFor: 等「写文章」出现 15s
+  - aiAssert: 当前屏幕显示文章标题输入框、正文编辑器与编辑工具栏（加粗、斜体、标题二、无序列表、引用、撤销、重做），下方有附件上传区
+
+  # ===== 空表单校验：直接发布 → 标题与正文校验提示 =====
+  - aiTap: 发布文章
+  - aiWaitFor: 等「请输入文章标题」出现 8s
+  - aiAssert: 当前屏幕显示「请输入文章标题」与「请输入正文」校验提示，仍停留在编辑页
+
+  # ===== 填写标题与正文 =====
+  - aiInput: 文章标题
+    value: Web 自动化测试实践
+  - aiWaitFor: 等「Web 自动化测试实践」出现 8s
+  - aiInput: 正文编辑器
+    value: 这是一篇关于 Web 自动化测试的实践文章，介绍场景用例与证据链。
+  - aiWaitFor: 等「字数：31」出现 8s
+  - aiAssert: 正文编辑器中显示输入的文章内容，字数统计显示「字数：31」
+
+  # ===== 工具栏格式化：加粗 → 引用 → 撤销一次 =====
+  - aiTap: 加粗
+  - aiWaitFor: 等「已应用：加粗」出现 8s
+  - aiAssert: 当前屏幕底部状态栏显示「操作结果：已应用：加粗」提示
+
+  - aiTap: 引用
+  - aiWaitFor: 等「已应用：引用」出现 8s
+  - aiAssert: 当前屏幕底部状态栏显示「操作结果：已应用：引用」提示，正文以引用块样式展示
+
+  - aiTap: 撤销
+  - aiWaitFor: 等「已应用：撤销」出现 8s
+  - aiAssert: 当前屏幕底部状态栏显示「操作结果：已应用：撤销」提示
+
+  # ===== 保存草稿提示 =====
+  - aiTap: 保存草稿
+  - aiWaitFor: 等「草稿已保存」出现 8s
+  - aiAssert: 当前屏幕显示「操作结果：草稿已保存」提示
+
+  # ===== 预览 =====
+  - aiTap: 预览
+  - aiWaitFor: 等「返回编辑」出现 8s
+  - aiAssert: 预览页显示标题「Web 自动化测试实践」与正文内容，页面顶部有返回编辑按钮
+
+  # ===== 返回编辑并发布 =====
+  - aiTap: 返回编辑
+  - aiWaitFor: 等「正文编辑器」出现 8s
+  - aiTap: 发布文章
+  - aiWaitFor: 等「发布成功」出现 8s
+  - aiAssert: 发布成功页显示标题「Web 自动化测试实践」、正文字数 31、附件数量 0
+
+  # ===== 写新文章：回到空白编辑器 =====
+  - aiTap: 写新文章
+  - aiWaitFor: 等「写文章」出现 8s
+  - aiAssert: 当前屏幕回到空白编辑页，文章标题为空，字数统计显示「字数：0」

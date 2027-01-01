@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>运营数据看板 · 销售分析</title>
+<style>
+  :root { --blue: #2563eb; --blue-bg: #dbeafe; --border: #d1d5db; --red: #dc2626; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 16px 16px 60px; }
+  .hidden { display: none !important; }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; line-height: 1.6; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .brand { font-size: 17px; font-weight: 700; }
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .dd { position: relative; display: inline-block; }
+  .dd-trigger { padding: 9px 14px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 14px; cursor: pointer; }
+  .dd-trigger:focus { outline: none; border-color: var(--blue); }
+  .dd-list { position: absolute; z-index: 20; top: 100%; left: 0; margin-top: 6px; min-width: 160px;
+             border: 1px solid var(--border); border-radius: 8px; background: #fff; overflow: hidden; box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+  .dd-opt { display: block; width: 100%; text-align: left; padding: 10px 12px; border: none; background: #fff;
+            font-size: 14px; cursor: pointer; border-bottom: 1px solid #f3f4f6; }
+  .dd-opt:last-child { border-bottom: none; }
+  .dd-opt:hover { background: var(--blue-bg); }
+  .dd-opt.selected { background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px;
+         font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.small { padding: 6px 12px; font-size: 13px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+  .kpi { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .kpi-label { font-size: 13px; color: var(--gray); }
+  .kpi-value { font-size: 24px; font-weight: 700; margin-top: 6px; }
+  .kpi-value.up { color: var(--green); }
+  .kpi-value.down { color: var(--red); }
+  .chart-row { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
+  .bar-chart { display: flex; align-items: flex-end; gap: 18px; height: 200px; padding: 10px 4px 0; border-bottom: 1px solid #e5e7eb; }
+  .bar-item { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+  .bar { width: 60%; background: var(--blue); border-radius: 6px 6px 0 0; transition: height .2s; }
+  .bar-val { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+  .bar-label { font-size: 12px; color: var(--gray); margin-top: 6px; }
+  .canvas-box { display: flex; align-items: center; justify-content: center; height: 220px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: #374151; margin-top: 10px; }
+  .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+  .table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .table th, .table td { border-bottom: 1px solid #e5e7eb; padding: 10px 8px; text-align: left; }
+  .table th { background: #f9fafb; font-weight: 600; font-size: 13px; color: #374151; }
+  .toast { font-size: 13px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;
+           padding: 8px 12px; margin-top: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .loading { font-size: 13px; color: var(--gray); padding: 20px 0; text-align: center; }
+  .empty { text-align: center; color: var(--gray); padding: 30px 0; font-size: 14px; }
+  .summary-line { font-size: 13px; color: #374151; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <div class="brand">运营数据看板</div>
+    <div class="toolbar">
+      <button class="btn ghost small" id="refresh-btn">刷新数据</button>
+      <button class="btn ghost small" id="export-btn">导出报表</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h1>销售分析</h1>
+    <div class="toolbar">
+      <div class="dd">
+        <button class="dd-trigger" id="region-trigger" aria-label="区域筛选" aria-expanded="false">区域：全部</button>
+        <div class="dd-list hidden" id="region-list" role="listbox" aria-label="区域选项">
+          <button class="dd-opt" role="option" data-region="全部">全部</button>
+          <button class="dd-opt" role="option" data-region="华东">华东</button>
+          <button class="dd-opt" role="option" data-region="华北">华北</button>
+          <button class="dd-opt" role="option" data-region="华南">华南</button>
+        </div>
+      </div>
+      <div class="dd">
+        <button class="dd-trigger" id="period-trigger" aria-label="时间范围筛选" aria-expanded="false">时间：近 7 天</button>
+        <div class="dd-list hidden" id="period-list" role="listbox" aria-label="时间范围选项">
+          <button class="dd-opt" role="option" data-period="7d">近 7 天</button>
+          <button class="dd-opt" role="option" data-period="30d">近 30 天</button>
+          <button class="dd-opt" role="option" data-period="90d">近 90 天</button>
+        </div>
+      </div>
+      <button class="btn" id="query-btn">查询</button>
+      <button class="btn ghost" id="reset-btn">重置筛选</button>
+    </div>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+  </div>
+
+  <div class="kpi-row" id="kpi-row">
+    <div class="kpi"><div class="kpi-label">销售额</div><div class="kpi-value" id="kpi-sales">¥0</div></div>
+    <div class="kpi"><div class="kpi-label">订单数</div><div class="kpi-value" id="kpi-orders">0</div></div>
+    <div class="kpi"><div class="kpi-label">客单价</div><div class="kpi-value" id="kpi-avg">¥0</div></div>
+    <div class="kpi"><div class="kpi-label">转化率</div><div class="kpi-value" id="kpi-rate">0%</div></div>
+  </div>
+
+  <div class="chart-row">
+    <div class="card">
+      <h2>每日销售额趋势（柱状图）</h2>
+      <div class="bar-chart" id="bar-chart" aria-label="每日销售额柱状图"></div>
+      <div class="legend"><span><span class="legend-dot" style="background:#2563eb"></span>销售额（万元）</span></div>
+    </div>
+    <div class="card">
+      <h2>区域销售占比（Canvas 饼图）</h2>
+      <div class="canvas-box">
+        <canvas id="pie-canvas" width="240" height="200" aria-label="区域销售占比饼图"></canvas>
+      </div>
+      <div class="legend">
+        <span><span class="legend-dot" style="background:#2563eb"></span>华东</span>
+        <span><span class="legend-dot" style="background:#16a34a"></span>华北</span>
+        <span><span class="legend-dot" style="background:#ea580c"></span>华南</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>明细数据</h2>
+    <div class="loading hidden" id="loading">正在加载数据…</div>
+    <table class="table" id="detail-table">
+      <thead><tr><th>日期</th><th>区域</th><th>销售额（万元）</th><th>订单数</th><th>转化率</th></tr></thead>
+      <tbody id="detail-tbody"></tbody>
+    </table>
+    <div class="empty hidden" id="detail-empty">暂无数据</div>
+    <div class="summary-line" id="summary-line" style="margin-top:12px"></div>
+  </div>
+
+</div>
+<script>
+  const DATA = [
+    { date: '2026-12-25', region: '华东', sales: 42.5, orders: 310, rate: 3.2 },
+    { date: '2026-12-25', region: '华北', sales: 28.1, orders: 220, rate: 2.8 },
+    { date: '2026-12-26', region: '华南', sales: 19.6, orders: 150, rate: 2.1 },
+    { date: '2026-12-26', region: '华东', sales: 45.2, orders: 340, rate: 3.5 },
+    { date: '2026-12-27', region: '华北', sales: 31.8, orders: 245, rate: 3.0 },
+    { date: '2026-12-27', region: '华南', sales: 22.4, orders: 170, rate: 2.4 },
+    { date: '2026-12-28', region: '华东', sales: 48.9, orders: 360, rate: 3.7 },
+    { date: '2026-12-28', region: '华北', sales: 26.3, orders: 205, rate: 2.6 },
+    { date: '2026-12-29', region: '华南', sales: 24.7, orders: 185, rate: 2.5 },
+    { date: '2026-12-29', region: '华东', sales: 51.2, orders: 375, rate: 3.8 },
+    { date: '2026-12-30', region: '华北', sales: 29.5, orders: 230, rate: 2.9 },
+    { date: '2026-12-30', region: '华南', sales: 20.8, orders: 160, rate: 2.2 },
+    { date: '2026-12-31', region: '华东', sales: 53.6, orders: 390, rate: 4.0 },
+    { date: '2026-12-31', region: '华北', sales: 33.1, orders: 255, rate: 3.1 },
+  ];
+  const PERIOD_DAYS = { '7d': 7, '30d': 30, '90d': 90 };
+  const state = { region: '全部', period: '7d', queried: 0 };
+  const $ = (id) => document.getElementById(id);
+  const show = (el) => el.classList.remove('hidden');
+  const hide = (el) => el.classList.add('hidden');
+
+  function closeDropdowns() {
+    hide($('region-list')); hide($('period-list'));
+    $('region-trigger').setAttribute('aria-expanded', 'false');
+    $('period-trigger').setAttribute('aria-expanded', 'false');
+  }
+
+  function toast(text, ok = true) {
+    $('toast').textContent = '操作结果：' + text;
+    $('toast').classList.toggle('ok', ok);
+  }
+
+  function filtered() {
+    return DATA.filter((d) => state.region === '全部' || d.region === state.region);
+  }
+
+  function renderKpi(list) {
+    const sales = list.reduce((s, d) => s + d.sales, 0);
+    const orders = list.reduce((s, d) => s + d.orders, 0);
+    const rate = list.length ? list.reduce((s, d) => s + d.rate, 0) / list.length : 0;
+    $('kpi-sales').textContent = '¥' + sales.toFixed(1) + ' 万';
+    $('kpi-orders').textContent = String(orders);
+    $('kpi-avg').textContent = '¥' + (orders ? (sales * 10000 / orders).toFixed(0) : 0);
+    $('kpi-rate').textContent = rate.toFixed(1) + '%';
+  }
+
+  function renderBarChart(list) {
+    const byDate = new Map();
+    for (const d of list) byDate.set(d.date, (byDate.get(d.date) || 0) + d.sales);
+    const dates = Array.from(byDate.keys()).sort();
+    const max = Math.max(1, ...dates.map((d) => byDate.get(d)));
+    const chart = $('bar-chart');
+    chart.innerHTML = '';
+    if (!dates.length) { chart.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+    for (const date of dates) {
+      const val = byDate.get(date);
+      const item = document.createElement('div');
+      item.className = 'bar-item';
+      item.innerHTML = '<div class="bar-val">' + val.toFixed(1) + '</div>'
+        + '<div class="bar" style="height:' + Math.round((val / max) * 140) + 'px"></div>'
+        + '<div class="bar-label">' + date.slice(5) + '</div>';
+      chart.appendChild(item);
+    }
+  }
+
+  function renderPieChart(list) {
+    const canvas = $('pie-canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const byRegion = new Map();
+    for (const d of list) byRegion.set(d.region, (byRegion.get(d.region) || 0) + d.sales);
+    const colors = { 华东: '#2563eb', 华北: '#16a34a', 华南: '#ea580c' };
+    const total = Array.from(byRegion.values()).reduce((s, v) => s + v, 0);
+    if (!total) {
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '14px sans-serif';
+      ctx.fillText('暂无数据', 80, 110);
+      return;
+    }
+    let start = -Math.PI / 2;
+    const cx = 120, cy = 100, r = 80;
+    for (const [region, val] of byRegion) {
+      const angle = (val / total) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, r, start, start + angle);
+      ctx.closePath();
+      ctx.fillStyle = colors[region] || '#6b7280';
+      ctx.fill();
+      start += angle;
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('销售占比', 78, 105);
+  }
+
+  function renderTable(list) {
+    const tbody = $('detail-tbody');
+    tbody.innerHTML = '';
+    if (!list.length) { hide($('detail-table')); show($('detail-empty')); }
+    else {
+      show($('detail-table')); hide($('detail-empty'));
+      for (const d of list) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + d.date + '</td><td>' + d.region + '</td>'
+          + '<td>' + d.sales.toFixed(1) + '</td><td>' + d.orders + '</td><td>' + d.rate.toFixed(1) + '%</td>';
+        tbody.appendChild(tr);
+      }
+    }
+    $('summary-line').textContent = '共 ' + list.length + ' 条记录 · 区域：' + state.region + ' · 时间：' + (state.period === '7d' ? '近 7 天' : state.period === '30d' ? '近 30 天' : '近 90 天');
+  }
+
+  function renderAll() {
+    const list = filtered();
+    renderKpi(list);
+    renderBarChart(list);
+    renderPieChart(list);
+    renderTable(list);
+  }
+
+  function runQuery() {
+    state.queried += 1;
+    hide($('loading'));
+    renderAll();
+    toast('查询完成，共 ' + filtered().length + ' 条记录');
+  }
+
+  $('region-trigger').addEventListener('click', () => {
+    const open = $('region-list').classList.contains('hidden');
+    closeDropdowns();
+    if (open) { show($('region-list')); $('region-trigger').setAttribute('aria-expanded', 'true'); }
+  });
+  $('region-list').querySelectorAll('.dd-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      state.region = opt.dataset.region;
+      $('region-trigger').textContent = '区域：' + state.region;
+      closeDropdowns();
+    });
+  });
+  $('period-trigger').addEventListener('click', () => {
+    const open = $('period-list').classList.contains('hidden');
+    closeDropdowns();
+    if (open) { show($('period-list')); $('period-trigger').setAttribute('aria-expanded', 'true'); }
+  });
+  $('period-list').querySelectorAll('.dd-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      state.period = opt.dataset.period;
+      $('period-trigger').textContent = '时间：' + opt.textContent;
+      closeDropdowns();
+    });
+  });
+  $('query-btn').addEventListener('click', runQuery);
+  $('reset-btn').addEventListener('click', () => {
+    state.region = '全部'; state.period = '7d';
+    $('region-trigger').textContent = '区域：全部';
+    $('period-trigger').textContent = '时间：近 7 天';
+    renderAll();
+    toast('已重置筛选');
+  });
+  $('refresh-btn').addEventListener('click', () => {
+    show($('loading'));
+    $('detail-tbody').innerHTML = '';
+    setTimeout(() => { hide($('loading')); renderAll(); toast('数据已刷新'); }, 800);
+  });
+  $('export-btn').addEventListener('click', () => {
+    toast('报表已导出（' + filtered().length + ' 条记录）');
+  });
+
+  renderAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多标签 · 订单查看</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .link { background: none; border: none; color: var(--blue); font-size: 14px; cursor: pointer; }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin-top: 12px; }
+  .order-item { padding: 10px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+  .badge.paid { background: #dcfce7; color: var(--green); }
+  .badge.pending { background: #fef3c7; color: #b45309; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>订单中心</h1>
+    <p class="sub">点击「查看订单详情」会在新标签页打开详情页（target=_blank）。</p>
+    <button class="btn" id="view-order">查看订单详情</button>
+    <button class="link" id="view-detail" style="margin-left:16px">用新标签打开详情</button>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+    <div style="margin-top:14px">
+      <div class="order-item">订单 ORD2026001 <span class="badge paid">已支付</span> ¥299.00</div>
+      <div class="order-item">订单 ORD2026002 <span class="badge pending">待支付</span> ¥459.00</div>
+    </div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  $('view-order').addEventListener('click', () => {
+    window.open('/order-detail', '_blank');
+    $('toast').textContent = '操作结果：已在新标签打开订单详情';
+  });
+  $('view-detail').addEventListener('click', () => {
+    window.open('/order-detail', '_blank');
+    $('toast').textContent = '操作结果：新标签打开详情页（window.open）';
+  });
+</script>
+</body>
+</html>

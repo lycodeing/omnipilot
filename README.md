@@ -128,7 +128,7 @@ steps:
 | `aiQuery` + `name` | 查询或提取结果并写入数据集 |
 | `aiAssert` | 基于当前屏幕可见元素做判定 |
 
-完整步骤命令与 selector 语法见 [cases/README.md](./cases/README.md)；仓库内提供 17 份公开示例（Android 12 份、Web 5 份）。
+完整步骤命令与 selector 语法见 [cases/README.md](./cases/README.md)；仓库内提供 32 份公开示例（Android 12 份、Web 20 份）。
 
 ## 命令行
 
@@ -177,11 +177,11 @@ steps:
 bin/ask.js              CLI 入口
 src/device/             平台工厂 + 共享层（uitree/locate/cache/coord/profiles）+ android/ web/ miniprogram/ wmpf/ 实现
 src/session/            三层提示词装配、模型解析、会话持久化、用例装载
-src/tools/              32 个 agent 工具（感知/操作/环境/基础/数据/场景/MCP）
+src/tools/              41 个 agent 工具（感知/操作/环境/基础/数据/场景/MCP）
 src/store/  src/recorder/  数据集读写 + run.json 运行期执行记录器
 src/cli/                CLI 支撑（argv / lock / device-facts / workspace）
 prompts/  skills/       提示词与技能
-cases/                  公开示例（Android 12 份、Web 5 份、自然语言用例 2 份）
+cases/                  公开示例（Android 12 份、Web 20 份、自然语言用例 2 份）
 report/                 报告生成端 + Vue 查看器（viewer/）
 scripts/                文档预览与校验等构建脚本
 ```
@@ -192,7 +192,7 @@ scripts/                文档预览与校验等构建脚本
 - **uia2 快通道**：依赖设备预装 Appium uiautomator2 server；缺失时自动降级 legacy dump 通道。
 - **Android 多机并发（--parallel）**：已实现，尚未在多机环境完整验证，设备农场接入前建议小规模验证。
 - **小程序**：只 attach 已手动开放调试的开发者工具，不自动启动或关闭 IDE；单项目严格串行，不同 CDP 端点才形成独立 runtime。
-- **Web**：以 Chromium 为主，viewport 固定 1280×800。暂不支持 `tapEachRow` Web 版、弱网档位、Firefox / WebKit、`--cdp` 接管既有 Chrome 与多 context 并发（`--cdp` 入口已保留）。
+- **Web**：以 Chromium 为主，viewport 默认 1280×800（可用 `viewport` / `aiViewport` 切换 mobile/tablet/desktop 或自定义尺寸）；支持原生 dialog 策略、hover、多标签、上传/下载、组合键、iframe 内节点直接操作、网络 mock、storage_state 登录态复用。暂不支持 `tapEachRow` Web 版、弱网档位、Firefox / WebKit、`--cdp` 接管既有 Chrome 与多 context 并发（`--cdp` 入口已保留）。
 - **WMPF**：用例内不写 `launch` / `terminate`（由外部 `wmpfctl launch` 拉起）；不支持横向滚动与弱网档位；`read` 的 `data=` 不接 appservice 逻辑层；`key` 仅支持 back / enter / home。
 
 ## 文档
@@ -200,7 +200,7 @@ scripts/                文档预览与校验等构建脚本
 - [cases/README.md](./cases/README.md) — 步骤命令表、selector 语法、外部框架兼容
 - [report/CONTRACT.md](./report/CONTRACT.md) — 报告系统契约（run.json → dump → HTML）
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — 提交 PR 与分支保护说明
-- `cases/` — 17 份公开示例（Android 12 份、Web 5 份）
+- `cases/` — 32 份公开示例（Android 12 份、Web 20 份）
 - `docs/` — 本地知识库（设计稿、开发契约、验证报告，不入库）
 
 ## 许可

@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>运营管理后台 · 用户管理</title>
+<style>
+  :root { --blue: #2563eb; --blue-bg: #dbeafe; --border: #d1d5db; --red: #dc2626; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 16px 16px 60px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  .hidden { display: none !important; }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  h2 { font-size: 18px; margin: 6px 0 10px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; line-height: 1.6; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .login-card { max-width: 420px; margin: 60px auto 0; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; color: #374151; font-weight: 600; margin-bottom: 6px; }
+  .field input[type=text], .field input[type=password] { width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+         border-radius: 8px; font-size: 14px; font-family: inherit; background: #fff; }
+  .field input:focus { outline: none; border-color: var(--blue); }
+  .field-error { color: var(--red); font-size: 14px; font-weight: 600; margin-top: 6px; display: none; }
+  .field-error.show { display: block; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px;
+         font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.block { width: 100%; padding: 12px; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.small { padding: 6px 12px; font-size: 13px; }
+  .btn.danger { background: var(--red); }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .brand { font-size: 16px; font-weight: 700; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; }
+  .user-chip { font-size: 13px; color: #374151; background: #e5e7eb; border-radius: 6px; padding: 4px 10px; }
+  .head-row { display: flex; align-items: center; justify-content: space-between; }
+  .toolbar { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0; flex-wrap: wrap; }
+  .toolbar input[type=text] { width: 240px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+  .toolbar input[type=text]:focus { outline: none; border-color: var(--blue); }
+  .dd { position: relative; display: inline-block; }
+  .dd-trigger { padding: 9px 14px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 14px; cursor: pointer; }
+  .dd-trigger:focus { outline: none; border-color: var(--blue); }
+  .dd-list { position: absolute; z-index: 20; top: 100%; left: 0; margin-top: 6px; min-width: 150px;
+             border: 1px solid var(--border); border-radius: 8px; background: #fff; overflow: hidden; box-shadow: 0 4px 14px rgba(0,0,0,.08); }
+  .dd-opt { display: block; width: 100%; text-align: left; padding: 10px 12px; border: none; background: #fff;
+            font-size: 14px; cursor: pointer; border-bottom: 1px solid #f3f4f6; }
+  .dd-opt:last-child { border-bottom: none; }
+  .dd-opt:hover { background: var(--blue-bg); }
+  .dd-opt.selected { background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  .toast { font-size: 13px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;
+           padding: 8px 12px; margin-bottom: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  .table th, .table td { border-bottom: 1px solid #e5e7eb; padding: 11px 8px; text-align: left; }
+  .table td:first-child { font-weight: 600; font-size: 16px; }
+  .table th { background: #f9fafb; font-weight: 600; font-size: 13px; color: #374151; }
+  .table td .link-btn { background: none; border: none; color: var(--blue); font-size: 13px; cursor: pointer; padding: 4px 6px; }
+  .table td .link-btn.del { color: var(--red); }
+  .badge { display: inline-block; border-radius: 6px; padding: 2px 10px; font-size: 12px; font-weight: 600; }
+  .badge.on { background: #dcfce7; color: var(--green); }
+  .badge.off { background: #fee2e2; color: var(--red); }
+  .empty { text-align: center; color: var(--gray); padding: 36px 0; font-size: 14px; }
+  .pager { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 16px; }
+  .page-info { font-size: 13px; color: #374151; }
+  .overlay { position: fixed; inset: 0; background: rgba(17,24,39,.45); display: flex; align-items: center; justify-content: center; z-index: 50; }
+  .dialog { background: #fff; border-radius: 12px; padding: 22px; width: 440px; max-width: 92vw; max-height: 90vh; overflow: auto; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+  .checkbox-row { display: flex; align-items: center; gap: 8px; }
+  .checkbox-row input { width: 16px; height: 16px; accent-color: var(--blue); }
+  .checkbox-row label { margin: 0; font-size: 14px; font-weight: 400; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== 页面 1：登录 ===== -->
+  <div class="page active" id="page-login">
+    <div class="card login-card">
+      <h1>运营管理后台</h1>
+      <p class="sub">用户管理 · 订单管理 · 数据报表</p>
+      <div class="field">
+        <label for="login-account">账号</label>
+        <input id="login-account" type="text" placeholder="请输入账号" aria-label="账号" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="login-password">密码</label>
+        <input id="login-password" type="password" placeholder="请输入密码" aria-label="密码" autocomplete="off">
+      </div>
+      <div class="field-error" id="login-error">账号或密码错误</div>
+      <button class="btn block" id="login-btn">登录</button>
+      <p class="sub tip">演示账号：admin / admin123</p>
+    </div>
+  </div>
+
+  <!-- ===== 页面 2：用户管理 ===== -->
+  <div class="page" id="page-admin">
+    <div class="topbar">
+      <div class="brand">运营管理后台</div>
+      <div class="topbar-right">
+        <span class="user-chip">管理员</span>
+        <button class="btn ghost small" id="logout-btn">退出登录</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="head-row">
+        <h1>用户管理</h1>
+        <button class="btn" id="create-btn">新建用户</button>
+      </div>
+      <div class="toolbar">
+        <input id="search-input" type="text" placeholder="搜索姓名或邮箱" aria-label="搜索用户">
+        <div class="dd">
+          <button class="dd-trigger" id="status-trigger" aria-label="状态筛选" aria-expanded="false">状态：全部</button>
+          <div class="dd-list hidden" id="status-list" role="listbox" aria-label="状态选项">
+            <button class="dd-opt" role="option" data-status="all">全部</button>
+            <button class="dd-opt" role="option" data-status="active">启用</button>
+            <button class="dd-opt" role="option" data-status="disabled">禁用</button>
+          </div>
+        </div>
+        <button class="btn ghost" id="sort-btn">按注册时间排序</button>
+        <button class="btn ghost" id="reset-btn">重置</button>
+      </div>
+      <div class="toast" id="toast" role="status">操作结果：无</div>
+      <table class="table" id="user-table">
+        <thead><tr><th>姓名</th><th>邮箱</th><th>角色</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead>
+        <tbody id="user-tbody"></tbody>
+      </table>
+      <div class="empty hidden" id="empty-state">暂无用户数据</div>
+      <div class="pager">
+        <button class="btn ghost small" id="prev-page">上一页</button>
+        <span class="page-info" id="page-info">第 1 / 2 页</span>
+        <button class="btn ghost small" id="next-page">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 弹窗：新建/编辑用户 ===== -->
+  <div class="overlay hidden" id="form-overlay">
+    <div class="dialog" role="dialog" aria-modal="true" aria-label="用户表单">
+      <h2 id="form-title">新建用户</h2>
+      <div class="field">
+        <label for="form-name">姓名</label>
+        <input id="form-name" type="text" placeholder="请输入姓名" aria-label="用户姓名" autocomplete="off">
+        <div class="field-error" id="err-name">请输入姓名</div>
+      </div>
+      <div class="field">
+        <label for="form-email">邮箱</label>
+        <input id="form-email" type="text" placeholder="请输入邮箱" aria-label="用户邮箱" autocomplete="off">
+        <div class="field-error" id="err-email">请输入邮箱</div>
+        <div class="field-error" id="err-email-format">邮箱格式不正确</div>
+      </div>
+      <div class="field">
+        <label>角色</label>
+        <div class="dd">
+          <button class="dd-trigger" id="role-trigger" aria-label="选择角色" aria-expanded="false">请选择角色</button>
+          <div class="dd-list hidden" id="role-list" role="listbox" aria-label="角色选项">
+            <button class="dd-opt" role="option" data-role="管理员">管理员</button>
+            <button class="dd-opt" role="option" data-role="运营">运营</button>
+            <button class="dd-opt" role="option" data-role="访客">访客</button>
+          </div>
+        </div>
+        <div class="field-error" id="err-role">请选择角色</div>
+      </div>
+      <div class="field checkbox-row">
+        <input type="checkbox" id="form-active" aria-label="启用账号">
+        <label for="form-active">启用账号</label>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="form-cancel">取消</button>
+        <button class="btn" id="form-save">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 弹窗：删除确认 ===== -->
+  <div class="overlay hidden" id="delete-overlay">
+    <div class="dialog" role="dialog" aria-modal="true" aria-label="删除确认">
+      <h2>删除确认</h2>
+      <p id="delete-text">确定要删除该用户吗？</p>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="delete-cancel">取消</button>
+        <button class="btn danger" id="delete-confirm">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script>
+  const state = {
+    users: [
+      { id: 1, name: '张伟', email: 'zhangwei@example.com', role: '管理员', active: true, created: '2026-01-05' },
+      { id: 2, name: '李娜', email: 'lina@example.com', role: '运营', active: true, created: '2026-02-12' },
+      { id: 3, name: '王强', email: 'wangqiang@example.com', role: '运营', active: false, created: '2026-03-20' },
+      { id: 4, name: '赵敏', email: 'zhaomin@example.com', role: '访客', active: true, created: '2026-04-08' },
+      { id: 5, name: '刘洋', email: 'liuyang@example.com', role: '访客', active: false, created: '2026-05-16' },
+    ],
+    search: '',
+    status: 'all',
+    sort: 'default',
+    pageNo: 1,
+    pageSize: 3,
+    editingId: null,
+    deletingId: null,
+    formRole: '',
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const show = (el) => el.classList.remove('hidden');
+  const hide = (el) => el.classList.add('hidden');
+
+  function toast(text, ok = true) {
+    const el = $('toast');
+    el.textContent = '操作结果：' + text;
+    el.classList.toggle('ok', ok);
+  }
+
+  function filteredUsers() {
+    const q = state.search.trim().toLowerCase();
+    let list = state.users.filter((u) => {
+      if (q && !(u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q))) return false;
+      if (state.status === 'active' && !u.active) return false;
+      if (state.status === 'disabled' && u.active) return false;
+      return true;
+    });
+    if (state.sort === 'desc') list = list.slice().sort((a, b) => b.created.localeCompare(a.created));
+    if (state.sort === 'asc') list = list.slice().sort((a, b) => a.created.localeCompare(b.created));
+    return list;
+  }
+
+  function render() {
+    const list = filteredUsers();
+    const totalPages = Math.max(1, Math.ceil(list.length / state.pageSize));
+    if (state.pageNo > totalPages) state.pageNo = totalPages;
+    const rows = list.slice((state.pageNo - 1) * state.pageSize, state.pageNo * state.pageSize);
+    $('page-info').textContent = '第 ' + state.pageNo + ' / ' + totalPages + ' 页';
+    const tbody = $('user-tbody');
+    tbody.innerHTML = '';
+    if (!list.length) {
+      hide($('user-table'));
+      show($('empty-state'));
+    } else {
+      show($('user-table'));
+      hide($('empty-state'));
+      for (const u of rows) {
+        const tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td>' + u.name + '</td>' +
+          '<td>' + u.email + '</td>' +
+          '<td>' + u.role + '</td>' +
+          '<td><span class="badge ' + (u.active ? 'on' : 'off') + '">' + (u.active ? '已启用' : '已禁用') + '</span></td>' +
+          '<td>' + u.created + '</td>' +
+          '<td><button class="link-btn edit-btn" data-id="' + u.id + '">编辑</button>' +
+          '<button class="link-btn del del-btn" data-id="' + u.id + '">删除</button></td>';
+        tbody.appendChild(tr);
+      }
+    }
+    tbody.querySelectorAll('.edit-btn').forEach((btn) => {
+      btn.addEventListener('click', () => openForm(Number(btn.dataset.id)));
+    });
+    tbody.querySelectorAll('.del-btn').forEach((btn) => {
+      btn.addEventListener('click', () => openDelete(Number(btn.dataset.id)));
+    });
+  }
+
+  function resetFormErrors() {
+    ['err-name', 'err-email', 'err-email-format', 'err-role'].forEach((id) => $(id).classList.remove('show'));
+  }
+
+  function closeDropdowns() {
+    hide($('status-list'));
+    hide($('role-list'));
+    $('status-trigger').setAttribute('aria-expanded', 'false');
+    $('role-trigger').setAttribute('aria-expanded', 'false');
+  }
+
+  function openForm(id) {
+    state.editingId = id;
+    resetFormErrors();
+    closeDropdowns();
+    const user = id == null ? null : state.users.find((u) => u.id === id);
+    $('form-title').textContent = user ? '编辑用户' : '新建用户';
+    $('form-name').value = user ? user.name : '';
+    $('form-email').value = user ? user.email : '';
+    $('form-active').checked = user ? user.active : false;
+    state.formRole = user ? user.role : '';
+    $('role-trigger').textContent = state.formRole || '请选择角色';
+    show($('form-overlay'));
+  }
+
+  function closeForm() {
+    hide($('form-overlay'));
+    state.editingId = null;
+  }
+
+  function saveForm() {
+    resetFormErrors();
+    const name = $('form-name').value.trim();
+    const email = $('form-email').value.trim();
+    const role = state.formRole;
+    let ok = true;
+    if (!name) { $('err-name').classList.add('show'); ok = false; }
+    if (!email) { $('err-email').classList.add('show'); ok = false; }
+    else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { $('err-email-format').classList.add('show'); ok = false; }
+    if (!role) { $('err-role').classList.add('show'); ok = false; }
+    if (!ok) return;
+    if (state.editingId == null) {
+      const id = Math.max(0, ...state.users.map((u) => u.id)) + 1;
+      state.users.unshift({ id, name, email, role, active: $('form-active').checked, created: '2026-12-31' });
+      state.pageNo = 1;
+      toast('保存成功');
+    } else {
+      const user = state.users.find((u) => u.id === state.editingId);
+      user.name = name;
+      user.email = email;
+      user.role = role;
+      user.active = $('form-active').checked;
+      toast('保存成功');
+    }
+    closeForm();
+    render();
+  }
+
+  function openDelete(id) {
+    state.deletingId = id;
+    const user = state.users.find((u) => u.id === id);
+    $('delete-text').textContent = '确定要删除用户 ' + (user ? user.name : '') + ' 吗？';
+    show($('delete-overlay'));
+  }
+
+  function confirmDelete() {
+    state.users = state.users.filter((u) => u.id !== state.deletingId);
+    state.deletingId = null;
+    hide($('delete-overlay'));
+    toast('删除成功');
+    render();
+  }
+
+  function showPage(id) {
+    document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+    $(id).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+
+  $('login-btn').addEventListener('click', () => {
+    const account = $('login-account').value.trim();
+    const password = $('login-password').value;
+    if (account === 'admin' && password === 'admin123') {
+      $('login-error').classList.remove('show');
+      showPage('page-admin');
+      render();
+    } else {
+      $('login-error').classList.add('show');
+    }
+  });
+
+  $('logout-btn').addEventListener('click', () => {
+    $('login-account').value = '';
+    $('login-password').value = '';
+    $('login-error').classList.remove('show');
+    showPage('page-login');
+  });
+
+  $('search-input').addEventListener('input', (e) => {
+    state.search = e.target.value;
+    state.pageNo = 1;
+    render();
+  });
+
+  $('status-trigger').addEventListener('click', () => {
+    const open = $('status-list').classList.contains('hidden');
+    closeDropdowns();
+    if (open) { show($('status-list')); $('status-trigger').setAttribute('aria-expanded', 'true'); }
+  });
+
+  $('status-list').querySelectorAll('.dd-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      state.status = opt.dataset.status;
+      $('status-trigger').textContent = '状态：' + opt.textContent;
+      closeDropdowns();
+      state.pageNo = 1;
+      render();
+    });
+  });
+
+  $('sort-btn').addEventListener('click', () => {
+    state.sort = state.sort === 'desc' ? 'asc' : 'desc';
+    state.pageNo = 1;
+    render();
+    toast(state.sort === 'desc' ? '已按注册时间倒序' : '已按注册时间正序');
+  });
+
+  $('reset-btn').addEventListener('click', () => {
+    state.search = '';
+    state.status = 'all';
+    state.sort = 'default';
+    state.pageNo = 1;
+    $('search-input').value = '';
+    $('status-trigger').textContent = '状态：全部';
+    render();
+    toast('已重置');
+  });
+
+  $('create-btn').addEventListener('click', () => openForm(null));
+  $('form-cancel').addEventListener('click', closeForm);
+  $('form-save').addEventListener('click', saveForm);
+  $('delete-cancel').addEventListener('click', () => hide($('delete-overlay')));
+  $('delete-confirm').addEventListener('click', confirmDelete);
+
+  $('role-trigger').addEventListener('click', () => {
+    const open = $('role-list').classList.contains('hidden');
+    closeDropdowns();
+    if (open) { show($('role-list')); $('role-trigger').setAttribute('aria-expanded', 'true'); }
+  });
+
+  $('role-list').querySelectorAll('.dd-opt').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      state.formRole = opt.dataset.role;
+      $('role-trigger').textContent = state.formRole;
+      closeDropdowns();
+    });
+  });
+
+  $('prev-page').addEventListener('click', () => {
+    if (state.pageNo > 1) { state.pageNo -= 1; render(); }
+  });
+  $('next-page').addEventListener('click', () => {
+    const list = filteredUsers();
+    const totalPages = Math.max(1, Math.ceil(list.length / state.pageSize));
+    if (state.pageNo < totalPages) { state.pageNo += 1; render(); }
+  });
+
+  render();
+</script>
+</body>
+</html>

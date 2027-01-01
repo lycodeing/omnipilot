@@ -7,13 +7,17 @@
 
 import { MARATHON_MARKER_WAIT_MS } from '../device/locate-policy.js';
 
-// 随 prompt 附屏的通用压缩参数（降级/断言/续作/催答共用；与 run-loop 原值一致）
-export const PROMPT_IMAGE_MAX_WIDTH = 540;
-export const PROMPT_IMAGE_QUALITY = 70;
+// 随 prompt 附屏的通用压缩参数（降级/续作/催答共用；降级输入体积小优先，75 已足够可读）。
 // 断言专用更高分辨率：aiAssert 要判断「证件图/图表/小字」这类细节，540 宽在 1440 视口下
 // 砍掉 62%，证件图只剩 ~70px 不可辨认，模型会误判「未见」。断言只跑一次、不进多轮上下文，
-// 给 900 宽（约原图 62%）换判得准。输出格式（PNG/JPEG）由压缩器按体积决定。
-export const ASSERT_IMAGE_MAX_WIDTH = 900;
+// 给 1400 宽（约原图 97%）换判得准；质量 82 让表格/小字细线（角色列、toast 提示）清晰可辨。
+// 输出格式（PNG/JPEG）由压缩器按体积决定。
+export const PROMPT_IMAGE_MAX_WIDTH = 540;
+export const PROMPT_IMAGE_QUALITY = 75;
+export const ASSERT_IMAGE_MAX_WIDTH = 1400;
+// 断言输入压缩质量（82，比通用 75 略高）：角色列/toast 等 10px 级细字在质量 70 下会糊成块，
+// 让模型误读「运营」为「管理员」。900→1400 分辨率 + 82 质量 实测 S5 断言误判修复。
+export const ASSERT_IMAGE_QUALITY = 82;
 
 /**
  * 截取当前屏幕并压缩为可随 prompt 附带的小图（省一轮模型调 screen 的往返）。
