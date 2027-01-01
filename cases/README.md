@@ -1,7 +1,7 @@
 # cases/ — 稀土掘金验证用例集
 
 > 目标设备：Android 系列为 emulator-5554（Android 15，1080×2400），掘金包名 `com.daimajia.gold`（已登录）；
-> Web 系列为本机 Chromium（问卷 fixture 由 `scripts/serve-survey.mjs` 伺服）。
+> Web 系列为本机 Chromium（问卷 fixture 由 `scripts/serve-survey.mjs` 伺服；S5–S19 场景 fixture 由 `scripts/serve-web-scenarios.mjs` 伺服）。
 > 两种格式：`*.yaml`（`omnipilot run` 执行）与 `nl-cases.md`（`omnipilot do` / `omnipilot ask` 执行）。
 > 分级：简单 3-5 页（S1/S2）、中等 5-10 页（M1/M2）、复杂 10-20 页（C1/C2）。
 
@@ -18,10 +18,18 @@ OmniPilot 的步骤 DSL：`ai*` 前缀命令按执行方式分三类——agent 
 | `aiTap` | **引擎直执行** | 定位并点击（等价 tap 工具） |
 | `aiInput` + `value:` | **引擎直执行** | 定位输入框并输入（等价 input 工具） |
 | `aiLongPress` + `durationMs:` | **引擎直执行** | 长按 |
-| `aiKeyboardPress` + `keyName:` | **引擎直执行** | 按键（enter/back/home/recent） |
+| `aiKeyboardPress` + `keyName:` / `modifiers:` | **引擎直执行** | 按键（enter/back/home/recent）；组合键 `aiKeyboardPress: ctrl+a` 或 `modifiers: [ctrl, shift]`（web 平台；ctrl 自动映射 ControlOrMeta） |
 | `aiScroll` + `direction:`/`distancePct:`/`until:` | **引擎直执行** | 滚动（距离/边界/目标 selector，见下；direction 为内容语义：down=前进） |
 | `aiTapEach` + `rows:`/`tap:`/`stopWhen:`/`maxRounds:`/`verify:`/`verifyColor:` | **引擎直执行** | 逐行批量点击（问卷/表单作答；每轮 1 tap + 双信号验证） |
 | `autoFlow` + `scenario:`/`until:`/`maxRounds:` | **引擎直执行** | 通用跨端自主流程（等价 auto_flow 工具）：步文本即 goal，自动识别场景加载策略预设，端快路径+通用循环回退，until/终态确定性停 |
+| `aiHover` + `target:` | **引擎直执行** | 悬停目标中心（hover 菜单/tooltip 需悬停才进树；web）；目标写在步文本或 `target:` 参数行均可 |
+| `aiDialog` + `action:`/`promptText:` | **引擎直执行** | 设定下一次原生 alert/confirm/prompt 策略（accept/dismiss/auto/list；须先设后触发；web） |
+| `aiPages` + `action:`/`index:` | **引擎直执行** | 多标签管理（list/activate/close；web） |
+| `aiUpload` + `target:`/`filePaths:` | **引擎直执行** | 给 input[type=file] 设置文件（filePaths 内联数组 `[a.txt]` 或逗号分隔；`target:` 指定输入框描述，缺省用页面唯一 file input；web） |
+| `aiDownload` + `action:`/`timeoutMs:`/`saveTo:`/`index:` | **引擎直执行** | 下载：wait 等下载事件 / list 列出 / save 另存（web） |
+| `aiViewport` + `preset:`/`width:`/`height:` | **引擎直执行** | 响应式视口（mobile/tablet/desktop 或 `375x667`；web） |
+| `aiMock` + `pattern:`/`action:`/`status:`/`body:`/`headers:`/`delayMs:` | **引擎直执行** | 网络 mock（Playwright glob；fulfill/abort/clear；body/headers 支持 JSON 字面量；web） |
+| `aiStorage` + `action:`/`path:` | **引擎直执行** | 登录态复用（save/load/clear；path 限 run 目录内；web） |
 | `uiDump` + `path:` | **引擎直执行** | 落盘 UI 树 XML 取证（c1/c3 在用） |
 | `launch` / `terminate` | **引擎直执行** | 启动/强停 App |
 | `tap` + `{ x:, y: }` | **引擎直执行** | 坐标点击。**默认禁止**，须顶层 `allowCoords: true`（见下） |
@@ -112,6 +120,27 @@ steps:
 | web-m1-search.yaml | 中等 | 5-7 | 掘金搜索全流程：搜索框定位输入、回车、结果类型筛选、数据提取 |
 | web-s3-survey.yaml | 复杂 | 6 个页面状态 | 多页面问卷长链路：单选/多选/自定义下拉/滑块/矩阵/文本/日期、全量数据核验（先 `node scripts/serve-survey.mjs 8791`） |
 | web-s4-survey-auto.yaml | 复杂（探针） | 6 个页面状态 | `autoFlow` 单条引擎步自主完成同一问卷（对照 S3 的逐步硬编码），终态 until 确定性停 |
+
+> S5–S9 与 S10–S19 均在 `scripts/serve-web-scenarios.mjs` 的本地 fixture 上运行：
+> `node scripts/serve-web-scenarios.mjs 8792`（端口 8792，路径名即场景名），再 `omnipilot run cases/web-sN-*.yaml --yes`。
+
+| 用例 | 级别 | 页面数 | 主验证点 |
+|---|---|---|---|
+| web-s5-admin-crud.yaml | 复杂 | 6 个页面状态 | 后台管理 CRUD：登录校验、表格、弹窗表单校验、自定义下拉、复选、搜索/筛选/排序、`within=` 行内定位、删除确认、分页、空态、退出 |
+| web-s6-shop-checkout.yaml | 复杂 | 7 个页面状态 | 电商下单：搜索/分类 tab、SKU 弹窗、数量步进、购物车改量、地址/配送单选、优惠券、金额联动、支付、订单查询 |
+| web-s7-auth-session.yaml | 复杂 | 7 个页面状态 | 登录与会话：密码登录/图形验证码错误、短信验证码倒计时、找回密码、会话过期、个人中心改昵称/改密、注销确认 |
+| web-s8-rich-editor.yaml | 中等 | 3 个页面状态 | 富文本：contenteditable 输入、工具栏加粗/引用/撤销、字数统计、预览、发布、写新文章 |
+| web-s9-dashboard.yaml | 中等 | 1 个页面状态 | 数据看板：KPI、DOM 柱状图、Canvas 饼图（VLM 视觉断言）、筛选联动、刷新、导出 |
+| web-s10-dialog.yaml | 中等 | 1 个页面状态 | 原生 confirm/prompt：默认 dismiss、`aiDialog accept`、promptText、`aiDialog dismiss` |
+| web-s11-hover.yaml | 简单 | 1 个页面状态 | hover 悬停菜单：悬停前菜单不在树 → `aiHover` 后进树 → 点菜单项 |
+| web-s12-keycombo.yaml | 简单 | 1 个页面状态 | 组合键：`aiKeyboardPress: ctrl+a` 全选、输入替换、重置、ctrl+a + delete 清空 |
+| web-s13-iframe.yaml | 中等 | 1 个页面状态 | iframe 内嵌表单：不切帧直接 `aiInput`/`aiTap`/`aiAssert`（bounds 已换算主文档坐标） |
+| web-s14-upload.yaml | 简单 | 1 个页面状态 | 文件上传：`aiUpload` filePaths 塞 input[type=file]、文件列表、提交 |
+| web-s15-download.yaml | 简单 | 1 个页面状态 | 文件下载：点击触发 → `aiDownload wait` 捕获 download 事件（链接 + 按钮两次） |
+| web-s16-tabs.yaml | 中等 | 3 个标签页 | 多标签：target=_blank → `aiPages list/activate/close` 切换、关闭 |
+| web-s17-viewport.yaml | 简单 | 1 个页面状态 | 响应式视口：`aiViewport mobile/desktop` 切换布局（侧边栏/移动导航） |
+| web-s18-mock.yaml | 中等 | 1 个页面状态 | 网络 mock：`aiMock` 500 / 空数组 / clear 复用真实响应 |
+| web-s19-storage.yaml | 中等 | 1 个页面状态 | 登录态：`aiStorage save/load/clear`（cookie + localStorage 恢复/清除） |
 
 > Web 平台约束：不支持 `tapEachRow`（响亮报错）、弱网档位；`key` 无 home/recent 浏览器对应物。
 

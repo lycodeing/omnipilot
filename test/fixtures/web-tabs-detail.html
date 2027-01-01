@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>订单详情 · 新标签页</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid #d1d5db; border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: #6b7280; font-size: 13px; margin-bottom: 14px; }
+  .row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>订单详情 ORD2026001</h1>
+    <p class="sub">这是在新标签页打开的订单详情（target=_blank）。</p>
+    <div class="row"><span>订单号</span><span>ORD2026001</span></div>
+    <div class="row"><span>状态</span><span>已支付</span></div>
+    <div class="row"><span>金额</span><span>¥299.00</span></div>
+    <div class="row"><span>收货人</span><span>张三</span></div>
+    <button class="btn" id="back-btn" style="margin-top:16px">返回订单中心</button>
+  </div>
+</div>
+<script>
+  document.getElementById('back-btn').addEventListener('click', () => { window.close(); });
+</script>
+</body>
+</html>

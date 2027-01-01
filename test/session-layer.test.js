@@ -360,6 +360,54 @@ describe('step DSL naming', () => {
     assert.equal(buildToolCall({ type: 'sleep' }), null);
   });
 
+  // —— Web 能力补齐（2026-12-31）：新步骤 → 工具调用 ——
+  test('buildToolCall：Web 能力新步骤（aiHover/aiDialog/aiPages/aiUpload/aiDownload/aiViewport/aiMock/aiStorage）', () => {
+    assert.deepEqual(buildToolCall({ type: 'aiHover', text: '菜单' }), { tool: 'hover', params: { target: '菜单' } });
+    assert.deepEqual(buildToolCall({ type: 'aiDialog', text: 'accept' }), { tool: 'dialog', params: { action: 'accept' } });
+    assert.deepEqual(buildToolCall({ type: 'aiDialog', action: 'accept', promptText: '新名字' }), { tool: 'dialog', params: { action: 'accept', promptText: '新名字' } });
+    assert.deepEqual(buildToolCall({ type: 'aiPages', text: 'list' }), { tool: 'pages', params: { action: 'list' } });
+    assert.deepEqual(buildToolCall({ type: 'aiPages', action: 'activate', index: 1 }), { tool: 'pages', params: { action: 'activate', index: 1 } });
+    assert.deepEqual(buildToolCall({ type: 'aiUpload', text: '附件', filePaths: ['a.txt'] }), { tool: 'upload', params: { target: '附件', filePaths: ['a.txt'] } });
+    // value 是 aiInput 的通用字符串字段，未走 ARRAY_KEYS → builder 手动规范成数组（评审修复）
+    assert.deepEqual(buildToolCall({ type: 'aiUpload', text: '附件', value: 'a.txt' }), { tool: 'upload', params: { target: '附件', filePaths: ['a.txt'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiUpload', text: '附件', value: 'a.txt, b.txt' }), { tool: 'upload', params: { target: '附件', filePaths: ['a.txt', 'b.txt'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiDownload', text: 'wait', timeoutMs: 3000 }), { tool: 'download', params: { action: 'wait', timeoutMs: 3000 } });
+    assert.deepEqual(buildToolCall({ type: 'aiViewport', text: '375x667' }), { tool: 'viewport', params: { width: 375, height: 667 } });
+    assert.deepEqual(buildToolCall({ type: 'aiViewport', text: 'mobile' }), { tool: 'viewport', params: { preset: 'mobile' } });
+    assert.deepEqual(buildToolCall({ type: 'aiMock', text: '**/api/x', status: 500 }), { tool: 'route', params: { pattern: '**/api/x', action: 'fulfill', status: 500 } });
+    assert.deepEqual(buildToolCall({ type: 'aiMock', pattern: '**/api/x', action: 'abort' }), { tool: 'route', params: { pattern: '**/api/x', action: 'abort' } });
+    assert.deepEqual(buildToolCall({ type: 'aiMock', pattern: '*', action: 'clear' }), { tool: 'route', params: { pattern: '*', action: 'clear' } });
+    assert.deepEqual(buildToolCall({ type: 'aiStorage', text: 'save', path: 's.json' }), { tool: 'storage_state', params: { action: 'save', path: 's.json' } });
+    // 参数行 target: 优先（步文本为空时也必须生效）——评审回归：曾漏消费 target 参数行
+    assert.deepEqual(buildToolCall({ type: 'aiHover', text: '', target: '操作' }), { tool: 'hover', params: { target: '操作' } });
+    assert.deepEqual(buildToolCall({ type: 'aiUpload', text: '', target: '选择附件', filePaths: ['a.txt'] }),
+      { tool: 'upload', params: { target: '选择附件', filePaths: ['a.txt'] } });
+  });
+
+  test('parseCaseText：Web 步骤 target 参数行不触发未知参数告警', () => {
+    const c = parseCaseText([
+      'steps:',
+      '  - aiHover:',
+      '    target: 操作',
+      '  - aiUpload:',
+      '    target: 选择附件',
+      '    filePaths: [a.txt]',
+    ].join('\n'), { source: 'web.yaml' });
+    assert.deepEqual(c.warnings, []);
+    assert.equal(c.steps[0].target, '操作');
+    assert.deepEqual(buildToolCall(c.steps[0]), { tool: 'hover', params: { target: '操作' } });
+    assert.equal(c.steps[1].target, '选择附件');
+    assert.deepEqual(buildToolCall(c.steps[1]), { tool: 'upload', params: { target: '选择附件', filePaths: ['a.txt'] } });
+  });
+
+  test('buildToolCall：aiKeyboardPress 组合键（ctrl+a / a+modifiers / keyName）', () => {
+    assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: 'ctrl+a' }), { tool: 'key', params: { name: 'a', modifiers: ['ctrl'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: 'ctrl+shift+z' }), { tool: 'key', params: { name: 'z', modifiers: ['ctrl', 'shift'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: 'a', modifiers: 'ctrl,shift' }), { tool: 'key', params: { name: 'a', modifiers: ['ctrl', 'shift'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: 'a', modifiers: ['meta'] }), { tool: 'key', params: { name: 'a', modifiers: ['meta'] } });
+    assert.deepEqual(buildToolCall({ type: 'aiKeyboardPress', text: '回车键', keyName: 'enter' }), { tool: 'key', params: { name: 'enter' } });
+  });
+
   // —— autoFlow → auto_flow（场景循环工具层，设计 §4.1/§7；与 aiTapEach→tap_each_row 同模式）——
   test('buildToolCall：autoFlow → auto_flow（goal 取步文本，until/maxRounds/scenario 透传）', () => {
     assert.deepEqual(buildToolCall({ type: 'autoFlow', text: '完成这份产品体验问卷', until: 'text=全部完成', maxRounds: 30 }),

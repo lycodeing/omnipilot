@@ -1,0 +1,122 @@
+# Web S6 复杂用例：电商下单全链路（搜索 → 分类 → SKU 选择 → 加购 → 购物车改量 → 结算 → 优惠券 → 支付 → 订单）
+# 页面状态：商品列表 → SKU 弹窗 → 购物车 → 确认订单 → 收银台 → 支付成功 → 我的订单（7 个状态）
+# 功能点：launch / aiWaitFor / aiInput(搜索/优惠码) / aiTap(分类 tab/加购/规格选项/地址/配送/支付方式)
+#         / aiQuery(落库) / aiAssert(金额与状态视觉判定) / 自定义下拉 + 单选 + 数量步进
+# 被测页：test/fixtures/web-shop-checkout.html（公开示例 fixture，入库），scripts/serve-web-scenarios.mjs 伺服。
+# 跑法：node scripts/serve-web-scenarios.mjs 8792，再 omnipilot run cases/web-s6-shop-checkout.yaml --yes
+# 定位依据：商品卡「加入购物车」按钮带唯一 aria-label（加入购物车-<商品名>）；SKU 弹窗确认按钮为「确认加入购物车」；
+#   购物车行内按钮带唯一 aria-label（减少数量-<商品名>/增加数量-<商品名>/删除-<商品名>）；
+#   地址/配送/支付为原生 radio（label 文本可定位）。
+# 断言口径：用户可见语义 + 数据集条数，金额断言与操作一致（399+299=698）。
+name: Web-S6-电商下单全链路
+platform: web
+targetPackage: http://127.0.0.1:8792/shop-checkout
+steps:
+  - launch: http://127.0.0.1:8792/shop-checkout
+  - aiWaitFor: 等「商品列表」出现 15s
+  - aiAssert: 当前屏幕显示商品列表，可见无线蓝牙耳机 Pro、机械键盘 87 键等商品卡片，购物车角标显示 0
+
+  # ===== 分类筛选：切到数码 =====
+  - aiTap: 数码
+  - aiWaitFor: 等「无线蓝牙耳机 Pro」出现 8s
+  - aiAssert: 当前屏幕只显示数码分类商品（无线蓝牙耳机 Pro、机械键盘 87 键），不显示纯棉圆领 T 恤等服饰商品
+
+  # ===== 搜索：过滤到机械键盘 =====
+  - aiInput: 搜索商品
+    value: 机械键盘
+  - aiWaitFor: 等「机械键盘 87 键」出现 8s
+  - aiAssert: 当前屏幕只显示机械键盘 87 键一个商品卡片，价格为 ¥299.00
+
+  # ===== 加购第一件：机械键盘（空表单校验 → 选颜色/尺寸 → 改数量 → 确认）=====
+  - aiTap: 加入购物车-机械键盘 87 键
+  - aiWaitFor: 等「选择规格」出现 8s
+  - aiTap: 确认加入购物车
+  - aiWaitFor: 等「请选择颜色」出现 8s
+  - aiAssert: 弹窗中显示「请选择颜色」与「请选择尺寸」两条校验提示
+  - aiTap: 黑色
+  - aiTap: 尺寸M
+  - aiTap: 增加数量
+  - aiTap: 确认加入购物车
+  - aiWaitFor: 等「已加入购物车：机械键盘 87 键」出现 8s
+  - aiAssert: 当前屏幕显示提示「已加入购物车：机械键盘 87 键（黑色/M ×2）」，顶部购物车角标显示「购物车（2）」  # ask-lint: allow universal-assert 黑色是 SKU 规格名原文
+
+  # ===== 加购第二件：切回全部，清空搜索，加购蓝牙耳机（数量 1）=====
+  - aiInput: 搜索商品
+    value: ""
+  - aiTap: 全部
+  - aiWaitFor: 等「无线蓝牙耳机 Pro」出现 8s
+  - aiTap: 加入购物车-无线蓝牙耳机 Pro
+  - aiWaitFor: 等「选择规格」出现 8s
+  - aiTap: 白色
+  - aiTap: 尺寸L
+  - aiTap: 确认加入购物车
+  - aiWaitFor: 等「已加入购物车：无线蓝牙耳机 Pro」出现 8s
+  - aiAssert: 当前屏幕显示提示「已加入购物车：无线蓝牙耳机 Pro（白色/L ×1）」，顶部购物车角标显示「购物车（3）」  # ask-lint: allow universal-assert 白色是 SKU 规格名原文
+
+  # ===== 进入购物车：改数量、查看金额 =====
+  - aiTap: 购物车（3）
+  - aiWaitFor: 等「购物车」出现 8s
+  - aiAssert: 购物车列表显示机械键盘 87 键（黑色 / M，数量 2，小计 ¥598.00）与无线蓝牙耳机 Pro（白色 / L，数量 1，小计 ¥399.00），合计 ¥997.00  # ask-lint: allow universal-assert 颜色是 SKU 规格的可见文本，非颜色判据
+
+  - aiTap: 减少数量-机械键盘 87 键
+  - aiWaitFor: 等「共 2 件商品」出现 8s
+  - aiAssert: 机械键盘 87 键数量变为 1，合计变为 ¥698.00，顶部共 2 件商品
+
+  # ===== 结算：地址/配送/优惠券 → 金额联动 =====
+  - aiTap: 去结算
+  - aiWaitFor: 等「收货地址」出现 8s
+  - aiAssert: 确认订单页显示收货地址（张三 138****0001 已选中）与配送方式（标准配送已选中）
+
+  # —— 订单金额区在首屏下方，先滚到底再断言金额 ——
+  - aiScroll: down
+    distancePct: 60
+  - aiWaitFor: 等「应付金额」出现 8s
+  - aiAssert: 当前屏幕显示商品合计 ¥698.00、运费 ¥0.00、优惠 -¥0.00、应付金额 ¥698.00
+
+  - aiScroll: up
+    distancePct: 80
+  - aiTap: 次日达
+  - aiScroll: down
+    distancePct: 60
+  - aiWaitFor: 等「¥12.00」出现 8s
+  - aiAssert: 当前屏幕显示运费 ¥12.00，应付金额 ¥710.00
+
+  - aiScroll: up
+    distancePct: 80
+  - aiInput: 优惠码
+    value: SAVE10
+  - aiTap: 使用优惠券
+  - aiWaitFor: 等「优惠券 SAVE10 已生效」出现 8s
+  - aiScroll: down
+    distancePct: 60
+  - aiAssert: 当前屏幕显示优惠 -¥10.00，应付金额 ¥700.00
+
+  - aiScroll: up
+    distancePct: 80
+  - aiTap: 李四 139****0002
+  - aiWaitFor: 等「上海市浦东新区世纪大道 100 号」出现 8s
+  - aiAssert: 收货地址切换为李四（139****0002，上海市浦东新区世纪大道 100 号）已选中
+  - aiScroll: down
+    distancePct: 60
+
+  # ===== 提交订单 → 收银台 =====
+  - aiTap: 提交订单
+  - aiWaitFor: 等「选择支付方式」出现 8s
+  - aiAssert: 收银台显示应付金额 ¥700.00，支付方式默认选中微信支付
+
+  - aiTap: 支付宝
+  - aiTap: 确认支付
+  - aiWaitFor: 等「支付成功」出现 8s
+  - aiAssert: 支付成功页显示订单号（ORD 开头）、支付金额 ¥700.00、支付方式支付宝
+
+  # ===== 查看订单 =====
+  - aiTap: 查看订单
+  - aiWaitFor: 等「订单列表」出现 8s
+  - aiQuery: 提取订单列表中订单的订单号、状态、金额与支付方式，每条一行（格式：订单号 | 状态 | 金额 | 支付方式）
+    name: shop_orders
+  - aiAssert: 数据集 shop_orders 中至少有1条记录且包含订单号、已支付状态、¥700.00 金额与支付宝支付方式
+
+  # ===== 回到商品页确认购物车已清空 =====
+  - aiTap: 继续购物
+  - aiWaitFor: 等「商品列表」出现 8s
+  - aiAssert: 顶部购物车角标显示「购物车（0）」，说明下单后购物车已清空

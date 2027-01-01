@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>报表导出 · 下载</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin-top: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>报表导出</h1>
+    <p class="sub">点击导出会触发浏览器下载事件，引擎用 download 工具捕获并校验。</p>
+    <a href="/report.csv" download id="csv-link">导出 CSV 报表</a>
+    <div class="btn" id="csv-btn" style="margin-top:12px">导出 CSV（按钮触发）</div>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  $('csv-link').addEventListener('click', () => {
+    $('toast').textContent = '操作结果：已发起 CSV 下载';
+    $('toast').classList.add('ok');
+  });
+  $('csv-btn').addEventListener('click', () => {
+    $('toast').textContent = '操作结果：已发起 CSV 下载';
+    $('toast').classList.add('ok');
+    const a = document.createElement('a');
+    a.href = '/report.csv';
+    a.download = 'report.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+</script>
+</body>
+</html>

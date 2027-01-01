@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>订单表单内嵌页</title>
+<style>
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; padding: 16px; background: #fff; color: #111827; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 5px; }
+  .field input { width: 100%; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+  .btn { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .msg { font-size: 16px; color: #16a34a; margin-top: 10px; font-weight: 700; }
+</style>
+</head>
+<body>
+  <h2>订单表单内嵌页</h2>
+  <div class="field">
+    <label for="receiver">收货人</label>
+    <input id="receiver" type="text" placeholder="请输入收货人" aria-label="收货人">
+  </div>
+  <div class="field">
+    <label for="phone">联系电话</label>
+    <input id="phone" type="text" placeholder="请输入联系电话" aria-label="联系电话">
+  </div>
+  <button class="btn" id="submit-order">提交订单</button>
+  <div class="msg" id="msg" role="status"></div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $('submit-order').addEventListener('click', () => {
+      const receiver = $('receiver').value.trim();
+      const phone = $('phone').value.trim();
+      if (!receiver || !phone) { $('msg').textContent = '请填写完整收货信息'; window.parent.postMessage({ type: 'inner-order', text: '请填写完整收货信息' }, '*'); return; }
+      $('msg').textContent = '订单已提交：' + receiver + ' / ' + phone;
+      window.parent.postMessage({ type: 'inner-order', text: '已提交（' + receiver + ' / ' + phone + '）' }, '*');
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,113 @@
+# Web S5 复杂用例：后台管理系统 CRUD 全链路（登录校验 → 新建 → 搜索 → 筛选 → 排序 → 编辑 → 删除确认 → 分页 → 空态 → 退出）
+# 页面状态：登录页 → 用户管理页 → 用户表单弹窗 → 删除确认弹窗（6 个状态）
+# 功能点：launch / aiWaitFor / aiInput(表单校验) / aiTap(按钮/下拉选项/复选/行内操作)
+#         / aiQuery(落库) / aiAssert(视觉判定) / within= 行内作用域定位
+# 被测页：test/fixtures/web-admin-crud.html（公开示例 fixture，入库），scripts/serve-web-scenarios.mjs 伺服。
+# 跑法：node scripts/serve-web-scenarios.mjs 8792，再 omnipilot run cases/web-s5-admin-crud.yaml --yes
+# 定位依据：账号/密码/搜索框为可见标签（aria-label）；角色/状态下拉为 button+listbox（原生 select 选项不进 a11y 树）；
+#   表格行内「编辑/删除」按钮同名多行 → within=text=<姓名>::text=编辑 行内作用域定位。
+# 断言口径：用户可见语义 + 数据集条数，不硬编码非本次操作产生的行序细节。
+name: Web-S5-后台管理CRUD全链路
+platform: web
+targetPackage: http://127.0.0.1:8792/admin-crud
+steps:
+  - launch: http://127.0.0.1:8792/admin-crud
+  - aiWaitFor: 等「运营管理后台」出现 15s
+
+  # ===== 登录校验：错误密码应显示错误提示 =====
+  - aiInput: 账号
+    value: admin
+  - aiInput: 密码
+    value: wrong-password
+  - aiTap: 登录
+  - aiWaitFor: 等「账号或密码错误」出现 8s
+  - aiAssert: 当前屏幕仍停留在登录页（可见账号、密码输入框和登录按钮），并出现「账号或密码错误」的错误提示文字；未进入用户管理页面
+
+  # ===== 正确登录（重新加载页面重置表单，避开错误态残留）=====
+  - launch: http://127.0.0.1:8792/admin-crud
+  - aiWaitFor: 等「运营管理后台」出现 15s
+  - aiInput: 账号
+    value: admin
+  - aiInput: 密码
+    value: admin123
+  - aiTap: 登录
+  - aiWaitFor: 等「用户管理」出现 8s
+  - aiAssert: 当前屏幕显示用户管理列表，表格中可见张伟、李娜、王强等用户记录，页码显示「第 1 / 2 页」
+
+  # ===== 数据提取落库 =====
+  - aiQuery: 提取当前屏幕用户列表中前3条用户的姓名与邮箱，每条一行（格式：姓名 | 邮箱）
+    name: admin_users
+  - aiAssert: 数据集 admin_users 中至少有3条记录且每条内容非空
+
+  # ===== 新建用户：空表单校验 → 填写 → 下拉选角色 → 勾选启用 → 保存 =====
+  - aiTap: 新建用户
+  - aiWaitFor: 等「用户表单」出现 8s
+  - aiTap: 保存
+  - aiWaitFor: 等「请输入姓名」出现 8s
+  - aiAssert: 表单弹窗中姓名下方显示「请输入姓名」、邮箱下方显示「请输入邮箱」、角色下方显示「请选择角色」三处校验提示文字
+  - aiInput: 用户姓名
+    value: 陈晨
+  - aiInput: 用户邮箱
+    value: chenchen@example.com
+  - aiTap: 选择角色
+  - aiWaitFor: 等「角色选项」出现 8s
+  - aiTap: 运营
+  - aiTap: 启用账号
+  - aiTap: 保存
+  - aiWaitFor: 等「保存成功」出现 8s
+  - aiAssert: 当前屏幕显示「操作结果：保存成功」，用户列表中新增了陈晨的记录，角色为运营，状态为已启用
+
+  # ===== 搜索筛选 =====
+  - aiInput: 搜索用户
+    value: 陈晨
+  - aiWaitFor: 等「第 1 / 1 页」出现 8s
+  - aiAssert: 用户列表只显示陈晨一条记录，页码为「第 1 / 1 页」
+
+  # ===== 状态筛选：重置 → 打开下拉 → 选禁用 =====
+  - aiTap: 重置
+  - aiWaitFor: 等「已重置」出现 8s
+  - aiTap: 状态筛选
+  - aiWaitFor: 等「状态选项」出现 8s
+  - aiTap: 禁用
+  - aiWaitFor: 等「状态：禁用」出现 8s
+  - aiAssert: 当前屏幕状态筛选为禁用，用户列表显示状态为禁用的用户，页码显示「第 1 / 1 页」
+
+  # ===== 排序：按注册时间倒序 =====
+  - aiTap: 按注册时间排序
+  - aiWaitFor: 等「已按注册时间倒序」出现 8s
+  - aiAssert: 当前屏幕显示「操作结果：已按注册时间倒序」，用户列表首行为刘洋
+
+  # ===== 编辑：行内作用域定位张伟的编辑按钮，改名后保存 =====
+  - aiTap: 重置
+  - aiWaitFor: 等「已重置」出现 8s
+  - aiTap: within=text=张伟::text=编辑
+  - aiWaitFor: 等「编辑用户」出现 8s
+  - aiInput: 用户姓名
+    value: 张伟伟
+  - aiTap: 保存
+  - aiWaitFor: 等「保存成功」出现 8s
+  - aiAssert: 用户列表中张伟的记录已更新为「张伟伟」，邮箱仍为 zhangwei@example.com
+
+  # ===== 删除：行内删除 → 确认弹窗 → 确认删除 =====
+  - aiTap: within=text=李娜::text=删除
+  - aiWaitFor: 等「删除确认」出现 8s
+  - aiAssert: 当前屏幕显示删除确认弹窗，提示「确定要删除用户 李娜 吗？」
+  - aiTap: 确认删除
+  - aiWaitFor: 等「删除成功」出现 8s
+  - aiAssert: 当前屏幕显示「操作结果：删除成功」，用户列表中不再有李娜的记录
+
+  # ===== 分页：翻到第 2 页 =====
+  - aiTap: 下一页
+  - aiWaitFor: 等「第 2 / 2 页」出现 8s
+  - aiAssert: 当前屏幕页码显示「第 2 / 2 页」，列表显示剩余用户记录
+
+  # ===== 空态：搜索不存在的用户 =====
+  - aiInput: 搜索用户
+    value: 不存在用户xyz
+  - aiWaitFor: 等「暂无用户数据」出现 8s
+  - aiAssert: 当前屏幕显示空态提示「暂无用户数据」，用户表格已隐藏
+
+  # ===== 退出登录回到登录页 =====
+  - aiTap: 退出登录
+  - aiWaitFor: 等「演示账号：admin / admin123」出现 8s
+  - aiAssert: 当前屏幕显示登录表单，含账号、密码输入框与登录按钮

@@ -136,7 +136,7 @@ describe('tools registry', () => {
     for (const name of EXPECTED_TOOLS) {
       assert.ok(names.has(name), `缺少工具: ${name}`);
     }
-    assert.equal(EXPECTED_TOOLS.length, 32, '感知5+操作9+环境6+数据扩展6+场景2（auto_flow/web_form_flow）+基础4（get_time/random/uuid/calc）');
+    assert.equal(EXPECTED_TOOLS.length, 41, '感知5+操作9+环境6+数据扩展6+场景2（auto_flow/web_form_flow）+基础4（get_time/random/uuid/calc）+Web能力9（hover/dialog/pages/upload/download/viewport/route/storage_state/frames）');
   });
 
   test('每个工具都有 name/label/description/parameters/execute', () => {

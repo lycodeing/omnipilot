@@ -36,7 +36,7 @@ import { lastAssistantText, finalAssistantText, makeAttachStepShot, makeFoldForG
 import { EXPECTED_TOOLS } from '../tools/index.js';
 // 循环原语共享件（L2 场景工具复用，见 loop-primitives.js 头注释）：
 // captureCompressedScreen / waitUntilMarker / buildNudgeText 从本文件抽出，行为不变。
-import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY, ASSERT_IMAGE_MAX_WIDTH } from './loop-primitives.js';
+import { captureCompressedScreen, waitUntilMarker, buildNudgeText, PROMPT_IMAGE_MAX_WIDTH, PROMPT_IMAGE_QUALITY, ASSERT_IMAGE_MAX_WIDTH, ASSERT_IMAGE_QUALITY } from './loop-primitives.js';
 
 /** 异步等待（毫秒）：aiWaitFor 的轮询间隔与稳定窗口共用 */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
@@ -788,7 +788,7 @@ async function buildAssertInputs({ stepText, device, ctx }) {
     const { compressForDual } = await import('../image/png.js');
     const rawShot = await device.screencap();
     if (!rawShot?.buffer?.length) throw new Error('screencap 未返回截图数据');
-    const dual = await compressForDual(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: PROMPT_IMAGE_QUALITY }); // 一次缩放出两份
+    const dual = await compressForDual(rawShot.buffer, { maxWidth: ASSERT_IMAGE_MAX_WIDTH, quality: ASSERT_IMAGE_QUALITY }); // 一次缩放出两份
     assertShotBuffer = dual.png.buffer;
     promptImages = [{ type: 'image', data: dual.best.buffer.toString('base64'), mimeType: dual.best.mimeType }];
   } catch (error) {

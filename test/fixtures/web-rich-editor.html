@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>内容创作台 · 富文本编辑器</title>
+<style>
+  :root { --blue: #2563eb; --blue-bg: #dbeafe; --border: #d1d5db; --red: #dc2626; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 12px 16px 20px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  .hidden { display: none !important; }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  h2 { font-size: 18px; margin: 6px 0 10px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; line-height: 1.6; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px;
+         font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.small { padding: 6px 12px; font-size: 13px; }
+  .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; color: #374151; font-weight: 600; margin-bottom: 6px; }
+  .field input[type=text] { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; }
+  .field input:focus { outline: none; border-color: var(--blue); }
+  .field-error { color: var(--red); font-size: 13px; margin-top: 6px; display: none; }
+  .field-error.show { display: block; }
+  .toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; border: 1px solid var(--border);
+             border-bottom: none; border-radius: 8px 8px 0 0; padding: 8px 10px; background: #f9fafb; }
+  .tool-btn { padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: #fff; font-size: 13px; cursor: pointer; }
+  .tool-btn:hover { border-color: var(--blue); }
+  .tool-btn.active { background: var(--blue-bg); color: var(--blue); border-color: var(--blue); font-weight: 600; }
+  .editor { min-height: 120px; border: 1px solid var(--border); border-radius: 0 0 8px 8px; padding: 14px; font-size: 14px;
+            line-height: 1.7; outline: none; }
+  .editor:focus { border-color: var(--blue); }
+  .editor p { margin: 0 0 8px; }
+  .editor ul { margin: 0 0 8px; padding-left: 22px; }
+  .editor blockquote { margin: 0 0 8px; padding: 6px 12px; border-left: 3px solid var(--blue); color: #374151; background: #f9fafb; }
+  .editor h2 { font-size: 18px; margin: 10px 0 8px; }
+  .word-count { font-size: 12px; color: var(--gray); text-align: right; margin-top: 6px; }
+  .upload-zone { border: 1px dashed var(--border); border-radius: 8px; padding: 10px; text-align: center; color: var(--gray); font-size: 13px; }
+  .upload-zone input[type=file] { display: block; margin: 10px auto 0; font-size: 13px; }
+  .file-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .file-row:last-child { border-bottom: none; }
+  .file-name { flex: 1; font-weight: 600; }
+  .file-meta { color: var(--gray); font-size: 13px; }
+  .file-del { background: none; border: none; color: var(--red); font-size: 13px; cursor: pointer; }
+  .preview-body { border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-height: 120px; font-size: 14px; line-height: 1.7; }
+  .preview-body blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--blue); color: #374151; background: #f9fafb; }
+  .preview-body ul { padding-left: 22px; }
+  .toast { font-size: 15px; font-weight: 600; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;
+           padding: 8px 12px; margin-bottom: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .brand { font-size: 17px; font-weight: 700; }
+  .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== 页面 1：编辑器 ===== -->
+  <div class="page active" id="page-editor">
+    <div class="topbar"><div class="brand">内容创作台</div></div>
+    <div class="card">
+      <h1>写文章</h1>
+      <div class="field">
+        <label for="article-title">文章标题</label>
+        <input id="article-title" type="text" placeholder="请输入文章标题" aria-label="文章标题" autocomplete="off">
+        <div class="field-error" id="err-title">请输入文章标题</div>
+      </div>
+      <div class="field">
+        <label>正文</label>
+        <div class="toolbar" role="toolbar" aria-label="编辑工具栏">
+          <button class="tool-btn" id="tool-bold" aria-label="加粗">加粗</button>
+          <button class="tool-btn" id="tool-italic" aria-label="斜体">斜体</button>
+          <button class="tool-btn" id="tool-h2" aria-label="标题二">H2</button>
+          <button class="tool-btn" id="tool-ul" aria-label="无序列表">列表</button>
+          <button class="tool-btn" id="tool-quote" aria-label="引用">引用</button>
+          <button class="tool-btn" id="tool-undo" aria-label="撤销">撤销</button>
+          <button class="tool-btn" id="tool-redo" aria-label="重做">重做</button>
+        </div>
+        <div class="editor" id="editor" contenteditable="true" role="textbox" aria-label="正文编辑器" aria-multiline="true"></div>
+        <div class="word-count" id="word-count">字数：0</div>
+      </div>
+      <div class="field-error" id="err-body">请输入正文</div>
+    </div>
+
+    <div class="card">
+      <h1>附件上传</h1>
+      <div class="upload-zone">
+        选择要上传的附件（支持图片、PDF、Markdown）
+        <input type="file" id="file-input" aria-label="选择附件" multiple>
+      </div>
+      <div class="field-error" id="err-file">请先选择要上传的文件</div>
+      <div class="field-error" id="err-file-type">不支持的文件类型</div>
+      <div id="file-list" style="margin-top:12px"></div>
+    </div>
+
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+    <div class="actions">
+      <button class="btn ghost" id="save-draft-btn">保存草稿</button>
+      <button class="btn ghost" id="preview-btn">预览</button>
+      <button class="btn" id="publish-btn">发布文章</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 2：预览 ===== -->
+  <div class="page" id="page-preview">
+    <div class="topbar">
+      <div class="brand">内容创作台 · 预览</div>
+      <div class="topbar-right"><button class="btn ghost small" id="preview-back">返回编辑</button></div>
+    </div>
+    <div class="card">
+      <h1 id="preview-title">（未命名）</h1>
+      <div class="preview-body" id="preview-body"></div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost" id="preview-save-draft">保存草稿</button>
+      <button class="btn" id="preview-publish">发布文章</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 3：发布成功 ===== -->
+  <div class="page" id="page-published">
+    <div class="card">
+      <h1>发布成功</h1>
+      <p class="sub">文章已发布，以下是发布摘要：</p>
+      <div class="summary-line">标题：<span id="published-title">-</span></div>
+      <div class="summary-line">正文字数：<span id="published-count">0</span></div>
+      <div class="summary-line">附件数量：<span id="published-files">0</span></div>
+      <div class="actions">
+        <button class="btn ghost" id="published-back">返回继续编辑</button>
+        <button class="btn" id="published-new">写新文章</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script>
+  const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'application/pdf', 'text/markdown', 'text/plain'];
+  const state = {
+    files: [],
+    published: null,
+  };
+  const $ = (id) => document.getElementById(id);
+  const show = (el) => el.classList.remove('hidden');
+  const hide = (el) => el.classList.add('hidden');
+  const setErr = (id, on) => $(id).classList.toggle('show', on);
+
+  function showPage(id) {
+    document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+    $(id).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+
+  function toast(text, ok = true) {
+    $('toast').textContent = '操作结果：' + text;
+    $('toast').classList.toggle('ok', ok);
+  }
+
+  function bodyText() {
+    return $('editor').innerText.trim();
+  }
+
+  function updateWordCount() {
+    const text = bodyText().replace(/\s+/g, '');
+    $('word-count').textContent = '字数：' + text.length;
+  }
+
+  function renderFiles() {
+    const list = $('file-list');
+    list.innerHTML = '';
+    state.files.forEach((f, idx) => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      row.innerHTML = '<span class="file-name">' + f.name + '</span>'
+        + '<span class="file-meta">' + f.sizeText + '</span>'
+        + '<button class="file-del" data-idx="' + idx + '">移除</button>';
+      list.appendChild(row);
+    });
+    list.querySelectorAll('.file-del').forEach((b) => b.addEventListener('click', () => {
+      state.files.splice(Number(b.dataset.idx), 1);
+      renderFiles();
+      toast('已移除附件');
+    }));
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  $('file-input').addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    setErr('err-file', !files.length);
+    if (!files.length) return;
+    const bad = files.find((f) => !ALLOWED_TYPES.includes(f.type) && !/\.(png|jpe?g|gif|pdf|md|txt)$/i.test(f.name));
+    if (bad) {
+      setErr('err-file-type', true);
+      e.target.value = '';
+      return;
+    }
+    setErr('err-file-type', false);
+    for (const f of files) state.files.push({ name: f.name, size: f.size, sizeText: formatSize(f.size) });
+    renderFiles();
+    toast('已选择 ' + files.length + ' 个附件');
+    e.target.value = '';
+  });
+
+  function applyTool(cmd, value = null, label = '') {
+    const ed = $('editor');
+    ed.focus();
+    // 光标失焦/无选区时先选中全部正文，确保格式命令对全文生效（工具栏按钮先点后 execCommand 的常见实现）
+    const sel = window.getSelection();
+    if (sel && (!sel.rangeCount || sel.isCollapsed) && ed.innerText.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(ed);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    document.execCommand(cmd, false, value);
+    updateWordCount();
+    if (label) toast('已应用：' + label);
+  }
+  $('tool-bold').addEventListener('click', () => { applyTool('bold', null, '加粗'); $('tool-bold').classList.toggle('active'); });
+  $('tool-italic').addEventListener('click', () => { applyTool('italic', null, '斜体'); $('tool-italic').classList.toggle('active'); });
+  $('tool-h2').addEventListener('click', () => applyTool('formatBlock', 'H2', '标题二'));
+  $('tool-ul').addEventListener('click', () => applyTool('insertUnorderedList', null, '无序列表'));
+  $('tool-quote').addEventListener('click', () => applyTool('formatBlock', 'BLOCKQUOTE', '引用'));
+  $('tool-undo').addEventListener('click', () => applyTool('undo', null, '撤销'));
+  $('tool-redo').addEventListener('click', () => applyTool('redo', null, '重做'));
+  $('editor').addEventListener('input', updateWordCount);
+
+  function validateArticle() {
+    const title = $('article-title').value.trim();
+    const body = bodyText();
+    setErr('err-title', !title);
+    setErr('err-body', !body);
+    return title && body ? { title, body } : null;
+  }
+
+  function doPublish() {
+    const article = validateArticle();
+    if (!article) { showPage('page-editor'); return; }
+    state.published = { ...article, count: article.body.replace(/\s+/g, '').length, files: state.files.length };
+    $('published-title').textContent = article.title;
+    $('published-count').textContent = String(state.published.count);
+    $('published-files').textContent = String(state.published.files);
+    showPage('page-published');
+  }
+
+  $('save-draft-btn').addEventListener('click', () => toast('草稿已保存', true));
+  $('preview-btn').addEventListener('click', () => {
+    const article = validateArticle();
+    if (!article) return;
+    $('preview-title').textContent = article.title;
+    $('preview-body').innerHTML = $('editor').innerHTML;
+    showPage('page-preview');
+  });
+  $('preview-back').addEventListener('click', () => showPage('page-editor'));
+  $('preview-save-draft').addEventListener('click', () => {
+    $('toast').textContent = '操作结果：草稿已保存';
+    $('toast').classList.add('ok');
+    showPage('page-editor');
+  });
+  $('preview-publish').addEventListener('click', doPublish);
+  $('publish-btn').addEventListener('click', doPublish);
+  $('published-back').addEventListener('click', () => showPage('page-editor'));
+  $('published-new').addEventListener('click', () => {
+    $('article-title').value = '';
+    $('editor').innerHTML = '';
+    state.files = [];
+    renderFiles();
+    updateWordCount();
+    showPage('page-editor');
+  });
+
+  updateWordCount();
+  renderFiles();
+</script>
+</body>
+</html>

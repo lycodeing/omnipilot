@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工具栏 · 悬停菜单</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --red: #dc2626; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  #host { position: relative; display: inline-block; }
+  #trigger { padding: 10px 18px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 15px; cursor: pointer; }
+  #menu { position: absolute; top: 100%; left: 0; margin-top: 6px; min-width: 150px; border: 1px solid var(--border); border-radius: 8px; background: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.08); display: none; }
+  #menu button { display: block; width: 100%; text-align: left; padding: 10px 12px; border: none; background: #fff; font-size: 14px; cursor: pointer; border-bottom: 1px solid #f3f4f6; }
+  #menu button:last-child { border-bottom: none; }
+  #menu button:hover { background: #dbeafe; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin-top: 12px; }
+  .toast.ok { color: var(--blue); border-color: #bfdbfe; background: #eff6ff; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>工具栏 · 悬停菜单</h1>
+    <p class="sub">触发按钮悬停后才显示下拉菜单（:hover 链式），鼠标移出后菜单收起。</p>
+    <div id="host">
+      <button id="trigger" aria-label="操作菜单">操作</button>
+      <div id="menu" role="menu" aria-label="操作选项">
+        <button data-action="编辑">编辑</button>
+        <button data-action="复制">复制</button>
+        <button data-action="删除">删除</button>
+      </div>
+    </div>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+    <div class="btn" id="reset" style="margin-top:14px;display:inline-block">重置状态</div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const menu = $('menu');
+  const host = $('host');
+  const trigger = $('trigger');
+  const toast = $('toast');
+
+  trigger.addEventListener('mouseenter', () => { menu.style.display = 'block'; });
+  host.addEventListener('mouseleave', () => { menu.style.display = 'none'; });
+
+  document.querySelectorAll('#menu button').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => { menu.style.display = 'block'; });
+    btn.addEventListener('click', () => {
+      menu.style.display = 'none';
+      toast.textContent = '操作结果：已选择「' + btn.dataset.action + '」';
+      toast.classList.add('ok');
+    });
+  });
+
+  $('reset').addEventListener('click', () => {
+    toast.textContent = '操作结果：已重置';
+    toast.classList.add('ok');
+    menu.style.display = 'none';
+  });
+</script>
+</body>
+</html>

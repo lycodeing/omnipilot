@@ -49,6 +49,16 @@ export const ICON_CATEGORY = {
   net: 'extract',
   net_profile: 'extract',
   net_status: 'extract',
+  // Web 能力补齐（2026-12-31）：悬停/上传/对话框/下载类动作，视口/路由/登录态归环境配置
+  hover: 'tap',
+  upload: 'input',
+  dialog: 'tap',
+  pages: 'nav',
+  download: 'extract',
+  viewport: 'crosshair',
+  route: 'extract',
+  storage_state: 'extract',
+  frames: 'crosshair',
   // 历史兼容
   assert: 'assert',
 }

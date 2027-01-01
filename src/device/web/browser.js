@@ -43,7 +43,9 @@ export async function createBrowser({ mode = 'launch', cdpUrl = null, headless =
     }
   }
   try {
-    const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+    // acceptDownloads：下载事件捕获（waitForDownload/saveDownload 依赖）；
+    // Playwright 默认即为 true，显式声明防版本行为回退。
+    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, acceptDownloads: true });
     const page = await context.newPage();
     return {
       browser,

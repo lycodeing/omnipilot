@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>文件上传 · 附件选择</title>
+<style>
+  :root { --blue: #2563eb; --border: #d1d5db; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 800px; margin: 0 auto; padding: 16px 16px 60px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 6px 0 12px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  .upload-zone { border: 1px dashed var(--border); border-radius: 8px; padding: 20px; text-align: center; color: var(--gray); font-size: 14px; }
+  .file-row { display: flex; align-items: center; gap: 10px; padding: 10px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .file-name { flex: 1; font-weight: 600; }
+  .file-size { color: var(--gray); font-size: 13px; }
+  .toast { font-size: 14px; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 9px 12px; margin-top: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>文件上传</h1>
+    <p class="sub">选择要上传的附件，引擎会走 upload 工具（原生文件选择框点不开）。</p>
+    <div class="upload-zone">
+      选择要上传的附件
+      <input type="file" id="file-input" aria-label="选择附件" multiple>
+    </div>
+    <div id="file-list" style="margin-top:12px"></div>
+    <div class="btn" id="submit" style="margin-top:14px">提交上传</div>
+    <div class="toast" id="toast" role="status">操作结果：无</div>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  function fmtSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+  $('file-input').addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    const list = $('file-list');
+    list.innerHTML = '';
+    files.forEach((f) => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      row.innerHTML = '<span class="file-name">' + f.name + '</span><span class="file-size">' + fmtSize(f.size) + '</span>';
+      list.appendChild(row);
+    });
+    $('toast').textContent = '操作结果：已选择 ' + files.length + ' 个附件';
+    $('toast').classList.add('ok');
+  });
+  $('submit').addEventListener('click', () => {
+    const files = Array.from($('file-input').files || []);
+    if (!files.length) { $('toast').textContent = '操作结果：没有已选附件'; $('toast').classList.remove('ok'); return; }
+    $('toast').textContent = '操作结果：已提交上传（' + files.map((f) => f.name).join('、') + '）';
+    $('toast').classList.add('ok');
+  });
+</script>
+</body>
+</html>

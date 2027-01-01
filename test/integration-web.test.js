@@ -147,6 +147,212 @@ async function withWeb(t, fn) {
   }
 }
 
+// —— Web 能力补齐（2026-12-31）集成 fixture：dialog/hover/iframe/下载/多标签/上传/组合键 ——
+// 与主 fixture 分离，避免污染既有断言；由 startCapabilitiesServer 独立伺服。
+const CAP_FIXTURE_HTML = `<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>能力集成页</title>
+<style>body{margin:0;font-family:sans-serif} #hover-menu{display:none}</style></head>
+<body>
+  <h1>能力集成页</h1>
+  <button id="confirm-btn" onclick="document.getElementById('out').textContent='confirm='+confirm('确定删除？')">弹 confirm</button>
+  <button id="prompt-btn" onclick="document.getElementById('out').textContent='prompt='+prompt('请输入名称：','默认名')">弹 prompt</button>
+  <div id="out">未操作</div>
+  <div id="hover-host"><button id="hover-btn">悬停我</button><div id="hover-menu"><button>编辑</button><button>删除</button></div></div>
+  <a id="dl-link" href="/download.txt" download>下载报表</a>
+  <a id="newtab-link" href="/newtab" target="_blank">新标签页</a>
+  <input id="combo-input" value="hello world" aria-label="组合键输入框">
+  <input type="file" id="file-input" aria-label="选择附件" multiple>
+  <div id="file-list">未选择文件</div>
+  <iframe id="inner-frame" src="/inner" style="position:absolute;left:700px;top:400px;width:400px;height:200px;border:0" title="内嵌表单"></iframe>
+  <script>
+    document.getElementById('hover-btn').addEventListener('mouseenter', () => { document.getElementById('hover-menu').style.display = 'block'; });
+    document.getElementById('hover-btn').addEventListener('mouseleave', () => { document.getElementById('hover-menu').style.display = 'none'; });
+    document.getElementById('file-input').addEventListener('change', (e) => {
+      document.getElementById('file-list').textContent = '已选择：' + Array.from(e.target.files).map((f) => f.name).join(',');
+    });
+  </script>
+</body></html>`;
+
+const CAP_INNER_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>内嵌表单</title></head>
+<body style="margin:0;padding:10px">
+  <h2>内嵌表单</h2>
+  <input id="inner-input" placeholder="内嵌输入框" aria-label="内嵌输入框" style="width:200px;height:32px">
+  <button id="inner-btn" style="width:100px;height:32px" onclick="this.textContent='已点内嵌'">内嵌按钮</button>
+</body></html>`;
+
+const CAP_NEWTAB_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>新标签页</title></head>
+<body><h1>新标签页</h1><button>新页按钮</button></body></html>`;
+
+async function startCapabilitiesServer() {
+  const dir = mkdtempSync(join(tmpdir(), 'ask-web-cap-'));
+  const server = createServer((req, res) => {
+    const path = req.url.split('?')[0];
+    if (path === '/download.txt') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="export.txt"' });
+      res.end('导出内容');
+      return;
+    }
+    if (path === '/newtab') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(CAP_NEWTAB_HTML);
+      return;
+    }
+    if (path === '/inner') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(CAP_INNER_HTML);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(CAP_FIXTURE_HTML);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  return { dir, origin, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+async function withCapWeb(t, fn) {
+  const fixture = await startCapabilitiesServer();
+  t.after(() => cleanupDirAsync(fixture.dir));
+  const device = await createDevice({ platform: 'web' });
+  try {
+    const launched = await device.launch(fixture.origin + '/');
+    assert.equal(launched.ok, true, `launch cap fixture 失败: ${launched.error ?? ''}`);
+    return await fn(device, fixture);
+  } finally {
+    await device.close();
+    await fixture.close();
+  }
+}
+
+test('web 能力：dialog 策略 accept/dismiss/promptText（策略窗口，先设后触发）', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d) => {
+    const confirmBtn = await d.locate('弹 confirm');
+    assert.equal(confirmBtn.ok, true);
+    // accept
+    assert.deepEqual(await d.dialogPolicy({ action: 'accept' }), { ok: true, policy: { action: 'accept', promptText: null } });
+    await d.tap(confirmBtn.bounds);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await d.getPage().evaluate(() => document.getElementById('out').textContent), 'confirm=true');
+    // dismiss
+    await d.dialogPolicy({ action: 'dismiss' });
+    await d.tap(confirmBtn.bounds);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await d.getPage().evaluate(() => document.getElementById('out').textContent), 'confirm=false');
+    // prompt accept with text
+    await d.dialogPolicy({ action: 'accept', promptText: '新名字' });
+    const promptBtn = await d.locate('弹 prompt');
+    await d.tap(promptBtn.bounds);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await d.getPage().evaluate(() => document.getElementById('out').textContent), 'prompt=新名字');
+    const records = await d.listDialogs();
+    assert.ok(records.dialogs.some((x) => x.type === 'confirm' && x.handled === 'accept'));
+    assert.ok(records.dialogs.some((x) => x.type === 'prompt' && x.handled === 'accept'));
+  });
+});
+
+test('web 能力：hover 悬停后菜单进树（隐藏子树不计入容器文本）', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d) => {
+    const before = JSON.stringify((await d.dumpTree({ fresh: true })).nodes);
+    assert.ok(!before.includes('删除'), 'hover 前隐藏菜单不应出现在树里');
+    const host = await d.locate('悬停我');
+    assert.equal(host.ok, true);
+    const hovered = await d.hover(host.bounds);
+    assert.equal(hovered.ok, true);
+    const after = JSON.stringify((await d.dumpTree({ fresh: true })).nodes);
+    assert.ok(after.includes('删除'), 'hover 后菜单应进树');
+    const del = await d.locate('删除');
+    assert.equal(del.ok, true);
+  });
+});
+
+test('web 能力：组合键 ctrl+a 全选 + insertText 替换', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d) => {
+    const input = await d.locate('组合键输入框');
+    assert.equal(input.ok, true);
+    await d.tap(input.bounds);
+    const r = await d.key('a', { modifiers: ['ctrl'] });
+    assert.equal(r.ok, true);
+    await d.getPage().keyboard.insertText('替换文本');
+    assert.equal(await d.getPage().evaluate(() => document.getElementById('combo-input').value), '替换文本');
+  });
+});
+
+test('web 能力：iframe 内节点 bounds 换算主文档坐标并可点击', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d) => {
+    const innerBtn = await d.locate('内嵌按钮');
+    assert.equal(innerBtn.ok, true, `iframe 内按钮定位失败: ${innerBtn.error}`);
+    // iframe 在 (700,400)，按钮相对 iframe 约 (10,~80) → 主文档坐标 x>700
+    assert.ok(innerBtn.bounds[0] >= 700, `bounds 应为换算后的主文档坐标（实际 ${innerBtn.bounds}）`);
+    await d.tap(innerBtn.bounds);
+    await new Promise((r) => setTimeout(r, 200));
+    const frame = d.getPage().frames().find((f) => f.url().endsWith('/inner'));
+    assert.equal(await frame.evaluate(() => document.getElementById('inner-btn').textContent), '已点内嵌');
+    const frames = await d.listFrames();
+    assert.ok(frames.ok && frames.frames.length >= 2, 'listFrames 应列出主文档 + iframe');
+  });
+});
+
+test('web 能力：下载 wait/list/save（acceptDownloads）', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d, fixture) => {
+    const link = await d.locate('下载报表');
+    assert.equal(link.ok, true);
+    await d.tap(link.bounds);
+    const wd = await d.waitForDownload({ timeoutMs: 5000 });
+    assert.equal(wd.ok, true, `等待下载失败: ${wd.error}`);
+    assert.equal(wd.fileName, 'export.txt');
+    assert.ok(wd.size > 0);
+    const dest = join(fixture.dir, 'saved.txt');
+    const saved = await d.saveDownload(dest);
+    assert.equal(saved.ok, true);
+    assert.equal(readFileSync(dest, 'utf8'), '导出内容');
+    const listed = await d.listDownloads();
+    assert.ok(listed.downloads.length >= 1);
+  });
+});
+
+test('web 能力：多标签 list/activate/close', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d) => {
+    const before = await d.listPages();
+    assert.equal(before.pages.length, 1);
+    const link = await d.locate('新标签页');
+    await d.tap(link.bounds);
+    await new Promise((r) => setTimeout(r, 800));
+    const after = await d.listPages();
+    assert.equal(after.pages.length, 2, `应出现两个标签: ${JSON.stringify(after.pages)}`);
+    assert.ok(after.pages[1].url.endsWith('/newtab'));
+    const act = await d.activatePage(1);
+    assert.equal(act.ok, true);
+    assert.equal((await d.listPages()).pages.find((p) => p.active).index, 1);
+    const closed = await d.closePage(1);
+    assert.equal(closed.ok, true);
+    assert.equal((await d.listPages()).pages.length, 1);
+  });
+});
+
+test('web 能力：upload 设置文件（路径约束 + 页面反馈）', async (t) => {
+  if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
+  await withCapWeb(t, async (d, fixture) => {
+    const filePath = join(fixture.dir, 'upload.txt');
+    writeFileSync(filePath, '上传内容', 'utf8');
+    // 门面直接调用（工具层路径约束在 tools 单测覆盖）：fixture 目录作为 allowRoots 需显式传
+    const toolDevice = await createDevice({ platform: 'web', uploadAllowRoots: [fixture.dir] });
+    try {
+      await toolDevice.launch(fixture.origin + '/');
+      const r = await toolDevice.uploadFile('id=file-input', filePath);
+      assert.equal(r.ok, true, `上传失败: ${r.error}`);
+      await new Promise((res) => setTimeout(res, 200));
+      const text = await toolDevice.getPage().evaluate(() => document.getElementById('file-list').textContent);
+      assert.match(text, /upload\.txt/);
+    } finally { await toolDevice.close(); }
+  });
+});
+
 test('web：launch/foreground/screenSize（viewport 1280×800）', async (t) => {
   if (!ENABLED) return t.skip('需要浏览器：设置 ASK_TEST_WEB=1');
   await withWeb(t, async (d, fixture) => {

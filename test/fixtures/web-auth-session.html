@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>云盘工作台 · 登录与会话</title>
+<style>
+  :root { --blue: #2563eb; --blue-bg: #dbeafe; --border: #d1d5db; --red: #dc2626; --green: #16a34a; --gray: #6b7280; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "PingFang SC", sans-serif; margin: 0; background: #f3f4f6; color: #111827; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 16px 16px 60px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  .hidden { display: none !important; }
+  h1 { font-size: 22px; margin: 6px 0 4px; }
+  h2 { font-size: 18px; margin: 6px 0 10px; }
+  .sub { color: var(--gray); font-size: 13px; margin-bottom: 14px; line-height: 1.6; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  .auth-card { max-width: 420px; margin: 50px auto 0; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; color: #374151; font-weight: 600; margin-bottom: 6px; }
+  .field input[type=text], .field input[type=password] { width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+         border-radius: 8px; font-size: 15px; font-weight: 600; font-family: inherit; background: #fff; }
+  .field input:focus { outline: none; border-color: var(--blue); }
+  .field-error { color: var(--red); font-size: 13px; margin-top: 6px; display: none; }
+  .field-error.show { display: block; }
+  .btn { background: var(--blue); color: #fff; border: none; border-radius: 8px; padding: 10px 20px;
+         font-size: 14px; font-weight: 600; cursor: pointer; }
+  .btn.block { width: 100%; padding: 12px; }
+  .btn.ghost { background: #fff; color: var(--blue); border: 1px solid var(--blue); }
+  .btn.small { padding: 6px 12px; font-size: 13px; }
+  .btn.danger { background: var(--red); }
+  .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+  .tab { padding: 8px 16px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 14px; cursor: pointer; }
+  .tab.active { border-color: var(--blue); background: var(--blue-bg); color: var(--blue); font-weight: 600; }
+  .link-btn { background: none; border: none; color: var(--blue); font-size: 13px; cursor: pointer; padding: 0; }
+  .code-row { display: flex; gap: 10px; align-items: center; }
+  .code-row input { flex: 1; }
+  .code-btn { white-space: nowrap; padding: 10px 14px; border: 1px solid var(--blue); color: var(--blue); background: #fff;
+              border-radius: 8px; font-size: 13px; cursor: pointer; }
+  .code-btn:disabled { color: #9ca3af; border-color: #d1d5db; cursor: not-allowed; }
+  .captcha-row { display: flex; gap: 10px; align-items: center; }
+  .captcha-img { width: 108px; height: 42px; border: 1px solid var(--border); border-radius: 8px; background: #eef2ff;
+                 display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 700;
+                 letter-spacing: 4px; color: #4338ca; font-family: monospace; user-select: none; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .brand { font-size: 17px; font-weight: 700; }
+  .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .user-chip { font-size: 13px; color: #374151; background: #e5e7eb; border-radius: 6px; padding: 4px 10px; }
+  .stat-row { display: flex; gap: 14px; margin-bottom: 16px; }
+  .stat { flex: 1; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .stat-num { font-size: 24px; font-weight: 700; color: var(--blue); }
+  .stat-label { font-size: 13px; color: var(--gray); margin-top: 4px; }
+  .toast { font-size: 15px; font-weight: 600; color: #374151; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;
+           padding: 8px 12px; margin-bottom: 12px; }
+  .toast.ok { color: var(--green); border-color: #bbf7d0; background: #f0fdf4; }
+  .overlay { position: fixed; inset: 0; background: rgba(17,24,39,.45); display: flex; align-items: center; justify-content: center; z-index: 50; }
+  .dialog { background: #fff; border-radius: 12px; padding: 22px; width: 420px; max-width: 92vw; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+  .file-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .file-row { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-bottom: 1px solid #f3f4f6; font-size: 14px; }
+  .file-row:last-child { border-bottom: none; }
+  .file-name { flex: 1; font-weight: 600; }
+  .file-meta { color: var(--gray); font-size: 13px; }
+  .empty { text-align: center; color: var(--gray); padding: 36px 0; font-size: 14px; }
+  .tip { color: var(--gray); font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ===== 页面 1：登录（账号密码 + 验证码 + 找回密码入口） ===== -->
+  <div class="page active" id="page-login">
+    <div class="card auth-card">
+      <h1>云盘工作台</h1>
+      <p class="sub">登录后管理您的云端文件</p>
+      <div class="tabs" role="tablist" aria-label="登录方式">
+        <button class="tab active" role="tab" id="tab-password">账号密码登录</button>
+        <button class="tab" role="tab" id="tab-sms">短信验证码登录</button>
+      </div>
+
+      <div id="form-password">
+        <div class="field">
+          <label for="login-account">账号</label>
+          <input id="login-account" type="text" placeholder="请输入账号" aria-label="登录账号" autocomplete="off">
+          <div class="field-error" id="err-account">请输入账号</div>
+        </div>
+        <div class="field">
+          <label for="login-password">密码</label>
+          <input id="login-password" type="password" placeholder="请输入密码" aria-label="登录密码" autocomplete="off">
+          <div class="field-error" id="err-password">请输入密码</div>
+        </div>
+        <div class="field">
+          <label for="login-captcha">验证码</label>
+          <div class="captcha-row">
+            <input id="login-captcha" type="text" placeholder="请输入验证码" aria-label="图形验证码" autocomplete="off">
+            <div class="captcha-img" id="captcha-img" aria-label="验证码图片">7K3M</div>
+            <button class="link-btn" id="captcha-refresh">换一张</button>
+          </div>
+          <div class="field-error" id="err-captcha">验证码错误</div>
+        </div>
+        <div class="field-error" id="login-error">账号或密码错误，请重新输入</div>
+        <button class="btn block" id="login-submit">登录</button>
+        <p class="tip"><button class="link-btn" id="forgot-link">忘记密码？</button></p>
+      </div>
+
+      <div id="form-sms" class="hidden">
+        <div class="field">
+          <label for="sms-phone">手机号</label>
+          <input id="sms-phone" type="text" placeholder="请输入手机号" aria-label="手机号" autocomplete="off">
+          <div class="field-error" id="err-phone">请输入正确的手机号</div>
+        </div>
+        <div class="field">
+          <label for="sms-code">短信验证码</label>
+          <div class="code-row">
+            <input id="sms-code" type="text" placeholder="请输入 6 位验证码" aria-label="短信验证码" autocomplete="off">
+            <button class="code-btn" id="send-code-btn">获取验证码</button>
+          </div>
+          <div class="field-error" id="err-sms-code">验证码错误</div>
+        </div>
+        <div class="field-error" id="sms-error">手机号或验证码错误</div>
+        <button class="btn block" id="sms-submit">登录</button>
+        <p class="tip" id="sms-hint">演示手机号：13800138000，验证码：123456</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 2：找回密码 ===== -->
+  <div class="page" id="page-forgot">
+    <div class="card auth-card">
+      <h1>找回密码</h1>
+      <p class="sub">输入注册邮箱，我们将发送重置链接</p>
+      <div class="field">
+        <label for="forgot-email">邮箱</label>
+        <input id="forgot-email" type="text" placeholder="请输入注册邮箱" aria-label="注册邮箱" autocomplete="off">
+        <div class="field-error" id="err-forgot-email">请输入邮箱</div>
+      </div>
+      <div class="field-error" id="forgot-error">该邮箱未注册</div>
+      <button class="btn block" id="forgot-submit">发送重置链接</button>
+      <p class="tip"><button class="link-btn" id="back-login-link">返回登录</button></p>
+      <div class="toast hidden" id="forgot-toast">重置链接已发送，请查收邮件</div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 3：工作台首页 ===== -->
+  <div class="page" id="page-dashboard">
+    <div class="topbar">
+      <div class="brand">云盘工作台</div>
+      <div class="topbar-right">
+        <span class="user-chip" id="user-chip">未登录</span>
+        <button class="btn ghost small" id="open-profile-btn">个人中心</button>
+        <button class="btn ghost small" id="logout-btn">退出登录</button>
+      </div>
+    </div>
+    <div class="stat-row">
+      <div class="stat"><div class="stat-num" id="stat-files">0</div><div class="stat-label">文件总数</div></div>
+      <div class="stat"><div class="stat-num" id="stat-size">0 MB</div><div class="stat-label">已用空间</div></div>
+      <div class="stat"><div class="stat-num" id="stat-plan">免费版</div><div class="stat-label">当前套餐</div></div>
+    </div>
+    <div class="card">
+      <h1>我的文件</h1>
+      <div class="file-list" id="file-list"></div>
+      <div class="empty hidden" id="file-empty">暂无文件</div>
+    </div>
+    <div class="card">
+      <h1>会话状态</h1>
+      <div class="sub" id="session-info">登录状态：已登录 · 会话剩余有效期 30 分钟</div>
+      <button class="btn ghost small" id="simulate-expire-btn">模拟会话过期</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 4：会话过期 ===== -->
+  <div class="page" id="page-expired">
+    <div class="card auth-card">
+      <h1>会话已过期</h1>
+      <p class="sub">您的登录状态已失效，请重新登录后继续操作。</p>
+      <button class="btn block" id="relogin-btn">重新登录</button>
+    </div>
+  </div>
+
+  <!-- ===== 页面 5：个人中心 ===== -->
+  <div class="page" id="page-profile">
+    <div class="topbar">
+      <div class="brand">云盘工作台 · 个人中心</div>
+      <div class="topbar-right"><button class="btn ghost small" id="profile-back">返回工作台</button></div>
+    </div>
+    <div class="card">
+      <h1>基本信息</h1>
+      <div class="field">
+        <label for="profile-nickname">昵称</label>
+        <input id="profile-nickname" type="text" placeholder="请输入昵称" aria-label="昵称" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="profile-email">邮箱</label>
+        <input id="profile-email" type="text" placeholder="请输入邮箱" aria-label="邮箱" autocomplete="off">
+      </div>
+      <div class="field-error" id="profile-error">昵称不能为空</div>
+      <button class="btn" id="profile-save">保存资料</button>
+      <div class="toast hidden" id="profile-toast">资料已保存</div>
+    </div>
+    <div class="card">
+      <h1>修改密码</h1>
+      <div class="field">
+        <label for="old-password">当前密码</label>
+        <input id="old-password" type="password" placeholder="请输入当前密码" aria-label="当前密码" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="new-password">新密码</label>
+        <input id="new-password" type="password" placeholder="请输入新密码" aria-label="新密码" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="confirm-password">确认新密码</label>
+        <input id="confirm-password" type="password" placeholder="请再次输入新密码" aria-label="确认新密码" autocomplete="off">
+      </div>
+      <div class="field-error" id="pwd-error">两次输入的新密码不一致</div>
+      <button class="btn ghost" id="pwd-save">修改密码</button>
+      <div class="toast hidden" id="pwd-toast">密码已修改</div>
+    </div>
+    <div class="card">
+      <h1>账号注销说明</h1>
+      <p class="sub">注销后账号数据将被清空且不可恢复，请谨慎操作。</p>
+      <button class="btn danger" id="deactivate-btn">注销账号</button>
+    </div>
+  </div>
+
+  <!-- ===== 弹窗：注销确认 ===== -->
+  <div class="overlay hidden" id="deactivate-overlay">
+    <div class="dialog" role="dialog" aria-modal="true" aria-label="注销账号确认">
+      <h2>确认注销账号？</h2>
+      <p class="sub">此操作不可撤销，所有文件与资料将被永久删除。</p>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="deactivate-cancel">取消</button>
+        <button class="btn danger" id="deactivate-confirm">确认注销</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 页面 6：注销完成 ===== -->
+  <div class="page" id="page-deactivated">
+    <div class="card auth-card">
+      <h1>账号已注销</h1>
+      <p class="sub">感谢使用云盘工作台，期待您的再次加入。</p>
+      <button class="btn block" id="deactivated-login-btn">返回登录</button>
+    </div>
+  </div>
+
+</div>
+<script>
+  const DEMO_ACCOUNT = { account: 'demo', password: 'demo123', phone: '13800138000', email: 'demo@example.com', nickname: '演示用户' };
+  const state = {
+    captcha: '7K3M',
+    smsSent: false,
+    loggedIn: false,
+    user: { nickname: DEMO_ACCOUNT.nickname, email: DEMO_ACCOUNT.email },
+    files: [
+      { name: '产品需求文档.docx', size: 2.4, time: '2026-12-20' },
+      { name: '设计规范.pdf', size: 8.1, time: '2026-12-18' },
+      { name: '测试报告.xlsx', size: 1.2, time: '2026-12-15' },
+    ],
+  };
+  const $ = (id) => document.getElementById(id);
+  const show = (el) => el.classList.remove('hidden');
+  const hide = (el) => el.classList.add('hidden');
+  const setErr = (id, on) => $(id).classList.toggle('show', on);
+
+  function showPage(id) {
+    document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+    $(id).classList.add('active');
+    window.scrollTo(0, 0);
+  }
+
+  function enterDashboard() {
+    state.loggedIn = true;
+    $('user-chip').textContent = state.user.nickname;
+    renderDashboard();
+    showPage('page-dashboard');
+  }
+
+  function renderDashboard() {
+    $('stat-files').textContent = String(state.files.length);
+    const totalSize = state.files.reduce((s, f) => s + f.size, 0);
+    $('stat-size').textContent = totalSize.toFixed(1) + ' MB';
+    const list = $('file-list');
+    list.innerHTML = '';
+    if (!state.files.length) { hide(list); show($('file-empty')); return; }
+    show(list); hide($('file-empty'));
+    for (const f of state.files) {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      row.innerHTML = '<span class="file-name">' + f.name + '</span>'
+        + '<span class="file-meta">' + f.size.toFixed(1) + ' MB</span>'
+        + '<span class="file-meta">' + f.time + '</span>';
+      list.appendChild(row);
+    }
+  }
+
+  // —— 登录方式切换 ——
+  $('tab-password').addEventListener('click', () => {
+    $('tab-password').classList.add('active'); $('tab-sms').classList.remove('active');
+    show($('form-password')); hide($('form-sms'));
+  });
+  $('tab-sms').addEventListener('click', () => {
+    $('tab-sms').classList.add('active'); $('tab-password').classList.remove('active');
+    show($('form-sms')); hide($('form-password'));
+  });
+
+  // —— 账号密码登录 ——
+  $('captcha-refresh').addEventListener('click', () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    state.captcha = Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    $('captcha-img').textContent = state.captcha;
+  });
+
+  $('login-submit').addEventListener('click', () => {
+    const account = $('login-account').value.trim();
+    const password = $('login-password').value;
+    const captcha = $('login-captcha').value.trim().toUpperCase();
+    setErr('err-account', !account);
+    setErr('err-password', !password);
+    setErr('err-captcha', captcha !== state.captcha);
+    if (!account || !password || captcha !== state.captcha) { setErr('login-error', false); return; }
+    if (account === DEMO_ACCOUNT.account && password === DEMO_ACCOUNT.password) {
+      setErr('login-error', false);
+      enterDashboard();
+    } else {
+      setErr('login-error', true);
+    }
+  });
+
+  // —— 短信验证码登录 ——
+  $('send-code-btn').addEventListener('click', () => {
+    const phone = $('sms-phone').value.trim();
+    if (!/^1\d{10}$/.test(phone)) { setErr('err-phone', true); return; }
+    setErr('err-phone', false);
+    state.smsSent = true;
+    let left = 30;
+    const btn = $('send-code-btn');
+    btn.disabled = true;
+    btn.textContent = '已发送（' + left + 's）';
+    const timer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(timer);
+        btn.disabled = false;
+        btn.textContent = '重新获取';
+      } else {
+        btn.textContent = '已发送（' + left + 's）';
+      }
+    }, 1000);
+  });
+
+  $('sms-submit').addEventListener('click', () => {
+    const phone = $('sms-phone').value.trim();
+    const code = $('sms-code').value.trim();
+    setErr('err-phone', !/^1\d{10}$/.test(phone));
+    setErr('err-sms-code', code !== '123456');
+    if (!/^1\d{10}$/.test(phone) || code !== '123456') { setErr('sms-error', false); return; }
+    if (phone === DEMO_ACCOUNT.phone) {
+      setErr('sms-error', false);
+      enterDashboard();
+    } else {
+      setErr('sms-error', true);
+    }
+  });
+
+  // —— 找回密码 ——
+  $('forgot-link').addEventListener('click', () => showPage('page-forgot'));
+  $('back-login-link').addEventListener('click', () => showPage('page-login'));
+  $('forgot-submit').addEventListener('click', () => {
+    const email = $('forgot-email').value.trim();
+    setErr('err-forgot-email', !email);
+    if (!email) { setErr('forgot-error', false); return; }
+    if (email === DEMO_ACCOUNT.email) {
+      setErr('forgot-error', false);
+      show($('forgot-toast'));
+    } else {
+      setErr('forgot-error', true);
+      hide($('forgot-toast'));
+    }
+  });
+
+  // —— 会话过期与重新登录 ——
+  $('simulate-expire-btn').addEventListener('click', () => {
+    state.loggedIn = false;
+    showPage('page-expired');
+  });
+  $('relogin-btn').addEventListener('click', () => {
+    $('login-account').value = '';
+    $('login-password').value = '';
+    $('login-captcha').value = '';
+    $('captcha-img').textContent = state.captcha;
+    ['err-account', 'err-password', 'err-captcha', 'login-error'].forEach((id) => setErr(id, false));
+    showPage('page-login');
+  });
+
+  // —— 个人中心 ——
+  $('open-profile-btn').addEventListener('click', () => {
+    $('profile-nickname').value = state.user.nickname;
+    $('profile-email').value = state.user.email;
+    ['profile-error', 'pwd-error'].forEach((id) => setErr(id, false));
+    hide($('profile-toast')); hide($('pwd-toast'));
+    showPage('page-profile');
+  });
+  $('profile-back').addEventListener('click', () => { renderDashboard(); showPage('page-dashboard'); });
+  $('profile-save').addEventListener('click', () => {
+    const nickname = $('profile-nickname').value.trim();
+    if (!nickname) { setErr('profile-error', true); hide($('profile-toast')); return; }
+    setErr('profile-error', false);
+    state.user.nickname = nickname;
+    state.user.email = $('profile-email').value.trim();
+    $('user-chip').textContent = nickname;
+    $('profile-toast').textContent = '资料已保存，昵称：' + nickname;
+    show($('profile-toast'));
+  });
+  $('pwd-save').addEventListener('click', () => {
+    const np = $('new-password').value;
+    const cp = $('confirm-password').value;
+    if (np !== cp) { setErr('pwd-error', true); hide($('pwd-toast')); return; }
+    setErr('pwd-error', false);
+    show($('pwd-toast'));
+  });
+
+  // —— 注销账号 ——
+  $('deactivate-btn').addEventListener('click', () => show($('deactivate-overlay')));
+  $('deactivate-cancel').addEventListener('click', () => hide($('deactivate-overlay')));
+  $('deactivate-confirm').addEventListener('click', () => {
+    hide($('deactivate-overlay'));
+    state.loggedIn = false;
+    state.files = [];
+    showPage('page-deactivated');
+  });
+  $('deactivated-login-btn').addEventListener('click', () => showPage('page-login'));
+
+  // —— 退出登录 ——
+  $('logout-btn').addEventListener('click', () => {
+    state.loggedIn = false;
+    $('login-account').value = '';
+    $('login-password').value = '';
+    $('login-captcha').value = '';
+    $('user-chip').textContent = '未登录';
+    showPage('page-login');
+  });
+</script>
+</body>
+</html>
