@@ -4,6 +4,39 @@
 当前处于 `0.y.z` 初始开发期：DSL / 报告契约尚未对外承诺稳定，破坏性变更升 minor。
 变更按 commit type 分组（feat → 新功能，fix → 修复），完整历史见 `git log`。
 
+## v0.5.0 — 2027-01-01
+
+Web 浏览器能力补齐（10 项）、基础本地工具（4 个）与报告 YAML 步级展示。
+
+### 新增
+
+- **Web 浏览器能力**：设备门面 / 工具面 / DSL 接入 `hover`、`dialog`、`pages`、`upload`、`download`、`viewport`、
+  `route`、`storage_state`、`frames` 9 个工具与 `key.modifiers` 组合键。
+  - `dialog` 一次性策略窗口（accept/dismiss/promptText/list/auto）；`pages` 多标签 list/activate/close，新标签自动登记；
+    `upload` 多文件一次性 `setInputFiles`（allowRoots + realpath 防符号链接逃逸）；`download` wait/list/save 游标消费；
+    `viewport` mobile/tablet/desktop/自定义；`route` context 级网络 mock（fulfill/abort/clear/delayMs）；
+    `storage_state` save/load/clear（`setStorageState`）。
+  - iframe 节点坐标换算为主文档坐标（几何匹配优先配对、嵌套帧累加、zoom≠1 修正），iframe 内元素无需切帧直接操作。
+  - 新增 `cases/web-s5-admin-crud.yaml` ～ `web-s19-storage.yaml` 共 15 份场景用例、17 个本地 fixture、
+    `scripts/serve-web-scenarios.mjs` 伺服，以及 `skills/web-browser-capabilities.md` 使用套路。
+- **基础本地工具**：`get_time` / `random` / `uuid` / `calc` 纯本地计算，不依赖设备；`LOCAL_ONLY_TOOLS` 跳过取证截图。
+- **报告 YAML 步展示**：侧边栏按用例 YAML 步展示（序号 / 命令名 / 参数 / 耗时，多工具步可展开），步骤结果与提取结果落盘
+  （run.json 新增 `caseStepResults` / `caseStepIndex`，旧报告退回工具步视图）。
+- **报告契约**：新步骤类型的词表标签、图标分类与回放动作编排（hover / upload / dialog 等）。
+
+### 修复
+
+- Web 评审修复：数字键 `Digit*` 映射、带引号 JSON 参数解析、iframe 几何配对、多文件上传、storage_state
+  改用 `setStorageState`、route 作用域改 context 级、testid 选择器、iframe zoom 修正。
+- 二轮复查：`aiHover` / `aiUpload` 的 `target:` 参数行生效；路径约束收敛为共享 `path-guard.js`；
+  组合键解析统一 `parseKeyComboText` 并清理死代码；文档 / 注释数量与语义对齐。
+- 断言质量：断言输入图 900 → 1400px、压缩质量 70 → 82，消除表格小字误读。
+
+### 测试
+
+- 全量单测 `node --test`：1710 项 / 1671 通过 / 39 跳过 / 0 失败；真浏览器集成 27/27；
+  S5–S19 端到端全部通过，`cases/web-s*.yaml` lint 0 findings。
+
 ## v0.4.3 — 2026-12-21
 
 微信小程序适配器遗漏逻辑集中修复：滚动方向、输入脱敏、长按触控、写动作基线、等待超时、手势与导航缓存。

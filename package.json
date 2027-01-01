@@ -1,6 +1,6 @@
 {
   "name": "omnipilot",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "type": "module",
   "description": "Natural-language driven cross-platform UI testing agent: Pi agent loop + pluggable device layer + MCP bridge",
   "keywords": [
